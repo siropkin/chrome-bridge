@@ -1,4 +1,7 @@
 # Release pipeline: triggered when a `v*` tag is pushed.
+# Dry run: `gh workflow run release.yml` on a branch runs the stress gate,
+# downloads every pinned action, then stops by design at "Verify versions match
+# tag", before any release or store step.
 #
 # Steps:
 #   1. Verify extension/manifest.json AND package.json versions match the tag
@@ -21,7 +24,8 @@
 # 'Unblock' step below cancels a pending submission before uploading (the tag
 # being released is always newer than whatever is under review). It needs a
 # fifth secret, CHROME_PUBLISHER_ID (the id in the developer-dashboard URL) —
-# without it the step is a no-op and the old warn-and-continue behavior holds.
+# without it the step is a no-op. A failed upload fails the run (the GitHub
+# release is already created by then).
 # Submitting for review stays a MANUAL click: auto-submitting would restart
 # the review clock on every tag, so during a release burst nothing would ever
 # finish review.
@@ -32,9 +36,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
+# Third-party actions are pinned to commit SHAs (a tag can move; softprops' v3
+# did on 2026-11-30). To update one: read its diff, then change SHA and comment.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # A tag never ships code the real-extension suite fails (the selftest's fake
@@ -44,12 +51,17 @@ jobs:
   release:
     needs: stress
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
       - name: Verify versions match tag
         run: |
+          # Only a pushed v* tag releases. A manual run stops here, on a tag ref
+          # too (`gh workflow run release.yml --ref vX.Y.Z` must not re-release).
+          case "$GITHUB_EVENT_NAME $GITHUB_REF" in "push refs/tags/v"*) ;; *) echo "::error::dry run ($GITHUB_EVENT_NAME on $GITHUB_REF, not a pushed v* tag): the stress gate passed and every pinned action downloaded. Stopping here by design, before any release or store step."; exit 1;; esac
           TAG="${GITHUB_REF#refs/tags/v}"
           MANIFEST=$(node -p "require('./extension/manifest.json').version")
           PACKAGE=$(node -p "require('./package.json').version")
@@ -80,7 +92,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           name: v${{ env.VERSION }}
           body: ${{ env.NOTES }}
@@ -114,8 +126,7 @@ jobs:
 
       - name: Upload to Chrome Web Store (draft)
         if: ${{ vars.CHROME_PUBLISH == 'true' }}
-        uses: mnao305/chrome-extension-upload@v6.0.0
-        continue-on-error: true
+        uses: mnao305/chrome-extension-upload@fdfe79400af990f5145a319e834aee64907ccff4 # v6.0.0
         with:
           file-path: ${{ env.ZIP_NAME }}
           extension-id: ${{ secrets.CHROME_EXTENSION_ID }}
