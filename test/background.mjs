@@ -2066,10 +2066,13 @@ test('cloud: typed tools build the command line and run it through the same gram
 });
 
 test('cloud: shot needs no file name, and its typed tool returns the image', async () => {
-  const { call, handled } = await cloudArm({ handle: () => 'data:image/jpeg;base64,/9j/' });
+  const { call, handled, text } = await cloudArm({ handle: () => 'data:image/jpeg;base64,/9j/' });
   for (const r of [await call('chrome', { command: 'shot github' }), await call('chrome', { command: 'shot github --max 800' }), await call('chrome_shot', { tab: 'github', max: 800, format: 'jpeg' })])
     assert.deepEqual(forApp(r), { content: [{ type: 'image', data: '/9j/', mimeType: 'image/jpeg' }], isError: false });
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
+  // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
+  const dash = await call('chrome', { command: 'shot github -x' });
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {

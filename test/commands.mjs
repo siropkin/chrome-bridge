@@ -30,7 +30,7 @@ test('loads as a classic script with no Node globals and publishes one frozen AP
   assert.ok(Object.isFrozen(C) && Object.isFrozen(C.REGISTRY) && C.REGISTRY.every((e) => Object.isFrozen(e)));
   // splitDashDash stays internal (A1b): fill/type/paste use it, but nothing
   // outside commands.js needs it anymore now that paste moved in.
-  for (const k of ['GROUPS', 'GROUP_TITLES', 'REGISTRY', 'lookup', 'tokenize', 'splitLine', 'parse', 'render', 'replyWarnings', 'replayLine', 'TOOLS', 'toolArgv']) assert.ok(k in C, k);
+  for (const k of ['GROUPS', 'GROUP_TITLES', 'REGISTRY', 'lookup', 'tokenize', 'splitLine', 'parse', 'render', 'replyWarnings', 'replayLine', 'fileName', 'TOOLS', 'toolArgv']) assert.ok(k in C, k);
   assert.ok(!('splitDashDash' in C), 'splitDashDash is not exported — nothing outside the module calls it');
   assert.doesNotThrow(() => vm.runInContext(source, context), 'a second load (worker restart path) does not collide with the first');
 });
@@ -179,6 +179,25 @@ test('fetch: match/url/flags parse into msg, outFile/keep/host ride in view for 
   assert.equal(json(p.msg), json({ type: 'fetch', urlMatch: 'm', url: 'https://a.test/x', headers: { X: '1' }, csrf: true }));
   assert.equal(json(p.view), json({ outFile: 'f.json', keep: true, host: 'a.test' }));
   await assert.rejects(() => parse('fetch m not-a-url'), /fetch needs a full http\(s\) URL/);
+});
+
+// A flag where a file name goes used to become the file: `shot m --out=/abs/a.png`
+// made a folder tree named after the flag and printed "saved" (found live,
+// 2026-11-17), and `net m --har --ws` wrote a HAR with cookies to a file named --ws.
+test('a file name that starts with a dash is refused with the right form (shot, net --har, fetch --out)', async () => {
+  for (const [line, got, form] of [
+    ['shot m --full', '--full', 'shot <match> <out> [flags]'],
+    ['shot m --out=/Users/x/a.png', '--out=/Users/x/a.png', 'shot <match> <out> [flags]'],
+    ['shot m --max 800', '--max', 'shot <match> <out> [flags]'],
+    ['shot m -x.png', '-x.png', 'shot <match> <out> [flags]'],
+    ['net m --har --ws', '--ws', 'net <match> --har <out.har>'],
+    ['fetch m https://a.test/x --out --csrf', '--csrf', 'fetch <match> <url> --out <file>'],
+  ])
+    await assert.rejects(() => parse(line), { message: `'${got}' is where the file name goes, but it starts with '-' like a flag — the form is: ${form} (for a file really named that, write ./${got})` }, line);
+  assert.equal((await parse('shot m ./--full')).view.out, './--full', 'the way out the error names works');
+  assert.equal((await parse('net m --har ./-a.har')).view.har, './-a.har');
+  assert.equal(C.fileName('a-b.png', 'x'), 'a-b.png', 'a dash inside a name is fine');
+  assert.throws(() => C.fileName('-n', 'history [match] [-n N] --batch <out>'), /^Error: '-n' is where the file name goes.*history \[match\] \[-n N\] --batch <out>/);
 });
 
 // --- MCP tools (Cloud Bridge) ---

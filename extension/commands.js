@@ -259,6 +259,17 @@
     return { profile, argv: tokens };
   }
 
+  // A file name that starts with '-' is a flag in the wrong place, never a
+  // file: `shot m --out=/abs/a.png` made a folder tree named after the flag and
+  // printed "saved" (found live, 2026-11-17), `shot m --full` saved a viewport
+  // shot as --full, and `net m --har --ws` wrote a HAR with cookies to --ws.
+  // Used wherever a command takes a file name (shot, net --har, fetch --out,
+  // and the CLI's history --batch); `form` is the right form to show.
+  const fileName = (name, form) => {
+    if (name.startsWith('-')) fail(`'${name}' is where the file name goes, but it starts with '-' like a flag — the form is: ${form} (for a file really named that, write ./${name})`);
+    return name;
+  };
+
   // Flag-strip + stray-flag scan shared by the flat-positional commands — the
   // hand-copied skeletons had already drifted once (a '--dfif' typo nearly got
   // typed into a real form). `known` flags are removed; the first remaining
@@ -586,6 +597,7 @@
           else if (rest[i] === '--har') {
             har = rest[++i];
             if (har === undefined) fail('--har needs a file path');
+            fileName(har, 'net <match> --har <out.har>');
           } else fail(`unknown flag ${rest[i]}`);
         }
         if (!match) fail('usage: net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]');
@@ -692,6 +704,7 @@
       case 'shot': {
         const [match, shotOut, ...rest] = args;
         if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff]');
+        fileName(shotOut, 'shot <match> <out> [flags]');
         const msg = { type: 'shot', urlMatch: match };
         for (let i = 0; i < rest.length; i++) {
           const k = rest[i];
@@ -735,6 +748,7 @@
           if (rest[i] === '--out') {
             outFile = rest[++i];
             if (outFile === undefined) fail('usage: fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]');
+            fileName(outFile, 'fetch <match> <url> --out <file>');
           } else if (rest[i] === '--keep') keep = true;
           else if (rest[i] === '--csrf') csrf = true;
           else if (rest[i] === '--header') {
@@ -1125,5 +1139,5 @@ Reading with chrome_tabs / chrome_snap / chrome_shot / chrome_measure / chrome_w
     return build ? build(args && typeof args === 'object' ? args : {}) : null;
   }
 
-  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, TOOLS, toolArgv });
+  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, fileName, TOOLS, toolArgv });
 })();

@@ -483,6 +483,20 @@ try {
   const waitPixMix = await cli('wait', 'example.com', '--pixel-change', '--text', 'x');
   assert(waitPixMix.status !== 0 && waitPixMix.stderr.includes('usage: wait'), 'cli wait --pixel-change is exclusive with --text/selector', waitPixMix.stdout + waitPixMix.stderr);
 
+  // A flag where the file name goes is refused before anything is sent or
+  // written — it used to become the file's name and print "saved".
+  for (const [args, name] of [
+    [['shot', 'example.com', '--full'], '--full'],
+    [['net', 'example.com', '--har', '--ws'], '--ws'],
+    [['fetch', 'example.com', 'https://example.com/x', '--out', '--csrf'], '--csrf'],
+    [['history', '--batch', '-n', '5'], '-n'],
+  ]) {
+    const r = await cli(...args);
+    const wrote = fs.existsSync(name);
+    fs.rmSync(name, { force: true });
+    assert(r.status !== 0 && r.stderr.includes(`'${name}' is where the file name goes`) && r.stderr.includes(`./${name}`) && !wrote, `cli ${args[0]} refuses a file name that starts with a dash (${args.slice(1).join(' ')})`, r.stdout + r.stderr);
+  }
+
   const shotBad = await cli('shot', 'example.com', shotPath, '--max', '--full');
   assert(shotBad.status !== 0 && shotBad.stderr.includes('--max needs a value'), 'cli shot rejects flag-as-value', shotBad.stdout + shotBad.stderr);
   // Out-of-range values fail here — they used to pass validation and silently

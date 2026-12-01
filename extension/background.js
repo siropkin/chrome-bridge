@@ -1049,7 +1049,7 @@ async function cloudArgv(link, argv, report) {
     report.command = entry.name;
     if (entry.scope !== 'browser') return cloudText(`${entry.name} manages the user's local chrome-bridge install; it isn't available through Cloud Bridge.`, true);
     // shot's <out> is a file on the CLI's disk; the cloud returns the image, so the name is optional.
-    if (entry.name === 'shot' && argv[1] && (argv[2] === undefined || argv[2].startsWith('--'))) argv = [argv[0], argv[1], 'shot.png', ...argv.slice(2)];
+    if (entry.name === 'shot' && argv[1] && (argv[2] === undefined || argv[2].startsWith('-'))) argv = [argv[0], argv[1], 'shot.png', ...argv.slice(2)];
     // Policy before parse: parse downloads upload files, and an Off command must not fetch anything.
     const early = policyRefusal(link, entry.name);
     if (early) return cloudText(early, true);

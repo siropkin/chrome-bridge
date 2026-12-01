@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { lookup, splitLine, parse, render, replyWarnings } = globalThis.BridgeCommands;
+const { lookup, splitLine, parse, render, replyWarnings, fileName } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -954,7 +954,7 @@ async function runCommand(cmdName, args) {
       let match = null;
       for (let i = 0; i < args.length; i++) {
         if (args[i] === '-n') n = Number(args[++i]);
-        else if (args[i] === '--batch') outFile = args[++i];
+        else if (args[i] === '--batch') outFile = args[++i] && fileName(args[i], 'history [match] [-n N] --batch <out>');
         else if (args[i].startsWith('--')) fail(`unknown flag ${args[i]} (flags: -n N, --batch out)`);
         else if (!match) match = args[i];
         else fail('usage: history [match] [-n N] [--batch out]');
