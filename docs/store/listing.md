@@ -64,7 +64,22 @@ Google Chrome is a trademark of Google LLC. Use of this trademark is subject to 
 
 (Not in the description on purpose: ChatGPT. OpenAI's help page lists custom MCP servers for Business, Enterprise and Edu only; add it beside Claude.ai once a personal plan has been checked.)
 
-## Privacy practices tab: data the item handles
+## Privacy tab: single purpose and permission justifications
+
+As filed on 2026-12-01 with 1.36.12 (the first five were rewritten that day: they said "local" only, from before Cloud Bridge; the rest are as filed earlier). Each field takes 1,000 characters.
+
+- Single purpose description: Lets the user's own AI agent drive, inspect and capture the user's own browser tabs for automation and testing. The agent is either a program on the same computer (through the chrome-bridge server on 127.0.0.1) or, only when the user switches on Cloud AI apps and pairs this profile, a cloud AI app the user authorized (through the Cloud Bridge relay).
+- tabs: Lists open tabs so the user's agent can target one by URL or title substring. Tab URLs and titles go only to the agent the user connected: the local CLI, or, with Cloud AI apps switched on, the authorized AI app through the Cloud Bridge relay (there, the address and title of a tab on this computer or its network are left out).
+- tabGroups: Groups driven tabs under a 🟣 "Bridge" tab group so the user sees at a glance which tabs the agent operates and can restore them in one click.
+- scripting: Reads the accessibility tree of the driven tab (the agent "sees" the page as structured text) and injects the small UI for the on-page 🟣 activity pill.
+- alarms: Keeps the service worker alive while the local bridge is connected (MV3 kills idle workers mid-command otherwise).
+- debugger: Executes the automation the user's agent requests — clicks, typing, screenshots, network capture — via the Chrome DevTools Protocol in the specific tab being driven, including isTrusted input where the page requires it. Attached only per-command, on the tab the user targets; never silently in the background
+- storage: Remembers a random profile id (to tell Chrome profiles apart), the user's two switches (Local AI agents; Cloud AI apps, with the address and token of the Cloud Bridge this profile paired with) and session-only per-tab driven markers.
+- clipboardWrite: Used only by buttons in the toolbar popup, each on an explicit user click: the setup, update, fix and uninstall prompts the user pastes to their AI agent, the tab-ID copy (a tab reference the user hands to their agent) and the Cloud Bridge link the user adds to their AI app. The permission only writes to the clipboard on those clicks; the extension never reads the clipboard (clipboardRead is not requested and not used).
+- nativeMessaging: Reads a per-user key from the chrome-bridge helper that the user's local bridge server registers, so the extension and that server authenticate each other and other accounts on the same computer cannot impersonate either. The helper returns only the key; no browsing data is sent to it.
+- Host permission: A fixed site list is not possible (the user chooses the target at runtime), and activeTab is not applicable (it requires an explicit user gesture per tab; here the user's agent initiates commands, through a local server the user started or a cloud AI app the user authorized: that is the tool's purpose). All access is on-demand, per-command, only on the specific tab the user's agent is driving.
+
+## Privacy tab: data the item handles
 
 Tick these five. The first three are new; the store showed only the last two on 2026-11-30, and an item whose privacy fields contradict its policy "may be removed".
 
@@ -78,7 +93,7 @@ The three certifications below the list stay ticked (not sold, not used for unre
 
 ## Note for the reviewer: why `eval` is not remote code
 
-Paste with every upload (the remote-code justification on the Privacy practices tab, and "Additional instructions" on the Test instructions tab):
+Paste with every upload, on the Test instructions tab (the Privacy tab had no remote-code question on 2026-12-01):
 
 Chrome Bridge's single purpose is to let the user's own AI agent act in the user's tabs. Every command it accepts is defined in the package (commands.js); a connected agent chooses which to run, as with a remote-control tool. One command, eval (and wait --js), runs a JavaScript expression the agent supplies in the web page's main world, as the DevTools console does: through chrome.scripting.executeScript, inside which the page's own eval evaluates it, or through the Debugger API (Runtime.evaluate) when the page's CSP forbids eval. That expression runs as page script: it has no access to chrome.* or any extension API and cannot change the extension's code or behavior.
 
@@ -97,5 +112,4 @@ Developer Tools (or Productivity — Developer Tools is the honest fit)
 - The first four reuse verified local-test frames from the [four public demos](https://github.com/siropkin/chrome-bridge/discussions/69), without stretching the 1280×720 capture; an 80px editorial heading sits above it. The fifth copies the live control DOM and its unmodified history text for an explicitly enlarged view. No fabricated chat, network entries, receipts or human-release event.
 - Refresh captures when the demonstrated behavior or control UI changes. The older `hero.html` / `panel.html` mocks and `screenshot-1-pill.png` / `screenshot-2-history.png` are not the source of this set. `shot` deliberately hides the bridge overlay; capture actual controls separately rather than inventing a history.
 - Render text in Chrome, emulate the exact canvas size and use `shot --max 1280`. Verify final PNG dimensions, no alpha, complete text rows and no overlapping controls before upload. These assets do not imply the store draft has been saved or submitted.
-- The single-purpose statement and permission justifications already filed cover the existing permission set; clipboardWrite (since v1.19.0) is for the popup's user-clicked Copy buttons (tab reference, setup prompt, update prompt) — nothing is read.
-- nativeMessaging (since v1.34.0) needs its own justification on the dashboard before submitting: "Reads a per-user key from the chrome-bridge helper that the user's local bridge server registers, so the extension and that server authenticate each other and other accounts on the same computer cannot impersonate either. The helper returns only the key; no browsing data is sent to it." Chrome asks existing users to accept the new permission once on update and pauses the extension until they do.
+- A new permission needs its own justification on the Privacy tab before submitting, and Chrome pauses the extension for existing users until they accept it. The filed texts are under "Privacy tab: single purpose and permission justifications" above; change them there and in the dashboard together.
