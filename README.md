@@ -202,6 +202,7 @@ You're giving an agent your logged-in browser, so the design assumes you want to
 
   The only differences are what the store adds: an `update_url` line in `manifest.json` and a `_metadata/` folder (its signatures).
 - **Page content is untrusted.** Anything the bridge returns may contain prompt injection; the rules agents follow are in [the skill](.claude/skills/chrome-bridge/SKILL.md). Be careful with `upload`: it reads any local file the agent names into the page. Never let a page decide what gets attached.
+- **Found a hole?** Report it privately: [SECURITY.md](SECURITY.md) has the form, and what is and isn't protected.
 - **Exported history leaves out secrets.** `history --batch` comments out typed and pasted text, dialog answers and upload paths.
 - **Some commands attach Chrome's debugger.** `net`, `emulate`, `shot`, `upload` and `dialog` do. While they run, Chrome shows its "started debugging this browser" bar, which goes away when the command finishes. Pages can detect the debugger, and anti-bot systems may flag the session. `snap`, `click`, `fill`, `eval` and the other commands don't attach it — except on sites whose security policy forbids page scripts from evaluating code (GitHub, Hacker News, MDN…), where each command attaches it for a moment.
 
@@ -269,7 +270,7 @@ Toolbar popup → ⚙ → **Remove Chrome Bridge**:
 
 ## Development
 
-`node test/selftest.mjs` runs an end-to-end check against a fake extension (no Chrome needed). CI runs it on every push. How to land changes (version bumps, tags, style) is in the *Developing* section of [AGENTS.md](AGENTS.md).
+`node test/selftest.mjs` runs an end-to-end check against a fake extension (no Chrome needed). CI runs it on every push. Sending a fix or reporting a problem: [CONTRIBUTING.md](CONTRIBUTING.md). The maintainer's own rules (version bumps, tags, style) are in the *Developing* section of [AGENTS.md](AGENTS.md).
 
 The npm package is [`@siropkin/chrome-bridge`](https://www.npmjs.com/package/@siropkin/chrome-bridge): `npx @siropkin/chrome-bridge` clones this repo into `~/.chrome-bridge` and starts it. The unscoped `chrome-bridge` package on npm is an unrelated project. To pin a version, check out a tag (`git tag -l`).
 

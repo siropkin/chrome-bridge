@@ -63,6 +63,6 @@ The bridge passes page content from the tabs you drive to the local server and t
 
 ## Contact
 
-Questions: [GitHub issues](https://github.com/siropkin/chrome-bridge/issues).
+Questions: [GitHub issues](https://github.com/siropkin/chrome-bridge/issues). A security problem: report it privately, as [SECURITY.md](SECURITY.md) says.
 
 Last updated: 2026-11-30.

@@ -6,6 +6,7 @@ The rest of this file is for agents changing this repo.
 
 ## Developing
 
+- Sending a pull request from a fork, not pushing to master? [CONTRIBUTING.md](CONTRIBUTING.md) wins where it differs: no version bump, no tag (the maintainer does both at merge). A security hole goes through [SECURITY.md](SECURITY.md), never a public issue.
 - Product bar: an AI-first, open-source tool that anyone — not only IT people — can install, use, update and uninstall, and that AI agents love to use. Judge every change against it: user-facing text in plain words with one obvious next action (no jargon), agent-facing output that names the next step.
 - Run `node test/selftest.mjs` before pushing — hermetic (spawns its own server on a test port, needs no Chrome; `BRIDGE_STATE_DIR` points its local key at a scratch folder and `BRIDGE_HOST_DIRS` its native messaging manifest — a server with either set never registers into your real browsers). To make it a hard gate, enable the pre-push hook once per clone: `git config core.hooksPath .githooks`.
 - Local authentication (`localauth.mjs`): `/cmd`, `/diagnostics`, `/log` and `/stop` need a request signed with the per-user key; the CLI goes through `bridgeFetch`, and so must any new server call or harness script (an unsigned one gets 401). `/health` stays open. The extension's WebSocket link is covered too: the extension sends a nonce (`?c=`), the server proves it holds the key first, and the extension's first frame must be its own proof before it gets a seat.

@@ -200,6 +200,7 @@ CI 中可重复执行的回归测试可考虑 [Playwright Test](https://playwrig
 
   唯一的差异是商店加上的内容:`manifest.json` 里的一行 `update_url` 和 `_metadata/` 文件夹(商店的签名)。
 - **页面内容不可信。** 桥接器返回的任何内容都可能含有提示注入;智能体应遵循的规则见 [skill](.claude/skills/chrome-bridge/SKILL.md)。小心 `upload`:它会把智能体指定的任意本地文件读进页面。永远不要让页面决定附加什么文件。
+- **发现漏洞?** 请私下报告:[SECURITY.md](SECURITY.md) 里有报告表单,也写明了哪些受保护、哪些不受保护。
 - **导出的历史不含敏感信息。** `history --batch` 会把键入和粘贴的文本、对话框回答和上传路径注释掉。
 - **部分命令会挂载 Chrome 调试器。** `net`、`emulate`、`shot`、`upload` 和 `dialog` 会挂载。运行期间 Chrome 会显示 "started debugging this browser" 提示条,命令结束后自动消失。页面能检测到调试器,反爬系统可能会标记该会话。`snap`、`click`、`fill`、`eval` 等其他命令不挂载——但在安全策略(CSP)禁止页面执行动态代码的网站上(GitHub、Hacker News、MDN 等),每条命令都会短暂挂载。
 
@@ -267,7 +268,7 @@ node cli.mjs extreload   # 仅限解压安装,且 health 提示时才需要
 
 ## 开发
 
-`node test/selftest.mjs` 用模拟扩展做端到端检查(不需要 Chrome)。CI 在每次 push 时运行它。如何提交变更(版本号、标签、风格)见 [AGENTS.md](AGENTS.md) 的 *Developing* 一节。
+`node test/selftest.mjs` 用模拟扩展做端到端检查(不需要 Chrome)。CI 在每次 push 时运行它。提交修复或报告问题:见 [CONTRIBUTING.md](CONTRIBUTING.md)。维护者自己的规则(版本号、标签、风格)见 [AGENTS.md](AGENTS.md) 的 *Developing* 一节。
 
 npm 包是 [`@siropkin/chrome-bridge`](https://www.npmjs.com/package/@siropkin/chrome-bridge):`npx @siropkin/chrome-bridge` 会把本仓库克隆到 `~/.chrome-bridge` 并启动。npm 上不带作用域的 `chrome-bridge` 是一个无关项目。要固定版本,请签出一个标签(`git tag -l`)。
 
