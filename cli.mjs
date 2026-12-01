@@ -314,9 +314,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome.
                                     shell polling loops; runs in the page world (page
                                     globals visible);
                                     --human hands the tab to the user — CAPTCHA/
-                                    2FA/login walls — the pill asks them to act, the command
-                                    blocks until trusted input or navigation (default 120s,
-                                    max 280s), then returns the snap-diff of what they did;
+                                    2FA/login walls — the pill asks them to act, and the
+                                    command returns at their FIRST click, key or scroll, or
+                                    a navigation (default 120s, max 280s), not when they
+                                    finish, with the snap-diff of what they did — follow a
+                                    login with wait <match> --text "<signed-in text>";
                                     --pixel-change polls the viewport until pixels move
                                     (canvas changes the tree can't see; attaches CDP)
   eval <match> <js|-> [--world main]              '-' reads JS from stdin; output

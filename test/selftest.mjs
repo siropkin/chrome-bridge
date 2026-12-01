@@ -1461,6 +1461,14 @@ try {
     assert(skillMissing.length === 0, 'drift: SKILL.md names every cli USAGE command (else list it in SKILL_OMITS)', `missing: ${skillMissing.sort()}`);
     for (const flag of ['--chooser', '--csrf', '--world', '--trusted', '--profile'])
       assert(skillMd.includes(flag), `drift: SKILL.md mentions ${flag}`, 'load-bearing for first-hour flows — the skill must name it');
+    // A needs_human verdict, the usage and the skill say when the hand-off
+    // returns (the person's FIRST input, not when they finish), and nothing
+    // prices a snap against a screenshot (the "10×" was disproved).
+    const handOffDocs = [cliSrc, ...['SKILL.md', 'reference/commands.md', 'reference/recipes.md'].map((f) => fs.readFileSync(`${SKILL_DIR}${f}`, 'utf8'))];
+    assert(
+      !/hand off: wait <match> --human[`';]/.test(bg) && bg.includes('${HAND_OFF_LOGIN}') && bg.includes('${HAND_OFF_BOT}') && handOffDocs.every((t) => /FIRST click, key or scroll/.test(t) && !/10×|blocks until (they|the user) act|blocks until trusted input/.test(t)),
+      'wait --human: verdicts, usage and the skill say it returns at the FIRST input and to follow a login with wait --text; no "10×"'
+    );
   }
 
   // activity feed (watch): every relayed command lands in /log; since= yields a delta

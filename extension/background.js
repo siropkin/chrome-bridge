@@ -1840,7 +1840,7 @@ function activityPhrases(msg) {
   }
   // --human: the pill label IS the handoff — the human must notice it's their
   // turn; the ticker appends elapsed seconds while they take it.
-  if (msg.type === 'wait' && msg.human) return { ing: '🙋 your turn — act in this tab', done: '🙋 you acted — carrying on' };
+  if (msg.type === 'wait' && msg.human) return { ing: '🙋 your turn — act in this tab', done: '🙋 the AI is back on this tab — ⏏ to keep it' };
   // --pixel-change has no selector/text detail — bare 'waiting for' told the
   // human nothing about the longest watch the bridge runs.
   if (msg.type === 'wait' && msg.pixel) return { ing: 'watching for pixel changes', done: 'saw pixels change' };
@@ -4989,9 +4989,9 @@ async function observeDiff(tabId, actionResult, url0, doc0) {
       const offLimits = await offLimitsLanding(tabId);
       if (offLimits) return `succeeded · ${acted()} — navigated to ${offLimits}`;
       const wall = await runEval(tabId, WALL_SRC).catch(() => ({}));
-      if (wall.captcha) return `needs_human · ${acted()} — bot wall: ${wall.captcha} — hand off: wait <match> --human`;
+      if (wall.captcha) return `needs_human · ${acted()} — bot wall: ${wall.captcha} — ${HAND_OFF_BOT}`;
       if (wall.block) return `blocked · ${acted()} — ${wall.block}`;
-      if (wall.login) return `needs_human · ${acted()} — login/2FA wall — hand off: wait <match> --human`;
+      if (wall.login) return `needs_human · ${acted()} — login/2FA wall — ${HAND_OFF_LOGIN}`;
       const snap = await runEval(tabId, SNAP_SRC(null, false, false));
       return `succeeded · ${acted()} — navigated to ${u1.slice(0, 60)} — fresh snap (refs are new):\n${snap}`;
     };
@@ -5035,7 +5035,7 @@ async function observeDiff(tabId, actionResult, url0, doc0) {
     let status, why;
     if (wall.captcha) {
       status = 'needs_human';
-      why = 'bot wall: ' + wall.captcha + ' — hand off: wait <match> --human';
+      why = 'bot wall: ' + wall.captcha + ' — ' + HAND_OFF_BOT;
     } else if (wall.block) {
       status = 'blocked';
       why = wall.block;
@@ -5177,6 +5177,14 @@ function waitForLoad(tabId, timeout = 8000, recheck = false) {
     if (recheck) chrome.tabs.get(tabId).then((t) => onUpd(tabId, { status: t.status })).catch(() => {});
   });
 }
+
+// What a needs_human verdict tells the agent to do. The hand-off returns at the
+// person's FIRST trusted input (or a navigation), not when they finish — the
+// strings said only "hand off", and an agent resumed on a page where the
+// person was still typing a password.
+const HAND_OFF = 'hand off: wait <match> --human (it returns at the person\'s FIRST click, key or scroll, or a navigation';
+const HAND_OFF_BOT = HAND_OFF + ': if the wall is still there, hand off again)';
+const HAND_OFF_LOGIN = HAND_OFF + ': then wait <match> --text "<signed-in text>")';
 
 // --- wait --human: hand the tab to the human, watch what they do -------------
 // CAPTCHA/2FA/login walls are THE failure mode of real-logged-in automation:
@@ -6517,9 +6525,9 @@ async function handle(msg) {
       const offLimits = await offLimitsLanding(tab.id);
       if (offLimits) return `succeeded · navigated to ${offLimits}`;
       const wall = await runEval(tab.id, WALL_SRC).catch(() => ({}));
-      if (wall.captcha) return `needs_human · navigated — bot wall: ${wall.captcha} — hand off: wait <match> --human`;
+      if (wall.captcha) return `needs_human · navigated — bot wall: ${wall.captcha} — ${HAND_OFF_BOT}`;
       if (wall.block) return `blocked · navigated — ${wall.block}`;
-      if (wall.login) return 'needs_human · navigated to a login/2FA wall — hand off: wait <match> --human';
+      if (wall.login) return 'needs_human · navigated to a login/2FA wall — ' + HAND_OFF_LOGIN;
       const snap = await runEval(tab.id, SNAP_SRC(null, false, false));
       return `succeeded · navigated${complete ? '' : ' (still loading)'} — fresh snap (refs are new):\n${snap}`;
     }
