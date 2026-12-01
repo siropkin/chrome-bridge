@@ -1,0 +1,49 @@
+# Weekly check: nothing has to be pushed for a problem to show.
+#   test  — the selftest and the real-extension suite against this week's
+#           Chrome and runner image (a quiet repo otherwise meets both only on
+#           its next push, weeks later).
+#   store — the Chrome Web Store has the newest tag, and no change under
+#           extension/ has waited more than 7 days for a tag.
+# GitHub emails the owner when a scheduled run fails. By hand:
+# `gh workflow run weekly.yml`.
+# Limit: GitHub switches a public repo's scheduled workflows off after 60 days
+# without repository activity. `gh workflow enable weekly.yml` turns it back on.
+name: weekly
+
+on:
+  schedule:
+    - cron: '17 15 * * 1' # Mondays 15:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+  store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the tags, and the history since the newest one
+      - name: The store has the newest tag, and no extension change waits for one
+        run: |
+          # Chrome's own update check: no login, the version users get today.
+          store=$(curl -fsS --retry 3 'https://clients2.google.com/service/update2/crx?response=updatecheck&acceptformat=crx3&prodversion=999.0&x=id%3Dkmhjlnokjigmnimgjjmiahlinjbcebkg%26uc' | sed -n 's/.*<updatecheck[^>]* version="\([0-9.]*\)".*/\1/p' | head -1)
+          tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          echo "store=$store newest tag=$tag"
+          [ -n "$store" ] || { echo "::error::Could not read the store's version from Chrome's update check. Run this again; if it repeats, the address or its answer changed."; exit 1; }
+          [ -n "$tag" ] || { echo "::error::No v* tag found in the checkout."; exit 1; }
+          bad=0
+          if [ "v$store" != "$tag" ]; then
+            echo "::error::The store has $store, the newest tag is $tag. Is the draft submitted? (gh workflow run cws-submit.yml) If it is in review, this clears when the store publishes it."
+            bad=1
+          fi
+          late=$(git log -1 --before='7 days ago' --format='%h (%cs)' "$tag..HEAD" -- extension/)
+          if [ -n "$late" ]; then
+            echo "::error::Extension change $late has waited over 7 days for a release: store users don't have it. Tag master (AGENTS.md, 'Extension change')."
+            bad=1
+          fi
+          exit $bad
