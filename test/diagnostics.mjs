@@ -702,6 +702,18 @@ test('popup Cloud access (Settings): unpaired, the switch opens a one-click Conn
   assert.equal(sent.filter((m) => m.type === 'cloud-state').length, 0, 'state comes with bridge-state: no extra round trip');
 });
 
+test('popup Cloud AI apps (Settings): switched on but not connected says which it is — the hub out of reach, or this profile\'s saved settings not loaded (P37: no connection without the stored id)', async () => {
+  for (const [noId, line] of [
+    [false, "Can't reach Cloud Bridge right now — retrying"],
+    [true, "Not connected: Chrome hasn't loaded this profile's saved settings, and without them your rules for AI apps wouldn't apply. If this doesn't clear in a minute, restart Chrome"],
+  ]) {
+    const cloud = { paired: true, enabled: true, connected: false, noId, hub: 'http://localhost:8787', profile: 'poplar', pairing: null, notice: '' };
+    const { element, settle } = popupHarness(async (message) => (message.type === 'bridge-state' ? { count: 0, active: false, connected: true, profile: 'poplar', cloud } : { ok: true, ...cloud }), { tab: { id: 7 } });
+    await settle();
+    assert.equal(element('cloud-status').textContent, line);
+  }
+});
+
 test('popup Cloud AI apps (Settings): connected shows how to add it to Claude or ChatGPT; the switch off signs out', async () => {
   const sent = [];
   let copied = '';

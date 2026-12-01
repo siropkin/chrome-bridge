@@ -789,22 +789,20 @@ function fetchHarness({ chunks = [], cap = 8, origin = 'https://example.test', o
   return { context, calls, requests, page };
 }
 
-test('cloud fetch while the profile blocks websites: no retry outside the page, which follows redirects unseen (D3 review: a redirector reached a blocked site)', async () => {
+test('cloud fetch: no retry outside the page, which follows redirects unseen — whether or not the profile blocks a website (P37, review H4: a redirector reached a blocked site, the hub\'s own pages, or this computer\'s network)', async () => {
   const chunks = () => [{ data: 'body', eof: true }];
-  {
-    const { context, calls } = fetchHarness({ blocked: ['mail.google.com'], chunks: chunks() });
-    await assert.rejects(
-      context.cmdFetch({ id: 7 }, { url: 'https://redirect.example/to?u=https://mail.google.com/feed', _link: 'cloud' }),
-      (e) => e.message === "in-page blocked — the page refused the request, and Cloud AI apps get no retry outside the page while the user blocks websites in this Chrome profile (it can't see where a redirect lands). Fetch it from a tab on https://redirect.example: open https://redirect.example/, then fetch that tab"
-    );
-    assert.ok(!calls.some(([m]) => m === 'Network.loadNetworkResource'), 'the browser-network read never ran');
-  }
-  // Nothing blocked, or the local link: the fallback runs as before.
-  for (const [blocked, link] of [[[], 'cloud'], [['mail.google.com'], 'local']]) {
+  for (const [blocked, to] of [[['mail.google.com'], 'https://mail.google.com/feed'], [[], 'https://cloud-bridge.example/app/settings'], [[], 'http://192.168.1.1/']]) {
     const { context, calls } = fetchHarness({ blocked, chunks: chunks() });
-    assert.equal((await context.cmdFetch({ id: 7 }, { url: 'https://example.test/file', _link: link })).body, 'body');
-    assert.ok(calls.some(([m]) => m === 'Network.loadNetworkResource'), `${link} with ${blocked.length} blocked`);
+    await assert.rejects(
+      context.cmdFetch({ id: 7 }, { url: 'https://redirect.example/to?u=' + to, _link: 'cloud' }),
+      (e) => e.message === 'in-page blocked — the page refused the request, and Cloud AI apps get no retry outside the page (nothing there can see where a redirect lands). Fetch it from a tab on https://redirect.example: open https://redirect.example/, then fetch that tab'
+    );
+    assert.ok(!calls.some(([m]) => m === 'Network.loadNetworkResource'), `the browser-network read never ran (${blocked.length} blocked)`);
   }
+  // The local link: the fallback runs as before.
+  const { context, calls } = fetchHarness({ blocked: ['mail.google.com'], chunks: chunks() });
+  assert.equal((await context.cmdFetch({ id: 7 }, { url: 'https://example.test/file', _link: 'local' })).body, 'body');
+  assert.ok(calls.some(([m]) => m === 'Network.loadNetworkResource'));
 });
 
 test('fetch IO stream preserves padded base64 and mixed chunks in byte order', async () => {
@@ -1363,7 +1361,7 @@ const serverAuth = (url, key = LOCAL_KEY) => {
   const s = nonce();
   return { type: 'auth', s, p: mac(key, 'server', new URL(url).searchParams.get('c'), s) };
 };
-function linksHarness({ profileId = 'pid', owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
+function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
   const sockets = [];
   const logs = [];
   const timers = [];
@@ -1399,7 +1397,7 @@ function linksHarness({ profileId = 'pid', owners = new Map(), driven = [], idRe
   const intervals = [];
   const ask = askFakes();
   const context = vm.createContext({
-    WS_URL: 'ws://127.0.0.1:9333/ws', BOOT_TS_P: Promise.resolve(123), PROFILE_ID: profileId, PROFILE_NAME: profileId ? 'oak' : '', INSTALL_TYPE: 'dev',
+    WS_URL: 'ws://127.0.0.1:9333/ws', BOOT_TS_P: Promise.resolve(123), PROFILE_ID: profileId, PROFILE_ID_STORED: idStored, PROFILE_NAME: profileId ? 'oak' : '', INSTALL_TYPE: 'dev',
     idReady, installReady: Promise.resolve(), WebSocket: FakeWS, crypto: { randomUUID: () => 'req-1', getRandomValues: (a) => webcrypto.getRandomValues(a), subtle: webcrypto.subtle }, atob,
     setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {},
     setInterval: (fn, ms) => intervals.push({ fn, ms }) && intervals.length, clearInterval() {},
@@ -2067,6 +2065,8 @@ async function cloudArm(opts = {}) {
   await h.flush();
   const ws = h.sockets.find((s) => s.url.includes('/arm'));
   ws.open();
+  // As the hub does right after arm/hello: until then no call runs (P37).
+  if (opts.policy !== false) await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: {} });
   let n = 0;
   const call = async (name, args, meta) => {
     const id = ++n;
@@ -2087,6 +2087,64 @@ test('cloud: dormant until paired — no hub, no token, no dial (boot or alarm)'
   await h.flush();
   assert.equal(h.sockets.filter((s) => s.url.includes('/arm')).length, 0);
   assert.equal(h.context.cloudState().paired, false);
+});
+
+// The worker's own top of file: where the id comes from, and whether it is the stored one.
+async function profileIdBoot(local) {
+  const context = vm.createContext({ crypto: { randomUUID: () => 'fresh-id' }, chrome: { storage: { local } } });
+  vm.runInContext(source.slice(source.indexOf('let PROFILE_ID ='), source.indexOf('// Store install or unpacked?')) + '\nthis.state = () => ({ id: PROFILE_ID, stored: PROFILE_ID_STORED }); this.idReady = idReady;', context);
+  await context.idReady;
+  return plain(context.state());
+}
+test('profile id: it counts as the stored one only when storage gave it or took it (P37: the hub keeps the rules under it)', async () => {
+  const written = [];
+  assert.deepEqual(await profileIdBoot({ get: async () => ({ profileId: 'kept-id' }), set: async (o) => written.push(o) }), { id: 'kept-id', stored: true });
+  assert.deepEqual(written, [], 'a stored id is not written again');
+  assert.deepEqual(await profileIdBoot({ get: async () => ({}), set: async (o) => written.push(o) }), { id: 'fresh-id', stored: true });
+  assert.deepEqual(plain(written), [{ profileId: 'fresh-id' }], 'a new profile: the id is the stored one once it is written');
+  assert.deepEqual(await profileIdBoot({ get: async () => ({}), set: async () => { throw new Error('quota'); } }), { id: 'fresh-id', stored: false }, 'not written: the next worker would make another');
+  assert.deepEqual(await profileIdBoot({ get: async () => { throw new Error('corrupt'); }, set: async () => {} }), { id: 'fresh-id', stored: false }, 'unreadable: an id for this worker only');
+});
+
+test('cloud: no dial with a profile id that isn\'t the stored one — the hub would find no rules under it, and none set means every step allowed (P37, review H3)', async () => {
+  const h = linksHarness({ cloud: PAIRED, idStored: false });
+  const arms = () => h.sockets.filter((s) => s.url.includes('/arm')).length;
+  await h.flush();
+  h.alarm();
+  await h.flush();
+  assert.equal(arms(), 0, 'not at boot, not on the alarm');
+  assert.ok(h.sockets.length > 0, 'the local link dials as before');
+  assert.equal(h.context.cloudState().noId, true, 'the popup says why');
+  assert.deepEqual(h.logs, ["cloud: not connecting — this profile's stored id hasn't loaded, and the hub keeps the user's rules under it; the keepalive alarm dials once it has, and an id Chrome couldn't read or save stays out until Chrome restarts"]);
+  h.context.PROFILE_ID_STORED = true; // the slow read came through
+  h.alarm();
+  await h.flush();
+  assert.equal(arms(), 1, 'the next alarm dials');
+  assert.equal(h.context.cloudState().noId, false);
+});
+
+test('cloud: a call on a connection that hasn\'t had its arm/policy runs nothing — the rules in hand are the last connection\'s, or none (P37, review H3)', async () => {
+  const h = await cloudArm({ policy: false });
+  const refused = "This Chrome profile hasn't received the user's Cloud Bridge rules on this connection yet, so nothing ran. Try again in a few seconds.";
+  const early = await h.call('chrome', { command: 'click github @e1' });
+  assert.deepEqual(forApp(early), { content: [{ type: 'text', text: refused }], isError: true });
+  assert.equal(early._meta, undefined, 'nothing to report: nothing ran');
+  assert.equal(h.handled.length, 0);
+  await h.ws.recv({ jsonrpc: '2.0', id: 'l', method: 'tools/list' });
+  assert.ok(h.ws.sent.find((m) => m.id === 'l').result.tools.length > 0, 'tools/list is answered before the rules: the hub asks it at hello');
+  await h.ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { click: 'off' } } });
+  assert.match(h.text(await h.call('chrome', { command: 'click github @e1' })), /^click is turned off/);
+  assert.equal(h.text(await h.call('chrome', { command: 'snap github' })), 'ok');
+  // The next connection starts without them, whatever this one had: click must not run on the old Off… or on nothing.
+  h.timers.length = 0;
+  h.ws.drop();
+  h.fire(1000);
+  await h.flush();
+  const next = h.sockets.filter((s) => s.url.includes('/arm'))[1];
+  next.open();
+  await next.recv({ jsonrpc: '2.0', id: 'n1', method: 'tools/call', params: { name: 'chrome', arguments: { command: 'snap github' } } });
+  assert.equal(next.sent.find((m) => m.id === 'n1').result.content[0].text, refused);
+  assert.equal(h.handled.length, 1, 'only the snap the first connection allowed');
 });
 
 test('cloud: a paired profile dials /arm with its token as a subprotocol, says hello and heartbeats', async () => {

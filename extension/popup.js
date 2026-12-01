@@ -386,6 +386,8 @@ function renderCloud(state, error) {
   if (s.pairing) line = 'Waiting for you to confirm on Cloud Bridge…';
   else if (!connected) line = 'Let Claude.ai or ChatGPT use this browser';
   else if (s.connected) line = 'Connected: Claude.ai and ChatGPT apps you add can use this browser';
+  // The worker won't dial without this profile's stored id: your rules are kept under it.
+  else if (s.noId) line = "Not connected: Chrome hasn't loaded this profile's saved settings, and without them your rules for AI apps wouldn't apply. If this doesn't clear in a minute, restart Chrome";
   else line = "Can't reach Cloud Bridge right now — retrying";
   $('cloud-status').title = host ? 'Cloud Bridge: ' + host : '';
   $('cloud-status').textContent = [error, s.notice, line].filter(Boolean).join(' · ');

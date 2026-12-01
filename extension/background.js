@@ -23,6 +23,11 @@ const WS_URL = 'ws://127.0.0.1:9333/ws';
 // migration would start driving the browser the human isn't watching.
 let PROFILE_ID = '';
 let PROFILE_NAME = '';
+// True once PROFILE_ID is the one in storage (read from it, or just written
+// to it). The hub keeps this profile's Cloud AI apps rules under the id, so
+// the cloud link never dials with any other: the hub would find no rules for
+// it, and none set means every step allowed.
+let PROFILE_ID_STORED = false;
 // Short stable human-readable profile name (e.g. 'birch'), derived once from
 // the profile id: '@4371' in the watch feed means nothing to a human, and
 // Chrome never exposes the profile's display name to an extension. Collision
@@ -39,7 +44,8 @@ const idReady = chrome.storage.local
   .get('profileId')
   .then(({ profileId }) => {
     setProfileId(profileId || crypto.randomUUID());
-    if (!profileId) chrome.storage.local.set({ profileId: PROFILE_ID }).catch(() => {});
+    if (profileId) PROFILE_ID_STORED = true;
+    else return chrome.storage.local.set({ profileId: PROFILE_ID }).then(() => { PROFILE_ID_STORED = true; }, () => {});
   })
   // Unreadable: an id for this worker's life (the server seats no id-less dial).
   .catch(() => setProfileId(crypto.randomUUID()));
@@ -654,7 +660,8 @@ addLink({
   retry: [1000, 60000],
   // Replaced by the hub's arm/policy (see cloudPolicy).
   policy: { commands: {}, blockedDomains: [], settingsUrl: '' },
-  enabled: () => !!(cloudCfg.enabled && cloudCfg.hub && cloudCfg.token),
+  // Never with an id that isn't the stored one (PROFILE_ID_STORED): the rules are kept under it.
+  enabled: () => !!(cloudCfg.enabled && cloudCfg.hub && cloudCfg.token && PROFILE_ID_STORED),
   async dial() {
     cloudHub = bareHost(new URL(cloudCfg.hub).hostname); // its own pages are off-limits to this link
     return cloudArmUrl(cloudCfg.hub);
@@ -884,6 +891,7 @@ function cloudPolicy(params) {
   return { commands, blockedDomains, settingsUrl };
 }
 const errMsg = (err) => String(err?.message ?? err).replace(/^(Error:\s*)+/, '');
+const CLOUD_NO_RULES = "This Chrome profile hasn't received the user's Cloud Bridge rules on this connection yet, so nothing ran. Try again in a few seconds.";
 
 async function cloudMessage(link, s, data) {
   if (data === 'pong') {
@@ -900,6 +908,7 @@ async function cloudMessage(link, s, data) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.method === 'arm/policy') {
     link.policy = cloudPolicy(msg.params);
+    s._policy = true; // this connection has its rules: calls may run (see tools/call)
     // The off-limits checks read it. The hub lists its own host too, for a
     // chrome-bridge that doesn't know hubSite: here that one isn't the user's.
     cloudBlocked = link.policy.blockedDomains.filter((d) => !hubSite(d));
@@ -936,6 +945,10 @@ async function cloudMessage(link, s, data) {
     // socket + started: a question belongs to this call — the connection it came
     // on, and the time it has left (askUser).
     const report = { command: null, site: null, steps: [], batch: false, app, socket: s, started: Date.now() };
+    // No rules on this connection yet: link.policy is the last connection's, or
+    // the default with every step allowed. The hub sends them right after
+    // arm/hello, before any call; one that comes first runs nothing.
+    if (!s._policy) return reply({ result: cloudText(CLOUD_NO_RULES, true) });
     let result;
     busy++; // the whole call, not only its commands: between two steps, or while the hub fetches a file, it runs none
     try {
@@ -1227,6 +1240,7 @@ function cloudState() {
   const p = cloudCfg.pairing;
   return {
     hub: cloudCfg.hub, paired: !!cloudCfg.token, enabled: !!cloudCfg.enabled, connected: linkOpen('cloud'), profile: PROFILE_NAME,
+    noId: !PROFILE_ID_STORED, // the cloud link stays down (its enabled()): the popup says why
     pairing: p ? { code: p.code, verificationUri: p.verificationUri, expires: p.expires } : null, notice: cloudCfg.notice || '',
   };
 }
@@ -1377,6 +1391,7 @@ Promise.race([
   }
   localLoaded = true; // a wedged read keeps the default: on
   for (const link of links.values()) connect(link);
+  if (!PROFILE_ID_STORED && cloudCfg.enabled && cloudCfg.token) logLine("cloud: not connecting — this profile's stored id hasn't loaded, and the hub keeps the user's rules under it; the keepalive alarm dials once it has, and an id Chrome couldn't read or save stays out until Chrome restarts");
   cloudPollPairing();
 });
 
@@ -5824,8 +5839,7 @@ async function cmdFetch(tab, msg) {
   try {
     const out = await runEval(tab.id, fetchSrc(msg.url, headers));
     // Where a redirect landed (url) is checked for cloud links, then dropped from
-    // the reply. (The browser-network fallback below can't report it, like a
-    // public name pointing into the LAN: that stays out of reach of this check.)
+    // the reply. (A public name pointing into the LAN stays out of reach of this check.)
     const { url: landed, ...reply } = out || {};
     const where = cloudLink(msg._link) && landed ? offLimitsUrl(landed) : null;
     if (where) throw offLimitsError(`the request was redirected to ${where}, which`, 'its answer is withheld', where);
@@ -5840,12 +5854,13 @@ async function cmdFetch(tab, msg) {
         String(e).replace(/^(Error:\s*)+/, '') + ' — custom headers ride only the in-page fetch; the browser-network fallback cannot carry them'
       );
     // That fallback follows redirects where nothing can see them: a redirector
-    // would hand a cloud link a blocked website's answer, cookies included
-    // (review). While this profile blocks websites, cloud fetches stay in the page.
-    if (cloudLink(msg._link) && cloudBlocked.length) {
+    // would hand a cloud link the answer of a blocked website, of the hub's own
+    // pages or of an address on this computer or its network, cookies included
+    // (review). Cloud fetches stay in the page, always.
+    if (cloudLink(msg._link)) {
       const origin = new URL(msg.url).origin;
       throw new Error(
-        `${String(e).replace(/^(Error:\s*)+/, '')} — the page refused the request, and Cloud AI apps get no retry outside the page while the user blocks websites in this Chrome profile (it can't see where a redirect lands). Fetch it from a tab on ${origin}: open ${origin}/, then fetch that tab`
+        `${String(e).replace(/^(Error:\s*)+/, '')} — the page refused the request, and Cloud AI apps get no retry outside the page (nothing there can see where a redirect lands). Fetch it from a tab on ${origin}: open ${origin}/, then fetch that tab`
       );
     }
     const read = await withDbg(tab.id, async () => {
