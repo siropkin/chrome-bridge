@@ -1,7 +1,7 @@
 # Chrome Web Store listing — canonical copy
 
 Paste-ready text for the Chrome Web Store console (no API for these fields — copy by hand).
-Keep in sync with README.md's pitch sections. Last synced: 2026-11-10 for v1.34.5 (optional Cloud AI apps bullet; PRIVACY names the developer-operated Cloud Bridge hub — the v1.30.6 text said there was no developer-operated relay, which 1.34 makes untrue). The full outcome-first rewrite is cloud-bridge plan step F1.
+Keep in sync with README.md's pitch sections. Last synced: 2026-12-01 for v1.36.12 (two ways to start with the no-terminal one first, what your AI can reach, the rules, the privacy section in PRIVACY.md's own words, the trademark line, the data categories and the reviewer note). Order for a release: tag → the release run's upload succeeds → paste and save everything here in the dashboard → `gh workflow run cws-submit.yml`.
 
 ## Title (= manifest `name`, ships with the extension — not a console field)
 
@@ -13,50 +13,74 @@ Claude.ai, Claude Code and other AI agents work in your own Chrome, logged in as
 
 ## Detailed description
 
-Chrome Bridge is a small, open-source CLI bridge for shell-capable AI agents to work in the Chrome you're already using: existing tabs, logged-in sessions and SSO.
+Chrome Bridge lets your AI agent work in the Chrome you already use: your open tabs and logged-in sessions, with no second browser and no logging in again. Each step shows on the tab, and one click takes the tab back.
 
-One Chrome extension connects to a local Node.js server and command-line interface with no third-party runtime dependencies. No separate browser or MCP server is required. The extension alone is not the full setup, and your chosen AI service may have its own costs.
+TWO WAYS TO START
 
-WHAT YOU CAN DO
-
-• Inspect a page using accessibility snapshots, scoped to one region or compared with the previous snapshot.
-• Check a user flow, fill a form, and verify the resulting page or server response.
-• Inspect network requests, console output, layout measurements and page-performance signals.
-• Use screenshots, mobile emulation and trusted input when a task needs them.
-• Work with a specific existing tab by copying its reference (id:… plus the Chrome profile name) from the extension popup.
-• Optionally let cloud AI apps such as Claude.ai or ChatGPT use this browser through Cloud Bridge (off until you connect it: popup → ⚙ Settings → Cloud AI apps). They reach public web pages only, and you can disconnect at any time.
-
-VISIBLE BROWSER FEEDBACK
-
-Driven tabs show a purple activity pill, action history and tab group. The pill's release control refuses subsequent commands until an explicit reclaim. An action already running may still finish; this is not an undo button or a security boundary against a malicious local agent.
-
-Multiple Chrome profiles are supported. Ambiguous matches require explicit profile selection. Some sites and commands require a visible tab, human authentication or other intervention. The bridge does not bypass login challenges or guarantee website compatibility.
-
-GETTING STARTED
-
-Requires Chrome 117 or newer, Node.js 18 or newer, and an AI agent that can run local shell commands. Documented setup supports macOS and Linux; Windows setup uses Git Bash.
-
+With Claude.ai (preview: it works and is still changing; nothing else to install)
 1. Install this extension.
-2. Click its toolbar button and press "Copy setup prompt".
-3. Paste that text to your agent (Claude Code, Cursor, or any agent that can run shell commands).
+2. Click the puzzle-piece icon in Chrome's toolbar, then Chrome Bridge → ⚙ Settings. Turn on "Cloud AI apps" and click Connect.
+3. On the page that opens, sign in with GitHub (a free account works; it is only your sign-in) and click Connect.
+4. Add the link that page gives you to Claude as a custom connector (a remote MCP server).
+Then start a new chat and type: "Use Cloud Bridge to list my open tabs."
+Claude Free (one custom connector), Pro, Max and Ultra can add it. On a Team or Enterprise plan an owner adds it first. Claude will say the connector isn't verified by Anthropic. That is expected.
 
-The agent downloads the bridge, starts the local server and checks the connection. Follow any permission or login prompts yourself. Setup time depends on your environment; the popup indicates when the bridge is connected.
+With Claude Code or another AI agent on your computer (also needs Node.js 18 or newer)
+1. Install this extension.
+2. Click Chrome Bridge in the toolbar and press "Copy setup prompt".
+3. Paste it to your agent. It sets up the rest and says when it is ready.
+Works on macOS and Linux; on Windows the setup uses Git Bash. Chrome 117 or newer.
+
+THINGS TO ASK
+• "Find my last three orders on this site and list what I paid."
+• "Compare the options in these open tabs and show the differences."
+• "Fill this form with the details I give you, then stop before submitting."
+
+WHAT YOUR AI CAN REACH
+It sees what you see and clicks what you can click, on any website, signed in as you. That includes your email and your bank. With Claude.ai, name them before your first task: on your Cloud Bridge page, open "Choose what AI apps may do" and list them under "Websites AI apps can't use". AI apps can't read or act on a website in that list. On the same page each kind of step is Allow, Ask or Off: Ask shows a small Chrome Bridge window that names the AI app, the step and the website, and nothing runs until you click Allow once. Cloud AI apps can't read files on your computer, and they are refused at addresses on your computer or home network. An agent on your computer has no such list. It reaches every tab in the Chrome profiles where this extension is installed, so use a separate profile as the fence.
+Cloud Bridge is a relay run by this extension's developer, off until you connect it. The privacy section below says what passes through it and what it keeps.
+
+A site with a CAPTCHA, a login prompt or bot protection may still need you.
+
+WHAT YOU SEE
+
+A tab your AI is working in shows a purple pill with the current step, its history, and a tab group. The pill's ⏏ takes the tab back: commands on it are refused from then on. A step already running may still finish, and an agent can deliberately take the tab up again, so this is not an undo button, and not a lock against a harmful program on your own computer.
 
 STAYING UP TO DATE
 
-Chrome updates this extension automatically; the bridge on your computer changes only when your agent runs its update command. When the two differ, the agent's health check says so and the popup shows a banner with a "Copy update prompt" button. Paste it to your agent: it brings the bridge to the release that matches this extension and restarts it, without touching your own changes.
+Chrome updates this extension automatically; the bridge on your computer changes only when your agent runs its update command. When the two differ, the popup shows a banner with a "Copy update prompt" button. Paste it to your agent: it brings the bridge to the release that matches this extension and restarts it, without touching your own changes.
 
-Chrome Bridge is free and MIT-licensed. Its focus is an inspectable, command-line workflow with visible browser feedback, not a claim to be faster, safer or more reliable than other automation tools. Interactive checks are not a replacement for a repeatable CI test suite.
-
-Source, setup and operating manual: https://github.com/siropkin/chrome-bridge
+Chrome Bridge is free and MIT-licensed. Source, setup and operating manual: https://github.com/siropkin/chrome-bridge
 
 PRIVACY
 
-The extension-to-CLI connection is local, through 127.0.0.1. Optional Cloud Bridge (off until you connect it) links a profile to a hub so cloud AI apps you authorize can drive it: by default the developer-operated public hub, or one you run. Commands and their results pass through that hub, which stores call metadata, plus a file a command saves (fetch --out, net --har) for one hour; the policy lists what it keeps. The local link sends no browsing data to the developer. Your connected AI agent receives page content and may send it to its model provider or other services. Requested browser actions, including form submissions and uploads, can send data to websites.
+On your computer, nothing goes to the developer: the extension talks only to a helper program on the same computer. Your AI agent gets the pages you point it at and may send them to its model provider. Cloud AI apps is off until you connect it. Once on, what the AI app reads and does in your Chrome passes through the Cloud Bridge server, run by the developer unless you run your own, and its operator could technically read it. That server keeps your GitHub username and account number, your connected profiles, AI apps and rules, a list of steps (time, AI app, website, kind of step, whether it worked) for 30 days, any file a step saved for 1 hour and, only if you switch it on, each step's details for 24 hours. "Delete my data" on your Cloud Bridge page removes all of that at once. Browser actions such as form submissions and uploads can send data to the websites involved.
 
 Use only information and accounts you are authorized to expose to your chosen agent. Full policy: https://raw.githubusercontent.com/siropkin/chrome-bridge/master/PRIVACY.md
 
-(The console's privacy-link checker rejected the github.com/blob/… URL as "not reachable" at v1.26.0 submission — the raw.githubusercontent.com URL passes. Paste the raw one into the console field, exactly, no trailing period.)
+Google Chrome is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.
+
+(The console's privacy-link checker rejected the github.com/blob/… URL as "not reachable" at v1.26.0 submission — the raw.githubusercontent.com URL passes. Paste the raw one into the console field, exactly, no trailing period. This note and the one below are not part of the description.)
+
+(Not in the description on purpose: ChatGPT. OpenAI's help page lists custom MCP servers for Business, Enterprise and Edu only; add it beside Claude.ai once a personal plan has been checked.)
+
+## Privacy practices tab: data the item handles
+
+Tick these five. The first three are new; the store showed only the last two on 2026-11-30, and an item whose privacy fields contradict its policy "may be removed".
+
+- Personally identifiable information: with Cloud AI apps on, the Cloud Bridge server keeps the GitHub username and account number you sign in with.
+- Authentication information: a network capture saved from a signed-in tab (`net --har`) contains that site's cookies and tokens, and over Cloud Bridge that file is kept at the server for one hour.
+- Location: the server keeps the approximate place (city, region, country) a pairing request came from for about 20 minutes, to show it on the confirmation page.
+- Web history: tab titles and addresses, when the agent lists tabs.
+- Website content: page text, screenshots, console and network lines, for the tab a command names.
+
+The three certifications below the list stay ticked (not sold, not used for unrelated purposes, not used for creditworthiness): PRIVACY.md's Limited Use paragraph says the same.
+
+## Note for the reviewer: why `eval` is not remote code
+
+Paste with every upload (the remote-code justification on the Privacy practices tab, and "Additional instructions" on the Test instructions tab):
+
+Chrome Bridge's single purpose is to let the user's own AI agent act in the user's tabs. Every command it accepts is defined in the package (commands.js); a connected agent chooses which to run, as with a remote-control tool. One command, eval (and wait --js), runs a JavaScript expression the agent supplies in the web page's main world, as the DevTools console does: through chrome.scripting.executeScript, inside which the page's own eval evaluates it, or through the Debugger API (Runtime.evaluate) when the page's CSP forbids eval. That expression runs as page script: it has no access to chrome.* or any extension API and cannot change the extension's code or behavior.
 
 ## Category
 
