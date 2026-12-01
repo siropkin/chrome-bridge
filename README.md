@@ -10,6 +10,8 @@ A small, open-source CLI bridge for **shell-capable AI agents** to work in the C
 
 Use it to inspect a page, check a user flow, fill a form, or investigate network and performance behavior. The bridge connection is local; **your chosen AI agent may send received page content to its model provider**. Existing-browser access and CLI automation are not exclusive to Chrome Bridge; [compare the trade-offs](#how-it-compares).
 
+Claude Code through Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry or an API key? [Claude's own Chrome integration is off there](#claude-in-chrome-requires-a-claudeai-subscription); chrome-bridge works with any agent that can run a shell command.
+
 ![a driven tab in motion — the 🟣 pill narrates each action, a purple frame lights up while a command runs, the pointer flashes where the agent clicks](docs/demo.gif)
 
 **[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg)**, or `git clone` this repo and load the unpacked folder.
@@ -137,6 +139,7 @@ A real run, checked live on GitHub: [recipes/github.com.md](recipes/github.com.m
 
 ## You stay in control
 
+- **A local agent can reach every tab in the Chrome profiles where the extension is installed**, signed in as you: your email, your bank, your work consoles. There is no per-site block list for local agents (Cloud Bridge has one for cloud AI apps). The fence is a separate Chrome profile: install the extension only in the profile you want agents to use, and chrome-bridge gives them no way into your other profiles. What an agent reads from a page, it may send to its model provider.
 - **Every tab the agent touches wears a 🟣 pill**, including tabs it only reads. The pill shows what's happening right now (`🟣 taking screenshot…`) and keeps a history of past actions. Driven tabs also join a 🟣 tab group, which a page can't fake.
 - **⏏ on the pill disconnects the agent from that tab.** The bridge refuses subsequent commands until an explicit `mark`; the agent is instructed to ask you before reclaiming it. An action already running may still finish. This is a workflow control, not a security boundary against a malicious local agent.
 - **The toolbar popup hands a tab back in one click**: while the agent works in the tab you're on, **⏏ Release this tab** gives it back — the same as the ⏏ on the page's pill, and it also works on pages that can't show the pill (chrome://, PDF, the Web Store).
@@ -167,24 +170,35 @@ What agents see while two links are on:
 
 ## How it compares
 
-Based on the linked official documentation, checked 2026-11-05. These are workflow trade-offs, not a ranking or a benchmark.
+Based on the linked official documentation, checked 2026-11-30. These are workflow trade-offs, not a ranking or a benchmark.
 
 | Option | Where it fits |
 |---|---|
-| **Chrome Bridge** | A small, MIT-licensed extension plus local Node server/CLI with no third-party runtime dependencies. Designed around existing Chrome tabs, shell commands, scoped/diff snapshots, in-page action narration, and explicit profile routing. |
+| **Chrome Bridge** | A small, MIT-licensed extension plus local Node server/CLI with no third-party runtime dependencies. Designed around existing Chrome tabs, shell commands, scoped/diff snapshots, in-page action narration, and explicit profile routing. A local agent can use any tab in a connected profile without asking first; you see it on the tab and can take the tab back. |
 | **[Playwright extension + MCP](https://github.com/microsoft/playwright/tree/main/packages/extension#readme)** | Also connects to existing logged-in tabs. Its documented controls include connection approval, per-client tab groups and disconnection. It is a valid alternative for an MCP-based workflow. |
-| **[Playwright CLI + skills](https://github.com/microsoft/playwright-cli)** | Provides shell-based browser automation for coding agents without MCP. It supports browser sessions and persistent profiles. Playwright and its CLI are also open source (Apache-2.0). |
-| **[Claude in Chrome + Claude Code](https://code.claude.com/docs/en/chrome)** | Integrates browser testing, form filling and debugging into Claude Code, including its VS Code extension, and shares browser login state. Its documented prerequisites include a direct Anthropic plan and sign-in. |
+| **[Playwright CLI + skills](https://github.com/microsoft/playwright-cli)** | Shell commands for coding agents, without MCP. `playwright-cli attach --extension=chrome` connects to your running Chrome through the Playwright extension: you approve the connection and pick the tabs, and each session gets its own tab group. `playwright-cli show` opens a dashboard to watch and control sessions. Works with any agent that can run a shell command. Open source (Apache-2.0). |
+| **[Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)** | The Chrome DevTools team's MCP server, with a `chrome-devtools` CLI and skills. With `--autoConnect` it attaches to the Chrome you have running (Chrome 144 or newer) after you switch on remote debugging at `chrome://inspect/#remote-debugging`. Chrome asks for permission for each debugging session and shows a banner. With several profiles open it connects to the default one. Open source (Apache-2.0). |
+| **[Browser MCP](https://browsermcp.io)** | An extension and a local MCP server for Claude Code, Cursor, Codex and other MCP apps. You allow it once with a six-digit code; agents then work in tab groups of their own, and you drag a tab in to hand it over. **Stop** in its popup pauses every agent. Its MCP server is open source (Apache-2.0). |
+| **[ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension)** | Lets the ChatGPT desktop app read and act in Chrome, Edge, Brave, Opera or Vivaldi on sites where you are signed in. ChatGPT asks per website (Allow once, Allow for this site, Allow for all sites, Decline) and keeps an allowlist and a blocklist. ChatGPT only, and it needs the desktop app. |
+| **[Claude in Chrome + Claude Code](https://code.claude.com/docs/en/chrome)** | Integrates browser testing, form filling and debugging into Claude Code, including its VS Code extension, and shares browser login state. It needs a direct Anthropic plan (Pro, Max, Ultra, Team or Enterprise) and a claude.ai sign-in ([more below](#claude-in-chrome-requires-a-claudeai-subscription)). |
 
-Choose Chrome Bridge if its command interface, visible action feedback and small dependency footprint suit your workflow. Agent independence is a difference from Anthropic's integration, not from Playwright. Logged-in browser access, accessibility snapshots, open source, CLI operation and human controls are not unique claims.
+Choose Chrome Bridge if its command interface, visible action feedback and small dependency footprint suit your workflow. Working with any agent is a difference from Anthropic's and OpenAI's own integrations, not from Playwright, Chrome DevTools MCP or Browser MCP. Logged-in browser access, accessibility snapshots, open source, CLI operation and human controls are not unique claims.
 
 For repeatable regression tests in CI, consider [Playwright Test](https://playwright.dev/docs/intro). Chrome Bridge's interactive checks do not replace a test runner. Its setup still requires an extension, Node and a local server; some sites or commands require human intervention or a visible tab.
 
 There is no published head-to-head benchmark establishing that Chrome Bridge is faster, safer, more reliable or more token-efficient than these alternatives. The demos show capabilities on specific pages, not superiority or universal website compatibility.
 
+### "Claude in Chrome requires a claude.ai subscription"
+
+That is the message Claude Code users on API billing report from `claude --chrome` ([anthropics/claude-code#17656](https://github.com/anthropics/claude-code/issues/17656)). [Claude's documentation](https://code.claude.com/docs/en/chrome) says its Chrome integration is not available through Amazon Bedrock, Google Cloud's Agent Platform (Vertex) or Microsoft Foundry, stays off when you sign in with an API key or a long-lived token, and is not available to organizations with Zero Data Retention.
+
+chrome-bridge has no sign-in of its own: it works with any agent that can run a shell command, however that agent reaches its model. The local link sends nothing to chrome-bridge's developer; what the agent reads from a page goes to the model provider you already chose. Playwright CLI and Chrome DevTools MCP, in the table above, don't depend on a Claude plan either.
+
 ### Chrome 136 broke copying (or reusing) your Chrome profile
 
 Since Chrome 136 (May 2025), Chrome ignores `--remote-debugging-port` on your default profile, and a copied profile loses its logins ("Failed to decrypt", "Chrome is already in use"). chrome-bridge runs inside the Chrome you already have open, so none of that applies: no debugging port, no profile copy, no relaunch.
+
+Since Chrome 144 there is a built-in way back: switch on remote debugging at `chrome://inspect/#remote-debugging`, and a tool such as Chrome DevTools MCP (`--autoConnect`) can attach to the Chrome you have running. Chrome asks you to allow each new debugging session and, with several profiles open, connects to the default one; chrome-bridge is allowed once, when you install it, and you name the profile.
 
 ## Security
 
