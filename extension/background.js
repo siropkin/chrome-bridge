@@ -4811,7 +4811,7 @@ const SETTLE_SRC = `(async () => {
 // pre-filter ("does this page mention X?"), never as ground truth.
 // ponytail: 3000-char page cap stays under Nano's default input quota; if real
 // use needs whole-page Q&A, chunk + map-reduce is the upgrade path.
-const NANO_GUARD = `if (typeof LanguageModel === 'undefined') throw new Error('no Prompt API in this Chrome (needs 138+) — developer.chrome.com/docs/ai/get-started');
+const NANO_GUARD = `if (typeof LanguageModel === 'undefined') throw new Error('no Prompt API in this Chrome (needs 148+) — developer.chrome.com/docs/ai/get-started');
   const avail = await LanguageModel.availability();
   if (avail !== 'available') throw new Error('Gemini Nano not ready (availability: ' + avail + ') — the first LanguageModel.create() downloads it (~2GB), then ask works');`;
 
