@@ -650,6 +650,7 @@ addLink({
   policy: { commands: {}, blockedDomains: [], settingsUrl: '' },
   enabled: () => !!(cloudCfg.enabled && cloudCfg.hub && cloudCfg.token),
   async dial() {
+    cloudHub = bareHost(new URL(cloudCfg.hub).hostname); // its own pages are off-limits to this link
     return cloudArmUrl(cloudCfg.hub);
   },
   // Browsers can't set headers on a WebSocket: the token rides as a subprotocol.
@@ -866,7 +867,9 @@ async function cloudMessage(link, s, data) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.method === 'arm/policy') {
     link.policy = cloudPolicy(msg.params);
-    cloudBlocked = link.policy.blockedDomains; // the off-limits checks read it
+    // The off-limits checks read it. The hub lists its own host too, for a
+    // chrome-bridge that doesn't know hubSite: here that one isn't the user's.
+    cloudBlocked = link.policy.blockedDomains.filter((d) => !hubSite(d));
     return;
   }
   // The name AI apps pick this profile by: the user may rename it on the
@@ -6198,8 +6201,8 @@ function privateHost(hostname) {
 }
 
 // Where a cloud link may not go, or null: a place on this computer or its
-// network, a website the user blocked for Cloud AI apps, or a non-web page.
-// blob: pages count as their http(s) origin.
+// network, Cloud Bridge's own pages, a website the user blocked for Cloud AI
+// apps, or a non-web page. blob: pages count as their http(s) origin.
 function offLimitsUrl(raw) {
   let u;
   try {
@@ -6214,7 +6217,7 @@ function offLimitsUrl(raw) {
       return 'blob: pages';
     }
   }
-  if (u.protocol === 'http:' || u.protocol === 'https:') return privateHost(u.hostname) || blockedSite(u.hostname) ? u.host : null;
+  if (u.protocol === 'http:' || u.protocol === 'https:') return privateHost(u.hostname) || hubSite(u.hostname) || blockedSite(u.hostname) ? u.host : null;
   return u.href === 'about:blank' ? null : u.protocol + ' pages';
 }
 
@@ -6223,10 +6226,22 @@ function offLimitsUrl(raw) {
 // like a place on this computer — no open, read or act — each with its
 // subdomains. blockedSite answers with the blocked entry, or null.
 let cloudBlocked = [];
+const bareHost = (host) => String(host).toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 function blockedSite(host) {
-  const h = String(host).toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const h = bareHost(host);
   return cloudBlocked.find((d) => h === d || h.endsWith('.' + d)) || null;
 }
+
+// Cloud Bridge's own pages, on the hub this profile's cloud link dialed (dial
+// sets it): the profile is signed in there, because pairing is approved in this
+// Chrome, and those pages set the rules, allow AI apps, approve a pairing and
+// delete the account. An AI app that could click there could lift its own rules
+// (review H1). Off-limits to cloud links always, whatever the user's list says;
+// any port, either scheme (the sign-in cookie follows the host). That host
+// only: the cookie carries no Domain, so a subdomain is another website.
+let cloudHub = '';
+const hubSite = (host) => !!cloudHub && bareHost(host) === cloudHub;
+const HUB_PAGES = "Cloud Bridge's own website, whose pages are the user's to use (their rules, their Activity, the AI apps they allowed)";
 
 const cloudLink = (link) => !!link && link !== 'local';
 
@@ -6244,7 +6259,9 @@ function hostOf(url) {
 // where: the address alone, when the subject is a phrase.
 function offLimitsError(subject, outcome = 'nothing ran', where = subject) {
   const err = new Error(
-    blockedSite(where)
+    hubSite(where)
+      ? `${subject} is ${HUB_PAGES}; ${outcome}. Ask the user to open it themselves. For a file Cloud Bridge saved, call resources/read on its link`
+      : blockedSite(where)
       ? `${subject} is a website the user blocked for Cloud AI apps in their Cloud Bridge settings; ${outcome}. Do the task without it, or ask the user to do this part themselves`
       : `${subject} is on this computer or its local network — Cloud AI apps reach public web pages only (not localhost, private or link-local addresses, *.local, or file:, data: and view-source: pages); ${outcome}. Ask the user to do this with an AI agent on their computer, or to open it themselves`
   );
@@ -6286,7 +6303,7 @@ function netOffLimits(raw) {
   } catch {
     return false;
   }
-  return /^(https?|wss?):$/.test(u.protocol) ? privateHost(u.hostname) || !!blockedSite(u.hostname) : u.protocol === 'file:';
+  return /^(https?|wss?):$/.test(u.protocol) ? privateHost(u.hostname) || hubSite(u.hostname) || !!blockedSite(u.hostname) : u.protocol === 'file:';
 }
 
 // After an action navigated a tab: the snapshot that would come back, withheld
@@ -6296,6 +6313,7 @@ async function offLimitsLanding(tabId) {
   const t = await chrome.tabs.get(tabId).catch(() => null);
   const where = t && tabOffLimits(t);
   if (!where) return null;
+  if (hubSite(where)) return `${where} — ${HUB_PAGES}, so Cloud AI apps get no snapshot of it. Go back (nav <match> <another url>) or close it`;
   if (blockedSite(where)) return `${where} — a website the user blocked for Cloud AI apps, so they get no snapshot of it. Go back (nav <match> <another url>) or close it`;
   return `${where} — on this computer or its local network, so Cloud AI apps get no snapshot of it. Go back (nav <match> <public url>) or close it, or ask the user to continue with an AI agent on their computer`;
 }
@@ -6312,7 +6330,9 @@ async function offLimitsNow(msg) {
 // address, no page content: fetch's scratch tab needs the id to be closed).
 const BACK_OUT = new Set(['navigate', 'release', 'close', 'unemulate', 'open']);
 const withheld = (where, outcome) =>
-  blockedSite(where)
+  hubSite(where)
+    ? `this tab is now on ${where}, ${HUB_PAGES}, so Cloud AI apps get nothing back from it (the command ${outcome}). Go back (nav <match> <another url>) or close it`
+    : blockedSite(where)
     ? `this tab is now on ${where}, a website the user blocked for Cloud AI apps, so they get nothing back from it (the command ${outcome}). Go back (nav <match> <another url>) or close it`
     : `this tab is now on ${where}, on this computer or its local network, so Cloud AI apps get nothing back from it (the command ${outcome}). Go back (nav <match> <public url>) or close it, or ask the user to continue with an AI agent on their computer`;
 // tabs and doctor list every tab: a cloud link gets the row of a tab it may not
@@ -6324,7 +6344,7 @@ function hiddenFrom(link, tab) {
 function tabRowFor(link, tab, row) {
   const where = hiddenFrom(link, tab);
   if (!where) return row;
-  const why = blockedSite(where) ? 'a website the user blocked for Cloud AI apps, so they' : 'on this computer or its local network, so Cloud AI apps';
+  const why = hubSite(where) ? `${HUB_PAGES}, so Cloud AI apps` : blockedSite(where) ? 'a website the user blocked for Cloud AI apps, so they' : 'on this computer or its local network, so Cloud AI apps';
   return { ...row, url: '', title: '', offLimits: `${where}: ${why} can't read or use this tab` };
 }
 // --- end off-limits

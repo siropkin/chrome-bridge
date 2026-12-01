@@ -294,6 +294,50 @@ test('cloud blocked websites (D3): no open, read or act there, subdomains includ
   assert.doesNotThrow(() => context.refuseOffLimits({ type: 'open', url: 'https://www.chase.com/', _link: 'cloud' }), 'unblocked: allowed again');
 });
 
+test('cloud links can\'t use Cloud Bridge\'s own pages: an AI app that clicked there as the signed-in person could lift its own rules (review H1)', async () => {
+  const HUB = 'https://cloud-bridge.example.workers.dev';
+  const HOST = 'cloud-bridge.example.workers.dev';
+  const OWN = "Cloud Bridge's own website, whose pages are the user's to use (their rules, their Activity, the AI apps they allowed)";
+  const tabs = new Map([[7, { id: 7, url: `${HUB}/app/settings?profile=a1`, title: 'What AI apps may do' }], [9, { id: 9, url: 'https://example.com/' }]]);
+  const { ws, flush, context } = await cloudArm({ cloud: { ...PAIRED, hub: HUB }, owners: new Map([[7, 'cloud'], [9, 'cloud']]), driven: [7, 9], tabsGet: async (id) => tabs.get(id) });
+  assert.equal(ws.url, `wss://${HOST}/arm`);
+  // Before anything runs: every page of the hub this profile dialed, on any port and either scheme.
+  const refusal = `${HOST} is ${OWN}; nothing ran. Ask the user to open it themselves. For a file Cloud Bridge saved, call resources/read on its link`;
+  for (const type of ['open', 'navigate', 'fetch'])
+    for (const path of ['/app/settings?profile=a1', '/app', '/authorize?client_id=x', '/pair?code=ABCD-EFGH', '/app/delete', '/files/f1/trace.har', '/'])
+      assert.throws(() => context.refuseOffLimits({ type, url: HUB + path, _link: 'cloud' }), (e) => e.message === refusal && e.offLimits, `${type} ${path}`);
+  assert.throws(() => context.refuseOffLimits({ type: 'open', url: `http://${HOST.toUpperCase()}.:8443/app`, _link: 'cloud' }), /is Cloud Bridge's own website/, 'any case, a trailing dot, any port, http');
+  assert.throws(() => context.refuseOffLimits({ type: 'open', url: `blob:${HUB}/0f1e`, _link: 'cloud' }), /is Cloud Bridge's own website/, 'a blob: page of the hub');
+  // Other websites, the host's neighbours included, stay reachable; local agents keep their reach.
+  for (const url of ['https://example.com/', 'https://example.workers.dev/', `https://x.${HOST}/`, `https://not${HOST}/`]) assert.doesNotThrow(() => context.refuseOffLimits({ type: 'open', url, _link: 'cloud' }), url);
+  assert.doesNotThrow(() => context.refuseOffLimits({ type: 'open', url: `${HUB}/app/settings`, _link: 'local' }));
+  // A tab that got there anyway (the user opened it, a link, a redirect): no read, no click, no typing — only backing out.
+  for (const type of ['snap', 'shot', 'click', 'fill', 'type', 'press', 'eval', 'net', 'upload', 'mark'])
+    assert.throws(() => context.refuseOffLimitsTab(tabs.get(7), { type, _link: 'cloud' }), (e) => e.message === `this tab is on ${HOST}, which is ${OWN}; nothing ran. Ask the user to open it themselves. For a file Cloud Bridge saved, call resources/read on its link`, type);
+  assert.throws(() => context.refuseOffLimitsTab({ id: 8, url: 'https://example.com/', pendingUrl: `${HUB}/app/settings` }, { type: 'click', _link: 'cloud' }), /which is Cloud Bridge's own website/, 'a pending navigation counts');
+  for (const type of ['release', 'close', 'unemulate', 'navigate']) assert.doesNotThrow(() => context.refuseOffLimitsTab(tabs.get(7), { type, _link: 'cloud' }), type);
+  assert.doesNotThrow(() => context.refuseOffLimitsTab(tabs.get(7), { type: 'click', _link: 'local' }));
+  // Listed without its address or title (the address carries the profile's id); nothing comes back from it.
+  assert.deepEqual(plain(context.tabRowFor('cloud', tabs.get(7), { id: 7, url: tabs.get(7).url, title: tabs.get(7).title })), { id: 7, url: '', title: '', offLimits: `${HOST}: ${OWN}, so Cloud AI apps can't read or use this tab` });
+  assert.equal(await context.offLimitsLanding(7), `${HOST} — ${OWN}, so Cloud AI apps get no snapshot of it. Go back (nav <match> <another url>) or close it`);
+  assert.equal(await context.offLimitsLanding(9), null);
+  assert.equal(vm.runInContext('withheld', context)(HOST, 'ran'), `this tab is now on ${HOST}, ${OWN}, so Cloud AI apps get nothing back from it (the command ran). Go back (nav <match> <another url>) or close it`);
+  // Its requests (they carry the sign-in cookie) stay out of a capture taken on another page; a redirect there is named.
+  assert.equal(context.netOffLimits(`${HUB}/app/activity.json`), true);
+  assert.equal(context.netOffLimits(`wss://${HOST}/app/activity/live`), true);
+  assert.equal(context.netOffLimits('https://example.com/api'), false);
+  assert.equal(context.offLimitsError(`the request was redirected to ${HOST}, which`, 'its answer is withheld', HOST).message, `the request was redirected to ${HOST}, which is ${OWN}; its answer is withheld. Ask the user to open it themselves. For a file Cloud Bridge saved, call resources/read on its link`);
+  // Not a rule the user can lift: an empty list changes nothing, and the hub's own
+  // entry for itself (sent for a chrome-bridge without this check) isn't the user's.
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: {}, blockedDomains: [HOST, 'chase.com'], settingsUrl: `${HUB}/app/settings?profile=a1` } });
+  await flush();
+  assert.deepEqual(plain(vm.runInContext('cloudBlocked', context)), ['chase.com']);
+  assert.throws(() => context.refuseOffLimits({ type: 'open', url: `${HUB}/app/settings?profile=a1`, _link: 'cloud' }), (e) => e.message === refusal);
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: {}, blockedDomains: [], settingsUrl: `${HUB}/app/settings?profile=a1` } });
+  await flush();
+  assert.throws(() => context.refuseOffLimits({ type: 'open', url: `${HUB}/app/settings?profile=a1`, _link: 'cloud' }), (e) => e.message === refusal);
+});
+
 test('cloud policy (D3): arm/policy sets the rules, the blocked websites and the settings link; anything malformed counts as nothing set', async () => {
   const { ws, flush, context } = await cloudArm();
   const policy = () => JSON.parse(JSON.stringify(context.links.get('cloud').policy));
