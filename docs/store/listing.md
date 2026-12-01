@@ -9,7 +9,7 @@ Chrome Bridge - AI Agent Browser Automation
 
 ## Short description (max 132 chars)
 
-Open-source browser automation for shell-capable AI agents. Uses existing Chrome tabs and a local Node.js server.
+Claude.ai, Claude Code and other AI agents work in your own Chrome, logged in as you. You see each step and can take a tab back.
 
 ## Detailed description
 

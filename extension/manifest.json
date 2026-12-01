@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Chrome Bridge - AI Agent Browser Automation",
-  "version": "1.36.4",
+  "version": "1.36.5",
   "minimum_chrome_version": "117",
-  "description": "Open-source browser automation for shell-capable AI agents. Uses existing Chrome tabs and a local Node.js server.",
+  "description": "Claude.ai, Claude Code and other AI agents work in your own Chrome, logged in as you. You see each step and can take a tab back.",
   "icons": { "128": "icons/icon128.png", "48": "icons/icon48.png", "32": "icons/icon32.png", "16": "icons/icon16.png" },
   "permissions": ["tabs", "tabGroups", "scripting", "alarms", "debugger", "storage", "clipboardWrite", "nativeMessaging"],
   "host_permissions": ["<all_urls>"],

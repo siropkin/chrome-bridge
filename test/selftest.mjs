@@ -189,6 +189,17 @@ try {
   // nothing but this check compares them — the v1.6.0 eager-clear bug shipped
   // precisely because same-version drift was invisible everywhere else.
   assert(PKG_V === MANIFEST_V, 'drift: package.json version matches extension/manifest.json', `package.json ${PKG_V} vs manifest ${MANIFEST_V}`);
+  // The manifest's description is the Chrome Web Store's one-line summary: the
+  // store refuses more than 132 characters, and it rides a tag, so a long one
+  // would fail at upload. package.json and the listing draft say the same line.
+  {
+    const summary = JSON.parse(fs.readFileSync(`${ROOT}extension/manifest.json`, 'utf8')).description;
+    assert(
+      [...summary].length <= 132 && JSON.parse(fs.readFileSync(`${ROOT}package.json`, 'utf8')).description === summary && fs.readFileSync(`${ROOT}docs/store/listing.md`, 'utf8').includes(`\n${summary}\n`),
+      'store summary: the manifest description is at most 132 characters, and package.json and docs/store/listing.md carry the same line',
+      `${[...summary].length} chars: ${summary}`
+    );
+  }
 
   // health before extension connects
   let h = await cli('health');
