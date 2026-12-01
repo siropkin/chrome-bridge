@@ -1246,7 +1246,7 @@ function askHarness(opts) {
   };
   return { ...fakes, context, timers, logs, tabsRemoved, flush };
 }
-const ASKED = { app: '“Claude”', command: 'eval', title: 'Run its own code in a page, including while waiting', site: 'github.com', line: 'eval github "document.title"', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
+const ASKED = { app: '“Claude”', command: 'eval', title: 'Run a program the AI wrote inside a page', site: 'github.com', line: 'eval github "document.title"', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
 
 test('ask window (D3b): one question at a time, in front over the window last used; its page reads it and answers once, then the window closes', { timeout: 10_000 }, async () => {
   const h = askHarness();
@@ -2196,7 +2196,21 @@ test('cloud hello: the registry lists every browser command in people\'s words, 
   for (const e of registry) {
     assert.ok(e.title && e.title.length <= 60 && !/\b(eval|snap|CDP|DOM|a11y|@ref)\b/.test(e.title), `${e.name}: a plain title (${e.title})`);
     assert.ok(Object.values(C.GROUP_TITLES).includes(e.group), `${e.name}: a people's group (${e.group})`);
+    // The hub keeps 80 characters of a heading (40 before P40): a longer one shows cut.
+    assert.ok(e.group.length <= 80, `${e.name}: a heading the hub shows whole (${e.group})`);
   }
+  // A person who has never opened DevTools chooses by these words alone (P40): no
+  // "console", "CPU", "network", "grid" or "marker", and the three groups whose
+  // steps reach past looking say what they can do.
+  const label = Object.fromEntries(registry.map((e) => [e.name, e.title]));
+  assert.deepEqual(
+    ['console', 'perf', 'grid', 'net', 'eval', 'doctor', 'mark'].map((n) => label[n]),
+    ["Read a page's hidden log and error messages", 'Check how hard a page works your computer', 'Draw guide lines over a page', 'Record what a page sends and receives', 'Run a program the AI wrote inside a page', 'Check tabs for AI marks left behind', 'Use a tab again after you took it back'],
+  );
+  assert.equal(label.fetch, 'Send requests from a page, signed in as you');
+  for (const e of registry) assert.ok(!/\b(console|CPU|network|grid|markers?)\b/i.test(e.title), `${e.name}: no developer's word (${e.title})`);
+  const heading = (name) => registry.find((e) => e.name === name).group;
+  assert.deepEqual([heading('click'), heading('fetch'), heading('eval'), heading('snap')], ['Acting on pages (can change or send things)', 'Requests and data (can send as you)', 'Running code in pages (can do almost anything)', 'Reading pages']);
   const tools = Object.fromEntries(registry.map((e) => [e.name, e.tools]));
   assert.deepEqual([tools.snap, tools.fill, tools.eval, tools.close], [['chrome_snap'], ['chrome_fill'], [], ['chrome_close']]);
   assert.deepEqual(registry.flatMap((e) => e.tools).sort(), [...C.TOOLS.filter((t) => t.command).map((t) => t.name)].sort(), 'every typed tool belongs to exactly one command');
@@ -2756,7 +2770,7 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   const { deadline, ends } = handled[0]._ask;
   assert.equal(ends - deadline, 5000, 'and the call itself ends 5s later: 50s, what a wait behind the question is cut to (askGate)');
   assert.ok(deadline >= started + 45000 && deadline <= Date.now() + 45000, 'one budget for the call\'s questions: 45s from when it came in');
-  assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run its own code in a page, including while waiting', line: 'eval github document.title', note: CODE_NOTE, settingsUrl, socket: true });
+  assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run a program the AI wrote inside a page', line: 'eval github document.title', note: CODE_NOTE, settingsUrl, socket: true });
   assert.equal(handled[0]._ask.socket, ws, 'the hub connection it came on (askCancel)');
   await call('chrome_fill', { tab: 'github', target: '@e5', value: 'hunter2' });
   assert.deepEqual(question(handled[1]), { app: 'An AI app', command: 'fill', title: 'Fill in fields, replacing what is there', line: 'fill github @e5 --diff -- "***"', note: `${TEXT_NOTE} @e5 points at one button, link or field on that page. Its name isn't shown here.`, settingsUrl, socket: true }, 'a typed value never shows, and the question says so; the AI app gave no name');

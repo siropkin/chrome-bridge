@@ -31,20 +31,22 @@
   //   pageCode     false, or the argument that carries caller JavaScript run in
   //                the page: eval-equivalent for any policy (never readOnly)
   //   title        browser commands: what it does, in people's words (the Cloud
-  //                Bridge settings page lists them; GROUP_TITLES heads each group)
+  //                Bridge settings page lists them; GROUP_TITLES heads each group,
+  //                and says so where a group's steps reach past looking: a person
+  //                choosing Allow, Ask or Off has only these words to go by)
   const GROUPS = Object.freeze(['Observe', 'Act', 'Navigate', 'Network & data', 'Page code', 'Hand-off', 'Housekeeping', 'Local admin']);
   const GROUP_TITLES = Object.freeze({
     Observe: 'Reading pages',
-    Act: 'Acting on pages',
+    Act: 'Acting on pages (can change or send things)',
     Navigate: 'Tabs and moving around',
-    'Network & data': 'Requests and data',
-    'Page code': 'Running code in pages',
+    'Network & data': 'Requests and data (can send as you)',
+    'Page code': 'Running code in pages (can do almost anything)',
     'Hand-off': 'Waiting and handing over',
     Housekeeping: 'Housekeeping',
   });
   const TITLES = {
     tabs: 'See your open tabs',
-    doctor: 'Find leftover AI markers on tabs',
+    doctor: 'Check tabs for AI marks left behind',
     open: 'Open new tabs',
     nav: 'Go to another address in a tab',
     close: 'Close tabs',
@@ -62,15 +64,15 @@
     upload: 'Upload files',
     ask: "Ask Chrome's built-in AI about a page",
     wait: 'Wait for something on a page, or hand a tab to you',
-    eval: 'Run its own code in a page, including while waiting',
+    eval: 'Run a program the AI wrote inside a page',
     shot: 'Take screenshots',
-    net: "Watch a page's network requests",
+    net: 'Record what a page sends and receives',
     fetch: 'Send requests from a page, signed in as you',
-    perf: "Measure a page's CPU use",
+    perf: 'Check how hard a page works your computer',
     measure: 'Measure sizes and positions on a page',
-    console: "Read a page's console messages",
-    grid: 'Show an alignment grid on a page',
-    mark: 'Mark a tab as used by the AI',
+    console: "Read a page's hidden log and error messages",
+    grid: 'Draw guide lines over a page',
+    mark: 'Use a tab again after you took it back',
     release: 'Hand a tab back to you',
     activate: 'Bring a tab to the front',
     note: 'Show you a note in a tab',

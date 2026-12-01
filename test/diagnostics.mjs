@@ -286,7 +286,7 @@ function askPage(reply) {
   const wake = () => timers.find((t) => t.ms === 700).fn();
   return { el, sent, timers, settle, wake, key: (e) => keydown(e) };
 }
-const QUESTION_VIEW = { ok: true, app: '“Claude”', title: 'Run its own code in a page, including while waiting', command: 'eval', site: 'github.com', line: 'eval github document.title', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
+const QUESTION_VIEW = { ok: true, app: '“Claude”', title: 'Run a program the AI wrote inside a page', command: 'eval', site: 'github.com', line: 'eval github document.title', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
 
 test('ask window page (D3b): shows the question in plain words, wakes its buttons after a moment with Deny focused, and answers once — only for the person\'s own click', { timeout: 10_000 }, async () => {
   const h = askPage((m) => (m.type === 'ask-get' ? { ...QUESTION_VIEW, expires: Date.now() + 44_500 } : { ok: true }));
