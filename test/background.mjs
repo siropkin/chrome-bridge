@@ -1989,6 +1989,25 @@ test('ask gate (D3b): the question names the tab\'s website; yes runs the comman
   assert.match(prelude, /\n  refuseOffLimits\(msg\);\n(?:[ \t]*\/\/[^\n]*\n)*[ \t]*await askGate\(msg\);\n\s*$/);
 });
 
+test('ask gate (P38): a wait that was asked about gets what is left of its call after the answer, not the time it was given before the question', { timeout: 10_000 }, async () => {
+  const h = gateHarness();
+  const msg = { type: 'wait', human: true, timeout: 50000, urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, command: 'wait', ends: Date.now() + 6000 } };
+  const gate = h.context.askGate(msg);
+  await h.answer('once');
+  await gate;
+  assert.ok(msg.timeout > 5000 && msg.timeout <= 6000, `the 6 seconds left (${msg.timeout})`);
+  const late = { type: 'wait', timeout: 50000, urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, command: 'wait', ends: Date.now() - 1 } };
+  const gate2 = h.context.askGate(late);
+  await h.answer('once');
+  await gate2;
+  assert.equal(late.timeout, 1000, 'never under a second');
+  const click = { type: 'click', urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, ends: Date.now() + 6000 } };
+  const gate3 = h.context.askGate(click);
+  await h.answer('once');
+  await gate3;
+  assert.equal(click.timeout, undefined, 'only a wait has time to cut');
+});
+
 test('ask gate (D3b): nobody is asked about a command that can\'t run — no tab, several, a tab the person took back, another link\'s, an off-limits one', { timeout: 10_000 }, async () => {
   const h = gateHarness({ driven: [8], owners: [[8, 'local']], reclaimed: [9], extra: [{ id: 10, url: 'http://localhost:3000/', title: 'L' }] });
   for (const [urlMatch, error] of [
@@ -2339,7 +2358,67 @@ test('cloud: every command carries a dispatch deadline like the local server\'s 
   const [click, human] = handled;
   assert.ok(click.diff && Number.isFinite(click.deadlineAt), 'actAndVerify refuses a --diff action without a finite deadlineAt');
   assert.ok(click.deadlineAt >= t0 + 60000 && click.deadlineAt <= Date.now() + 70000, 'about the server\'s 70s, inside the hub\'s 120s');
-  assert.ok(human.deadlineAt >= t0 + 120000, 'a human hand-off gets its own timeout');
+  assert.ok(human.timeout > 49000 && human.timeout <= 50000 && human.deadlineAt >= t0 + human.timeout, 'a human hand-off gets its own timeout: what its call has left');
+});
+
+// chrome_wait offered 280 s and the hand-off's default was 120 s; the hub drops
+// a call at 120 s and an AI app gives one about a minute (review L1). The AI
+// app read a transport error while the pill still said "your turn".
+test('cloud: a wait lasts no longer than its call (50 s from when the call came in), and its timeout names the next call (P38)', async () => {
+  let reply = () => 'ok';
+  const { call, handled, text, context } = await cloudArm({ handle: (msg) => reply(msg) });
+  const clockOf = vm.runInContext('Date', context); // the worker's own clock (the vm realm's Date)
+  const realNow = clockOf.now;
+  try {
+    await call('chrome_wait', { tab: 'github', human: true });
+    await call('chrome_wait', { tab: 'github', human: true, timeout: 280000 });
+    await call('chrome', { command: 'wait github --text Saved --timeout 60000' });
+    await call('chrome_wait', { tab: 'github', selector: '.done', timeout: 5000 });
+    for (const [i, max] of [50000, 50000, 50000].entries()) assert.ok(handled[i].timeout > 49000 && handled[i].timeout <= max, `wait ${i}: ${handled[i].timeout}`);
+    assert.equal(handled[3].timeout, 5000, 'a shorter wait is its own');
+    // A hand-off nobody acted in: the cloud's words, not "re-run with a longer --timeout".
+    reply = (msg) => { throw new Error(`timeout after ${msg.timeout}ms — the human did not act in this tab; nudge them (note <match> …) or re-run with a longer --timeout`); };
+    const quiet = await call('chrome_wait', { tab: 'github', human: true });
+    assert.equal(quiet.isError, true);
+    assert.match(text(quiet), /^timeout after \d+ms — the user hasn't acted yet; it is still their turn in that tab\. Tell them in the chat what to do there, then call chrome_wait with human again$/);
+    assert.equal(plain(quiet)._meta['cloud-bridge/activity'].preview, text(quiet), 'the Activity page keeps the same words');
+    // A page wait that ran out with its call says so; one that ran its own time doesn't.
+    let t0 = realNow();
+    let clock = t0;
+    clockOf.now = () => clock;
+    // (A page wait's error carries runEval's "async: " — the hand-off's, thrown in the worker, doesn't.)
+    reply = (msg) => { clock = t0 + msg.timeout; throw new Error(`async: timeout after ${msg.timeout}ms waiting for "Saved"`); };
+    assert.match(text(await call('chrome_wait', { tab: 'github', text: 'Saved', timeout: 60000 })), /^async: timeout after 50000ms waiting for "Saved"\nCloud Bridge gives one call 50 seconds in all, and this one has used them: call again to keep waiting$/);
+    t0 = clock;
+    assert.match(text(await call('chrome_wait', { tab: 'github', text: 'Saved', timeout: 5000 })), /^async: timeout after 5000ms waiting for "Saved"$/);
+    // In a batch a wait gets what is left of the call, and no line starts after it.
+    t0 = clock;
+    reply = (msg) => { if (msg.type === 'tabs') clock = t0 + 44000; if (msg.type === 'wait') clock = t0 + 50001; return 'ok'; };
+    const n = handled.length;
+    const r = await call('chrome_batch', { lines: ['tabs', 'wait github --human', 'click github @e1', 'fill github @e2 -- x'] });
+    assert.deepEqual(handled.slice(n).map((m) => m.type), ['tabs', 'wait'], 'nothing acted after the call\'s time');
+    assert.equal(handled.at(-1).timeout, 6000, 'the wait got the 6 seconds left');
+    assert.equal(r.isError, true);
+    assert.match(text(r), /\$ wait github --human\nok\nstopped here: this call has run for 50 seconds, about as long as an AI app waits for an answer, so the 2 line\(s\) from here did not run — send them in a new call$/);
+  } finally {
+    clockOf.now = realNow;
+  }
+});
+
+test('cloud: a typed tool refuses an argument it does not have instead of running without it, and chrome_press takes trusted (P38, review L2)', async () => {
+  const { call, handled, text } = await cloudArm();
+  for (const [name, args, said] of [
+    ['chrome_close', { tab: 'github', all: true }, /^chrome_close has no "all" argument; its arguments are: tab\. For anything else use the chrome tool, which takes a whole command line$/],
+    ['chrome_shot', { tab: 'github', crop: [0, 0, 100, 100] }, /^chrome_shot's crop must be a string$/],
+    ['chrome_wait', { tab: 'github', selector: '--human' }, /^chrome_wait's selector can't start with "--": a command line reads that as a flag, so nothing ran\./],
+  ]) {
+    const r = await call(name, args);
+    assert.equal(r.isError, true, name);
+    assert.match(text(r), said);
+  }
+  assert.equal(handled.length, 0, 'nothing ran');
+  await call('chrome_press', { tab: 'github', key: 'Enter', trusted: true });
+  assert.deepEqual([handled[0].type, handled[0].key, handled[0].trusted, handled[0].diff], ['press', 'Enter', true, true]);
 });
 
 test('cloud: --profile accepts the name the user gave this Chrome on the hub (arm/name), any case, and the refusal names both', async () => {
@@ -2663,7 +2742,7 @@ const CODE_NOTE = 'This is code the AI app wrote. It runs inside that page and c
 const TEXT_NOTE = "The text it will type is hidden here (***). If you don't know what it is, click Deny and ask in your chat.";
 const question = (msg) => {
   if (!msg._ask) return null;
-  const { socket, deadline, ...rest } = msg._ask;
+  const { socket, deadline, ends, ...rest } = msg._ask;
   return { ...plain(rest), socket: !!socket };
 };
 test('cloud Ask (D3b): a command set to Ask carries its question — the AI app, the command in people\'s words, the line it would run; wait --js asks under eval; Allow, Off and the local link never ask', { timeout: 10_000 }, async () => {
@@ -2674,7 +2753,8 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   await flush();
   const started = Date.now();
   await call('chrome', { command: 'eval github "document.title"' }, { clientName: '  Claude  ', client: 'c1' });
-  const { deadline } = handled[0]._ask;
+  const { deadline, ends } = handled[0]._ask;
+  assert.equal(ends - deadline, 5000, 'and the call itself ends 5s later: 50s, what a wait behind the question is cut to (askGate)');
   assert.ok(deadline >= started + 45000 && deadline <= Date.now() + 45000, 'one budget for the call\'s questions: 45s from when it came in');
   assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run its own code in a page, including while waiting', line: 'eval github document.title', note: CODE_NOTE, settingsUrl, socket: true });
   assert.equal(handled[0]._ask.socket, ws, 'the hub connection it came on (askCancel)');

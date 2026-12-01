@@ -213,6 +213,12 @@ test('tool texts: no size claim for snap, the hand-off returns at the first acti
   assert.match(d.chrome_wait, /returns at their first click, key press or scroll, or when the page navigates, not when they finish\. After a login, wait again/);
   assert.match(d.chrome_click, /chrome_wait with human hands it to the user and returns at their first action/);
   assert.match(d.chrome, /returns at their FIRST click, key or scroll, or a navigation; follow a login with wait <match> --text/);
+  // No tool offers more time than a call has (the worker's CLOUD_CALL_MS; test/background.mjs pins the two together).
+  assert.ok(!/280000|280s|max 60s|60000/.test(all), 'no wait longer than a call');
+  assert.match(d.chrome_wait, /One call waits at most 50s, human too: when it times out, call again to keep waiting\./);
+  assert.equal(C.TOOLS.find((t) => t.name === 'chrome_wait').inputSchema.properties.timeout.description, 'Milliseconds, 1-50000. Default 10000; with human 50000.');
+  assert.match(d.chrome, /One call gets 50 seconds: a wait \(--human too\) is cut to what is left, so when it times out, call again\./);
+  assert.match(d.chrome_batch, /and after 50 seconds \(send the lines it names in a new call\)/);
 });
 
 // readOnlyHint lets AI apps skip the per-call prompt, so it must never sit on
@@ -258,6 +264,7 @@ test('MCP tools: typed arguments build argv that the real grammar parses', async
     ['chrome_fill', { tab: 'gh', target: '@e1', value: '' }, { type: 'fill', urlMatch: 'gh', target: '@e1', value: '', diff: true }],
     ['chrome_fill', { tab: 'gh', target: '@e1', value: '--x  y' }, { type: 'fill', urlMatch: 'gh', target: '@e1', value: '--x  y', diff: true }],
     ['chrome_press', { tab: 'gh', key: 'Control+k' }, { type: 'press', urlMatch: 'gh', key: 'Control+k', target: null, diff: true }],
+    ['chrome_press', { tab: 'gh', key: 'Enter', target: '@e1', trusted: true }, { type: 'press', urlMatch: 'gh', key: 'Enter', target: '@e1', diff: true, trusted: true }],
     ['chrome_upload', { tab: 'gh', target: '#f', files: ['https://a.test/x.pdf', { url: 'https://a.test/y' }, { name: 'r é.txt', base64: 'aGk=' }] }, { type: 'upload', urlMatch: 'gh', target: '#f', files: [{ token: 'https://a.test/x.pdf' }, { token: 'https://a.test/y' }, { token: 'data:application/octet-stream;base64,aGk=#r%20%C3%A9.txt' }] }],
     ['chrome_close', { tab: 'gh' }, { type: 'close', urlMatch: 'gh' }],
   ];
@@ -272,6 +279,61 @@ test('MCP tools: typed arguments build argv that the real grammar parses', async
   assert.throws(() => C.toolArgv('chrome_snap', {}), /^Error: chrome_snap needs tab: a URL or title substring that names ONE tab/);
   assert.throws(() => C.toolArgv('chrome_fill', { tab: 'a', target: '@e1' }), /chrome_fill needs value/);
   assert.throws(() => C.toolArgv('chrome_upload', { tab: 'a', target: '#f', files: [] }), /chrome_upload needs files/);
+});
+
+// The builders skipped what they didn't know, so the step ran without it: a
+// synthetic Enter that did nothing answers "retry with --trusted", and
+// chrome_press had no trusted to retry with (review L2, each probe a case).
+test('MCP tools: an argument the tool does not have, or of the wrong type, is refused by name — never dropped', () => {
+  const refused = (name, args, message) => assert.throws(() => C.toolArgv(name, args), { message }, name + ' ' + json(args));
+  const none = (tool, key, own) => `${tool} has no "${key}" argument; its arguments are: ${own}. For anything else use the chrome tool, which takes a whole command line`;
+  refused('chrome_close', { tab: 'x', all: true }, none('chrome_close', 'all', 'tab'));
+  refused('chrome_shot', { tab: 'x', quality: 50 }, none('chrome_shot', 'quality', 'tab, max, format, crop, full'));
+  refused('chrome_press', { tab: 'x', key: 'Enter', double: true }, none('chrome_press', 'double', 'tab, key, target, trusted'));
+  refused('chrome_tabs', { __proto__: null, toString: 'x' }, none('chrome_tabs', 'toString', 'match'));
+  refused('chrome_shot', { tab: 'x', crop: [0, 0, 100, 100] }, "chrome_shot's crop must be a string");
+  refused('chrome_snap', { tab: 'x', skeleton: 'true' }, "chrome_snap's skeleton must be a boolean");
+  refused('chrome_click', { tab: 'x', target: '@e1', double: 'yes' }, "chrome_click's double must be a boolean");
+  refused('chrome_wait', { tab: 'x', text: 'a', timeout: '5000' }, "chrome_wait's timeout must be a number");
+  refused('chrome_press', { tab: 'x', key: 'Enter', target: 7 }, "chrome_press's target must be a string");
+  // Left out, null and false all mean "not set", as before.
+  assert.equal(json(C.toolArgv('chrome_snap', { tab: 'x', scope: null, skeleton: false, find: undefined })), json(['snap', 'x']));
+  // A required argument keeps its fuller error.
+  assert.throws(() => C.toolArgv('chrome_snap', { tab: 7 }), /^Error: chrome_snap needs tab: a URL or title substring/);
+});
+
+test('MCP tools: a value that starts with "--" never becomes a flag (selector "--human" started a hand-off)', async () => {
+  const flagged = (tool, key, own) => `${tool}'s ${key} can't start with "--": a command line reads that as a flag, so nothing ran. Options go in the tool's own arguments: ${own}`;
+  for (const [name, args, key] of [
+    ['chrome_wait', { tab: 'x', selector: '--human' }, 'selector'],
+    ['chrome_close', { tab: '--all' }, 'tab'],
+    ['chrome_snap', { tab: 'x', scope: '--skeleton' }, 'scope'],
+    ['chrome_click', { tab: 'x', target: '--trusted' }, 'target'],
+    ['chrome_press', { tab: 'x', key: '--trusted' }, 'key'],
+    ['chrome_tabs', { match: '--x' }, 'match'],
+    ['chrome_open', { url: '--x' }, 'url'],
+  ]) {
+    const own = Object.keys(C.TOOLS.find((t) => t.name === name).inputSchema.properties).join(', ');
+    assert.throws(() => C.toolArgv(name, args), { message: flagged(name, key, own) }, name);
+  }
+  assert.throws(() => C.toolArgv('chrome_upload', { tab: 'x', target: '#f', files: ['--chooser'] }), /chrome_upload's files\[0\] must be \{url\}/);
+  assert.throws(() => C.toolArgv('chrome_upload', { tab: 'x', target: '#f', files: [{ url: '--chooser' }] }), /chrome_upload's files\[0\] must be \{url\}/);
+  // A value that follows its own flag, or "--", stays what it says.
+  assert.equal((await C.parse(C.toolArgv('chrome_fill', { tab: 'x', target: '@e1', value: '--human' }), {})).msg.value, '--human');
+  assert.equal((await C.parse(C.toolArgv('chrome_snap', { tab: 'x', find: 'the --recursive flag' }), {})).msg.find, 'the --recursive flag');
+});
+
+// An AI app gives a call about a minute; chrome_wait offered 280 s (review L1).
+test('wait: io.waitMax (the cloud link) cuts a longer wait to the time its call has left, hand-off too; the CLI keeps its limits', async () => {
+  const cloud = (line, waitMax = 50000) => C.parse(C.tokenize(line), { waitMax });
+  assert.equal((await cloud('wait m --human')).msg.timeout, 50000, 'the 120s default too');
+  assert.equal((await cloud('wait m --human --timeout 280000')).msg.timeout, 50000);
+  assert.equal((await cloud('wait m --text Saved --timeout 999999')).msg.timeout, 50000, 'cut, not refused with the CLI\'s words');
+  assert.equal((await cloud('wait m .done --timeout 30000', 6000)).msg.timeout, 6000, 'what is left of the call');
+  assert.equal((await cloud('wait m .done --timeout 5000')).msg.timeout, 5000, 'a shorter wait is untouched');
+  await assert.rejects(() => parse('wait m .done --timeout 60001'), /--timeout must be 1\.\.60000 ms/);
+  await assert.rejects(() => parse('wait m --human --timeout 280001'), /--timeout must be 1\.\.280000 ms with --human/);
+  assert.equal((await parse('wait m --human')).msg.timeout, 120000);
 });
 
 // replayLine: the history --batch line (server.mjs's ring) and the line the

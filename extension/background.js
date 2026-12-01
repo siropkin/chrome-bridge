@@ -718,7 +718,8 @@ const cloudText = (text, isError = false) => ({ content: [{ type: 'text', text }
 // The dispatch deadline the local server stamps on every command (server.mjs
 // ask()): a --diff action queued past it refuses to run rather than act late.
 // Without one, every cloud --diff action expired before running (found live).
-// Inside the hub's own 120s call timeout; a human hand-off gets its timeout.
+// Inside the hub's own 120s call timeout; a human hand-off gets its timeout
+// (at most CLOUD_CALL_MS: cloudArgv's parse cuts a cloud wait to its call).
 const cloudDeadline = (msg) => Date.now() + (msg.human ? Math.min(Number(msg.timeout) || 120000, 280000) + 5000 : 70000);
 // The module's errors are worded for the CLI; the cloud has no cli.mjs.
 const cloudWords = (text) => String(text).replace(' (see: cli.mjs profiles)', ': pick the Chrome with the tool\'s profile argument instead');
@@ -878,7 +879,7 @@ function askFor(link, report, name, msg) {
   const line = String(C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? msg.js ?? '');
   const more = line.length - ASK_LINE_MAX;
   const shown = more > 0 ? `${line.slice(0, ASK_LINE_MAX)}\n… ${more} more character${more === 1 ? '' : 's'}` : line;
-  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg, line), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS };
+  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg, line), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS, ends: report.started + CLOUD_CALL_MS };
 }
 // The hub's rules for this profile (decision d3-design): per-command 'off' (or
 // 'ask'), websites the user blocked (each with its subdomains), and the page
@@ -892,6 +893,18 @@ function cloudPolicy(params) {
 }
 const errMsg = (err) => String(err?.message ?? err).replace(/^(Error:\s*)+/, '');
 const CLOUD_NO_RULES = "This Chrome profile hasn't received the user's Cloud Bridge rules on this connection yet, so nothing ran. Try again in a few seconds.";
+// What one cloud call gets, from the moment it came in: an AI app waits about
+// a minute for a call's answer (see ASK_MS) and the hub drops it at 120s. A
+// wait is cut to what is left of it, and a batch starts no line after it —
+// chrome_wait offered 280s, so a hand-off outlived its call (the AI app read
+// a transport error while the pill still said "your turn"), and a batch kept
+// acting after its caller had given up.
+const CLOUD_CALL_MS = 50_000;
+const CLOUD_WAIT_CUT = `Cloud Bridge gives one call ${CLOUD_CALL_MS / 1000} seconds in all, and this one has used them: call again to keep waiting`;
+// A hand-off nobody acted in: the local words (waitHumanRun), and the cloud's —
+// there is no longer --timeout to offer there, and the chat is where the person is.
+const HUMAN_QUIET = 'the human did not act in this tab; nudge them (note <match> …) or re-run with a longer --timeout';
+const CLOUD_HUMAN_QUIET = "the user hasn't acted yet; it is still their turn in that tab. Tell them in the chat what to do there, then call chrome_wait with human again";
 
 async function cloudMessage(link, s, data) {
   if (data === 'pong') {
@@ -1046,6 +1059,11 @@ async function cloudCall(link, name, args, report) {
         content.push({ type: 'text', text: `stopped here: Cloud Bridge disconnected, so the ${lines.length - i} line(s) from here did not run` });
         return { content, isError: true };
       }
+      // Out of time: the AI app is about to stop waiting for this call's answer.
+      if (Date.now() - report.started > CLOUD_CALL_MS) {
+        content.push({ type: 'text', text: `stopped here: this call has run for ${CLOUD_CALL_MS / 1000} seconds, about as long as an AI app waits for an answer, so the ${lines.length - i} line(s) from here did not run — send them in a new call` });
+        return { content, isError: true };
+      }
       const r = await cloudLine(link, line, report);
       content.push({ type: 'text', text: '$ ' + line }, ...r.content);
       if (r.isError) {
@@ -1105,7 +1123,8 @@ async function cloudArgv(link, argv, report) {
     // Policy before parse: parse downloads upload files, and an Off command must not fetch anything.
     const early = policyRefusal(link, entry.name);
     if (early) return cloudText(early, true);
-    parsed = await C.parse(argv, cloudIo(link)); // no stdin or clipboard here: parse names the alternative
+    // No stdin or clipboard here: parse names the alternative. A wait gets what is left of its call.
+    parsed = await C.parse(argv, { ...cloudIo(link), waitMax: Math.max(1000, CLOUD_CALL_MS - (Date.now() - report.started)) });
     // wait --js runs page code like eval, so eval's rule covers it too.
     const ruled = parsed.name === 'wait' && parsed.msg.js ? 'eval' : parsed.name;
     const refused = ruled !== parsed.name ? policyRefusal(link, ruled) : null;
@@ -1122,6 +1141,13 @@ async function cloudArgv(link, argv, report) {
   }
   const sent = { ...parsed.msg, deadlineAt: cloudDeadline(parsed.msg) };
   const result = parsed.name === 'fetch' ? await cloudFetch(link, parsed, report, ask) : await cloudRun(link, parsed, sent, report, ask);
+  // A wait that ran out of time names the next call, in the cloud's words: a
+  // hand-off always, a page wait when it is the call's time that ran out.
+  const said = result.isError && parsed.name === 'wait' ? result.content[0] : null;
+  if (said && /timeout after \d+ms/.test(said.text)) { // unanchored: a page wait's reads "async: timeout after…" (runEval)
+    if (parsed.msg.human) said.text = said.text.replace(HUMAN_QUIET, CLOUD_HUMAN_QUIET);
+    else if (Date.now() - report.started >= CLOUD_CALL_MS) said.text += '\n' + CLOUD_WAIT_CUT;
+  }
   report.steps.push(cloudStep(parsed.name, parsed.msg, result));
   report.site = (await cloudSite(parsed.name === 'fetch' ? parsed.msg : sent)) || report.site;
   return result;
@@ -5338,7 +5364,7 @@ async function waitHumanRun(tab, msg) {
       if (Date.now() - t0 >= timeout) { clearInterval(iv); resolve('timeout'); }
     }, 1000);
   });
-  if (how === 'timeout') throw new Error('timeout after ' + timeout + 'ms — the human did not act in this tab; nudge them (note <match> …) or re-run with a longer --timeout');
+  if (how === 'timeout') throw new Error('timeout after ' + timeout + 'ms — ' + HUMAN_QUIET);
   if (how === 'gone') throw new Error('the tab was closed while waiting for the human');
   if (how === 'released') throw new Error('the human released the tab (⏏) mid-handoff — they took it back while it was theirs to act in');
   // A login usually navigates: the whole page (and every ref, and the diff
@@ -5719,6 +5745,9 @@ async function askGate(msg) {
   const q = { ...msg._ask, site };
   const answer = await askUser(q);
   if (answer !== 'once') throw new Error(askRefusal(q, answer));
+  // The answer took part of the call's time, and a wait's was set before the
+  // question: it gets what is left now (ends: when the AI app stops waiting).
+  if (msg.type === 'wait' && Number.isFinite(q.ends)) msg.timeout = Math.max(1000, Math.min(Number(msg.timeout) || Infinity, q.ends - Date.now()));
 }
 
 async function findTab(msg) {
