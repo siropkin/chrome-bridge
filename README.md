@@ -259,7 +259,7 @@ node cli.mjs extreload   # unpacked install only, when health asks for it
 
 `update` matches the checkout to your extension. An unpacked build follows the branch; a Web Store build gets the release that matches the extension Chrome installed, since the latest code can be ahead of the store. It never moves local edits or commits, and `update --check` shows the plan first. `health` warns about anything out of step: a server still running old code after a pull, an extension older or newer than the checkout.
 
-**Web Store install.** Chrome updates the extension by itself, but not your bridge download. When they differ, `health` (and every command on that profile) says so, and the popup shows a banner with a **Copy update prompt** button for your agent. The fix is `node cli.mjs update`.
+**Web Store install.** Chrome updates the extension by itself, but not your bridge download. The extension takes an update between tasks, never while a command runs or a tab is driven. When they differ, `health` (and every command on that profile) says so, and the popup shows a banner with a **Copy update prompt** button for your agent. The fix is `node cli.mjs update`.
 
 **Server stopped.** If the server dies or the machine reboots, the agent's health check fails and the agent restarts it with `node cli.mjs start`.
 

@@ -342,6 +342,10 @@ async function stuckTab(err, tabId) {
   return /^https?:/.test(url);
 }
 
+// Commands and cloud calls running now, on any link: a downloaded update waits
+// for none (updateWhenIdle).
+let busy = 0;
+
 // One command from any link: strip caller-supplied _fields, tag the link, run
 // it with the pill/favicon bookkeeping, and answer with the reply envelope
 // {ok, result | error, pageErrors?} (the local link sends it as-is with its id;
@@ -357,6 +361,7 @@ async function runCommand(link, msg, ask) {
   msg._link = link.id;
   if (ask) msg._ask = ask;
   let failed = false;
+  busy++;
   try {
     let result = await handle(msg);
     const off = await offLimitsNow(msg);
@@ -407,6 +412,7 @@ async function runCommand(link, msg, ask) {
     const pageErrors = off ? null : await pageErrorsFor(msg);
     return { ok: false, error: wrapped, ...(pageErrors ? { pageErrors } : {}) };
   } finally {
+    busy--;
     // ✅ when a command on a driven tab lands, ✗ when it failed — the strip
     // icon must not claim success on an error. Non-driven tabs are left
     // alone — otherwise any stray command would stick an icon on them with
@@ -904,10 +910,13 @@ async function cloudMessage(link, s, data) {
     // on, and the time it has left (askUser).
     const report = { command: null, site: null, steps: [], batch: false, app, socket: s, started: Date.now() };
     let result;
+    busy++; // the whole call, not only its commands: between two steps, or while the hub fetches a file, it runs none
     try {
       result = await cloudCall(link, name, args && typeof args === 'object' ? args : {}, report);
     } catch (err) {
       result = cloudText(errMsg(err), true);
+    } finally {
+      busy--;
     }
     const activity = cloudActivity(report);
     return reply({ result: activity ? { ...result, _meta: { [CLOUD_ACTIVITY]: activity } } : result });
@@ -1344,11 +1353,36 @@ Promise.race([
   cloudPollPairing();
 });
 
+// A store update Chrome has downloaded installs only once this worker goes
+// idle, and a connected one never does (the links' pings, the alarm below): it
+// waited for a Chrome restart. So take it at the first alarm with nothing to
+// lose: no command or cloud call running, no driven tab (a reload forgets
+// them, as extreload does; the debugger is only ever on a driven tab) and none
+// of our pages open (a reload closes the popup under the person's hand). The
+// flag is memory only: a worker that dies is idle, and Chrome installs the
+// update itself.
+let updateWaiting = false;
+chrome.runtime.onUpdateAvailable.addListener(() => {
+  updateWaiting = true;
+});
+async function updateWhenIdle() {
+  const idle = () => updateWaiting && !busy && !drivenTabs.size;
+  if (!idle()) return;
+  const pages = await chrome.runtime.getContexts({ contextTypes: ['POPUP', 'TAB'] }).catch(() => [null]);
+  if (pages.length || !idle()) return;
+  updateWaiting = false; // one reload, however many alarms land before it
+  journal('update', null, 'installing the update Chrome downloaded — the extension reconnects in a few seconds');
+  // The journal line goes out first, as extreload's reply does. A command that
+  // arrived meanwhile keeps the worker: the next idle alarm tries again.
+  setTimeout(() => (busy || drivenTabs.size ? (updateWaiting = true) : chrome.runtime.reload()), 250);
+}
+
 // Keep the service worker (and its WebSockets) alive; re-dial every link
 // that dropped. Chrome floors sub-30s alarm periods to 30s (and warns) — ask
 // for 0.5 outright.
 chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });
 chrome.alarms.onAlarm.addListener(() => {
+  updateWhenIdle();
   cloudHeartbeatCheck();
   // A local socket still proving itself (≤5s, its own timer ends it) isn't dead.
   for (const link of links.values()) if (!linkOpen(link.id) && !(link.socket?.readyState === WebSocket.OPEN && link.socket._authTimer && !link.socket._authed)) connect(link);

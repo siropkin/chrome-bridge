@@ -576,6 +576,12 @@ test('popup local auth: a refused or unproven local link says so in plain words 
     await p.settle();
     assert.match(copied, /^My chrome-bridge extension \(Chrome profile poplar\) isn't connecting/, name);
     assert.ok(copied.includes('node cli.mjs health') && !copied.includes('curl') && !copied.includes('/tmp/x'), `${name}: the prompt never quotes the unverified server`);
+    // A bridge from before 1.34 can't prove itself, and Chrome's own update of the extension creates that state:
+    // only there, the person reads that it may be an old bridge and the agent gets the way out (P34).
+    const old = name === 'unverified';
+    assert.equal(/ It may be an older Chrome Bridge, from before this extension was updated\. Copy this prompt to your AI agent and it will fix it\.$/.test(p.element('update-text').textContent), old, name);
+    assert.equal(copied.includes('git checkout v1.34.0') && copied.includes('lsof -i :9333') && copied.includes('package.json'), old, name);
+    assert.ok(!p.element('local-status').textContent.includes('older'), `${name}: the status line stays one sentence`);
   }
   // Still connecting (or a blip after it was fine): no alarm, no banner.
   for (const localAuth of [{ state: 'connecting' }, { state: 'ok' }]) {

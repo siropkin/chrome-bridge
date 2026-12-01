@@ -1369,6 +1369,9 @@ function linksHarness({ profileId = 'pid', owners = new Map(), driven = [], idRe
   const handled = [];
   const painted = [];
   let alarm;
+  let updateAvailable;
+  const reloads = [];
+  const views = []; // the extension's own pages open right now (popup, a question window)
   class FakeWS {
     static OPEN = 1;
     constructor(url, protocols) { this.url = url; this.protocols = protocols; this.readyState = 0; this.sent = []; sockets.push(this); }
@@ -1401,7 +1404,7 @@ function linksHarness({ profileId = 'pid', owners = new Map(), driven = [], idRe
     setInterval: (fn, ms) => intervals.push({ fn, ms }) && intervals.length, clearInterval() {},
     URL, fetch: fetchImpl, AbortSignal, btoa, TextEncoder,
     chrome: {
-      runtime: { ...ask.chrome.runtime, getManifest: () => ({ version: '9.9.9' }), sendNativeMessage: async (host, msg) => (nativeHost ? nativeHost(host, msg) : { k: LOCAL_KEY }) }, alarms: { create() {}, onAlarm: { addListener: (fn) => { alarm = fn; } } },
+      runtime: { ...ask.chrome.runtime, onUpdateAvailable: { addListener: (fn) => { updateAvailable = fn; } }, reload: () => reloads.push(1), getContexts: async () => views, getManifest: () => ({ version: '9.9.9' }), sendNativeMessage: async (host, msg) => (nativeHost ? nativeHost(host, msg) : { k: LOCAL_KEY }) }, alarms: { create() {}, onAlarm: { addListener: (fn) => { alarm = fn; } } },
       storage: { local: { get: async (k) => (k === 'localAgents' && localRead ? { localAgents: await localRead } : { [k]: storage[k] }), set: async (o) => Object.assign(storage, structuredClone(o)) } },
       tabs: { create: async (o) => created.push(o), get: tabsGet, query: async () => [] },
       windows: ask.chrome.windows,
@@ -1422,7 +1425,7 @@ function linksHarness({ profileId = 'pid', owners = new Map(), driven = [], idRe
   vm.runInContext(linksSource + '\nthis.links = links; this.linkOpen = linkOpen; this.cloudState = cloudState; this.cloudPair = cloudPair; this.cloudSignOut = cloudSignOut; this.cloudHeartbeatCheck = cloudHeartbeatCheck; this.connect = connect; this.setLocal = (on) => { localOn = on; }; this.localAuthState = () => localAuth;', context);
   const flush = () => new Promise((r) => setImmediate(r));
   const fire = (ms) => timers.splice(0).filter((t) => t.ms === ms || (timers.push(t), false)).forEach((t) => t.fn());
-  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, created, intervals, badge, ask };
+  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, created, intervals, badge, ask, updateAvailable: (d) => updateAvailable(d), reloads, views, drivenTabs };
 }
 
 test('a web-page tab Chrome refuses as "another extension\'s page" is named a stuck tab with its remedy, not sent hunting for an extension (found live, 2026-11-10)', async () => {
@@ -1657,6 +1660,55 @@ test('links: a stored "off" read slower than the boot watchdog hangs up the sock
   h.alarm();
   await h.flush();
   assert.equal(h.sockets.length, 1, 'and it stays down');
+});
+
+test('links: a store update Chrome downloaded installs at the first alarm with nothing to lose — no command running, no driven tab, none of the extension\'s pages open (P34: a connected worker never goes idle, so it waited for a Chrome restart)', async () => {
+  let finish;
+  const h = linksHarness({ handle: () => new Promise((r) => { finish = r; }) });
+  await h.flush();
+  const tick = async () => { h.alarm(); await h.flush(); await h.flush(); h.fire(250); };
+  await tick();
+  assert.equal(h.reloads.length, 0, 'no update waiting: the alarm never reloads');
+  h.updateAvailable({ version: '9.9.10' });
+  const running = h.context.runCommand({ id: 'local' }, { type: 'tabs' });
+  await tick();
+  assert.equal(h.reloads.length, 0, 'a command is running');
+  finish('ok');
+  await running;
+  h.drivenTabs.add(7);
+  await tick();
+  assert.equal(h.reloads.length, 0, 'a tab is driven: a reload would forget it');
+  h.drivenTabs.delete(7);
+  h.views.push({ contextType: 'POPUP' });
+  await tick();
+  assert.equal(h.reloads.length, 0, 'the popup is open: a reload would close it under the person\'s hand');
+  h.views.length = 0;
+  h.alarm();
+  await h.flush();
+  await h.flush();
+  const late = h.context.runCommand({ id: 'local' }, { type: 'tabs' });
+  h.fire(250);
+  assert.equal(h.reloads.length, 0, 'a command that arrived in the 250ms before the reload is not killed (review finding)');
+  finish('ok');
+  await late;
+  await tick();
+  assert.equal(h.reloads.length, 1, 'idle: the update is taken now');
+  await tick();
+  assert.equal(h.reloads.length, 1, 'once');
+});
+
+test('cloud: an update waits for a call that is between steps (the hub is still downloading its file)', async () => {
+  const { ws, ...h } = await cloudArm({ tabsGet: async () => ({ id: 7, url: 'https://github.com/' }) });
+  h.updateAvailable({ version: '9.9.10' });
+  const pending = ws.recv({ jsonrpc: '2.0', id: 'up', method: 'tools/call', params: { name: 'chrome', arguments: { command: 'upload github @e1 https://never.answers/x' } } });
+  await h.flush();
+  h.alarm();
+  await h.flush();
+  await h.flush();
+  h.fire(250);
+  assert.equal(h.reloads.length, 0, 'the call has run no command yet, and is not over');
+  ws.drop();
+  await pending;
 });
 
 test('links: a seat-taken loser stands down without a hot reconnect', async () => {

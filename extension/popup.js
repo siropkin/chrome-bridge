@@ -128,23 +128,27 @@ function renderRelease(n) {
 // by the worker's localAuth state (or, for no-key, Chrome's reason):
 // [what the person reads, what the agent is told]. The agent's prompt never
 // quotes /health here: the program on the port is exactly what's in doubt.
+// unverified has two more: a bridge from before 1.34 can't prove itself, and
+// Chrome updating the extension is what leaves one behind — the person reads
+// that it may be that, and the agent gets the way out (the old bridge's own
+// update can't reach this extension, and the new stop refuses the old server).
 const AUTH_PROBLEMS = {
   'not-found': ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't find the bridge's native messaging helper (the bridge registers it when it starts)"],
   forbidden: ['This copy of the extension isn\'t the one Chrome Bridge on your computer set up.', 'Chrome refused this extension the bridge\'s helper: it was loaded from a folder no bridge on this computer started from — start the bridge from the checkout whose extension/ folder Chrome loaded'],
   failed: ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't start the bridge's native messaging helper"],
   missing: ["This browser can't reach Chrome Bridge on your computer yet.", "the bridge's local key was missing; the bridge recreates it when it runs"],
   other: ["This browser can't reach Chrome Bridge on your computer yet.", "the extension couldn't read the bridge's local key"],
-  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", "the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (if start says the port is taken, see who holds it: lsof -i :9333)"],
+  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", "the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (if start says the port is taken, see who holds it: lsof -i :9333)", ' It may be an older Chrome Bridge, from before this extension was updated.', (v) => `First compare the chrome-bridge folder's version (package.json) with this extension's (${v}). If the folder is older, the bridge that is running can't prove itself to this extension, and its own update command can't reach it: move the folder to v${v} yourself (git fetch --tags origin, then git checkout v${v}; with no .git folder, download that release over it), quit the old server (lsof -i :9333 shows what holds the port; the new stop refuses a server it can't verify), then run node cli.mjs start and tell me whether the extension connected. Otherwise, in`],
 };
 for (const k of Object.keys(AUTH_PROBLEMS)) {
-  const [plain, detail] = AUTH_PROBLEMS[k];
+  const [plain, detail, more = '', older] = AUTH_PROBLEMS[k];
   AUTH_PROBLEMS[k] = {
-    plain,
+    plain: plain + more,
     status: plain,
     text: detail,
     button: 'Copy fix prompt',
     prompt: () =>
-      `My chrome-bridge extension (Chrome profile ${$('profile-name').textContent || 'this one'}) isn't connecting to the bridge on this computer: ${detail}. In the chrome-bridge folder, run node cli.mjs health and fix what its warnings say (usually: node cli.mjs stop && node cli.mjs start), then tell me whether the extension connected.`,
+      `My chrome-bridge extension (Chrome profile ${$('profile-name').textContent || 'this one'}) isn't connecting to the bridge on this computer: ${detail}. ${older && ownVersion ? older(ownVersion) : 'In'} the chrome-bridge folder, run node cli.mjs health and fix what its warnings say (usually: node cli.mjs stop && node cli.mjs start), then tell me whether the extension connected.`,
   };
 }
 
