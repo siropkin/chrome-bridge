@@ -834,17 +834,44 @@ function policyRefusal(link, name) {
   const where = link.policy?.settingsUrl ? ` (${link.policy.settingsUrl})` : '';
   return `${name} is turned off for this Chrome profile in the user's Cloud Bridge settings, so nothing ran. Do the task without it, or ask the user to allow it there${where}.`;
 }
+// The AI app's name as a question shows it: one line, with no control
+// characters or direction marks (they reorder or reword the sentence around
+// it), and in quotes, so the app's own words can't pass for the window's. Cut
+// by character, so the cut never leaves half of one.
+function appName(raw) {
+  const line = typeof raw === 'string' ? raw.replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/[“”]/g, '"').trim() : '';
+  const name = [...line].slice(0, 60).join('').trim();
+  return name ? `“${name}”` : 'An AI app';
+}
+// What the question says under its line: what that line hides or can't say.
+// The line is the Activity page's, so typed text, file names and header values
+// are "***" and a target is its @ref.
+function askNote(msg, line) {
+  const code = msg.type === 'eval' || (msg.type === 'wait' && msg.js != null);
+  const refs = code ? [] : [...new Set(line.match(/(?<![^\s"])@e\d+\b/g))];
+  return [
+    code && 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.',
+    (['fill', 'type', 'paste'].includes(msg.type) || (msg.type === 'dialog' && msg.text)) && "The text it will type is hidden here (***). If you don't know what it is, click Deny and ask in your chat.",
+    msg.type === 'upload' && "The file's name is hidden here (***). The file comes from the AI app, not from your computer.",
+    msg.type === 'fetch' && line.includes(': ***') && 'The value of each header it sends is hidden here (***).',
+    refs.length === 1 && `${refs[0]} points at one button, link or field on that page. Its name isn't shown here.`,
+    refs.length > 1 && `${refs.join(', ')} each point at one button, link or field on that page. Their names aren't shown here.`,
+  ].filter(Boolean).join(' ');
+}
 // The question for a command set to Ask (askUser shows it): the AI app asking,
 // what the command does in people's words, the line it would run — typed
-// values "***" as on the Activity page, page code as written — and where the
-// rules change. askGate adds the website once the tab is known. It belongs to
-// its call: the connection the call came on (closed: nobody to tell, so no
+// values "***" as on the Activity page, page code as written, a mark when it is
+// cut — one note on what the line hides (askNote), and where the rules change.
+// askGate adds the website once the tab is known. It belongs to its call: the connection the call came on (closed: nobody to tell, so no
 // question), and one budget of ASK_MS from the call's start for all its
 // questions — a batch's later step can't be allowed after its AI app gave up.
+const ASK_LINE_MAX = 2000;
 function askFor(link, report, name, msg) {
   const C = globalThis.BridgeCommands;
-  const line = C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? msg.js ?? '';
-  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: String(line).slice(0, 2000), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS };
+  const line = String(C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? msg.js ?? '');
+  const more = line.length - ASK_LINE_MAX;
+  const shown = more > 0 ? `${line.slice(0, ASK_LINE_MAX)}\n… ${more} more character${more === 1 ? '' : 's'}` : line;
+  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg, line), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS };
 }
 // The hub's rules for this profile (decision d3-design): per-command 'off' (or
 // 'ask'), websites the user blocked (each with its subdomains), and the page
@@ -905,7 +932,7 @@ async function cloudMessage(link, s, data) {
   if (msg.method === 'tools/call') {
     const { name, arguments: args, _meta: meta } = msg.params || {};
     // app: who a question in Chrome says is asking (the name the user allowed the AI app under).
-    const app = typeof meta?.clientName === 'string' && meta.clientName.trim() ? meta.clientName.trim().slice(0, 60) : 'An AI app';
+    const app = appName(meta?.clientName);
     // socket + started: a question belongs to this call — the connection it came
     // on, and the time it has left (askUser).
     const report = { command: null, site: null, steps: [], batch: false, app, socket: s, started: Date.now() };
@@ -5416,11 +5443,11 @@ const ASK_WAITING_MAX = 5;
 // Less time than this left in a call: no question (nobody could read and answer it).
 const ASK_MIN_MS = 5_000;
 const ASK_PAGE = chrome.runtime.getURL('ask.html');
-const ASK_SIZE = { width: 460, height: 360 };
+const ASK_SIZE = { width: 460, height: 460 };
 // { id, q, expires, settle, timer, shown: Promise<windowId | null> | null, windowId }
 const askQueue = [];
 
-// q: { app, command, title, site, line, settingsUrl, socket, deadline } — site
+// q: { app, command, title, site, line, note, settingsUrl, socket, deadline } — site
 // null when the step acts on no single website; socket: the hub connection its
 // call came on; deadline: when the call's time for questions runs out (askFor).
 // Answers 'once' | 'deny' | 'timeout' | 'closed' | 'busy' | 'failed' | 'gone' | 'late'.
@@ -5468,8 +5495,8 @@ function askNext() {
 
 // What the window shows: nothing it doesn't need (never the hub socket).
 function askView(entry) {
-  const { app, title, command, site, line, settingsUrl } = entry.q;
-  return { app, title, command, site: site || null, line, settingsUrl: settingsUrl || '', expires: entry.expires };
+  const { app, title, command, site, line, note, settingsUrl } = entry.q;
+  return { app, title, command, site: site || null, line, note: note || '', settingsUrl: settingsUrl || '', expires: entry.expires };
 }
 
 // The hub connection a call came on dropped: its AI app already got an error,

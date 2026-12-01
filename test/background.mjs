@@ -1248,7 +1248,7 @@ function askHarness(opts) {
   };
   return { ...fakes, context, timers, logs, tabsRemoved, flush };
 }
-const ASKED = { app: 'Claude', command: 'eval', title: 'Run its own code in a page, including while waiting', site: 'github.com', line: 'eval github "document.title"', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
+const ASKED = { app: '“Claude”', command: 'eval', title: 'Run its own code in a page, including while waiting', site: 'github.com', line: 'eval github "document.title"', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
 
 test('ask window (D3b): one question at a time, in front over the window last used; its page reads it and answers once, then the window closes', { timeout: 10_000 }, async () => {
   const h = askHarness();
@@ -1257,7 +1257,7 @@ test('ask window (D3b): one question at a time, in front over the window last us
   await h.flush();
   assert.equal(h.windows.length, 1, 'one window at a time');
   const [w] = h.windows;
-  assert.deepEqual(plain(w), { id: 100, url: 'chrome-extension://ext/ask.html#q1', type: 'popup', focused: true, width: 460, height: 360, left: 470, top: 197 });
+  assert.deepEqual(plain(w), { id: 100, url: 'chrome-extension://ext/ask.html#q1', type: 'popup', focused: true, width: 460, height: 460, left: 470, top: 163 });
   assert.deepEqual(plain(h.updated), [[100, { drawAttention: true }]]);
   const view = plain(await h.page(w, { type: 'ask-get' }));
   assert.ok(view.expires > Date.now() + 40000 && view.expires <= Date.now() + 45000, '45 seconds to answer: inside an AI app\'s 60s call, with time left for the step');
@@ -1268,7 +1268,8 @@ test('ask window (D3b): one question at a time, in front over the window last us
   assert.deepEqual(h.removed, [100]);
   assert.deepEqual(plain(await h.page(w, { type: 'ask-answer', answer: 'once' })), { ok: false }, 'answered once only');
   assert.equal(h.windows.length, 2, 'the next question shows once the first is answered');
-  assert.equal((await h.page(h.windows[1], { type: 'ask-get' })).site, null);
+  const next = await h.page(h.windows[1], { type: 'ask-get' });
+  assert.deepEqual([next.site, next.note], [null, ASKED.note]);
   await h.page(h.windows[1], { type: 'ask-answer', answer: 'deny' });
   assert.equal(await second, 'deny');
 });
@@ -2600,6 +2601,8 @@ test('cloud: the open/close/release the arm runs itself obey the policy too (rev
 });
 
 // Ask (D3b): the question each command carries to askGate (handle is stubbed here).
+const CODE_NOTE = 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.';
+const TEXT_NOTE = "The text it will type is hidden here (***). If you don't know what it is, click Deny and ask in your chat.";
 const question = (msg) => {
   if (!msg._ask) return null;
   const { socket, deadline, ...rest } = msg._ask;
@@ -2615,13 +2618,14 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   await call('chrome', { command: 'eval github "document.title"' }, { clientName: '  Claude  ', client: 'c1' });
   const { deadline } = handled[0]._ask;
   assert.ok(deadline >= started + 45000 && deadline <= Date.now() + 45000, 'one budget for the call\'s questions: 45s from when it came in');
-  assert.deepEqual(question(handled[0]), { app: 'Claude', command: 'eval', title: 'Run its own code in a page, including while waiting', line: 'eval github document.title', settingsUrl, socket: true });
+  assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run its own code in a page, including while waiting', line: 'eval github document.title', note: CODE_NOTE, settingsUrl, socket: true });
   assert.equal(handled[0]._ask.socket, ws, 'the hub connection it came on (askCancel)');
   await call('chrome_fill', { tab: 'github', target: '@e5', value: 'hunter2' });
-  assert.deepEqual(question(handled[1]), { app: 'An AI app', command: 'fill', title: 'Fill in fields, replacing what is there', line: 'fill github @e5 --diff -- "***"', settingsUrl, socket: true }, 'a typed value never shows; the AI app gave no name');
+  assert.deepEqual(question(handled[1]), { app: 'An AI app', command: 'fill', title: 'Fill in fields, replacing what is there', line: 'fill github @e5 --diff -- "***"', note: `${TEXT_NOTE} @e5 points at one button, link or field on that page. Its name isn't shown here.`, settingsUrl, socket: true }, 'a typed value never shows, and the question says so; the AI app gave no name');
   await call('chrome', { command: 'wait github --js "document.readyState === \'complete\'"' });
   assert.equal(handled[2]._ask.command, 'eval', 'wait --js runs page code: eval\'s rule asks');
   assert.match(handled[2]._ask.line, /^wait github --js /);
+  assert.equal(handled[2]._ask.note, CODE_NOTE);
   await call('chrome', { command: 'wait github --text Saved' });
   assert.equal(question(handled[3]), null, 'wait without page code is wait\'s own rule (Allow)');
   assert.match(text(await call('chrome', { command: 'click github @e1' })), /^click is turned off/);
@@ -2639,6 +2643,39 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   await flush();
   await local.recv({ id: 1, type: 'eval', urlMatch: 'github', code: '1' });
   assert.deepEqual(handled.at(-1), { id: 1, type: 'eval', urlMatch: 'github', code: '1', _link: 'local' });
+});
+
+test('cloud Ask (P36): the question says what its line hides — typed text, a file name, header values, what an @ref is, code the AI app wrote — marks a line it cut, and shows the AI app\'s name in quotes without control characters or direction marks', { timeout: 10_000 }, async () => {
+  const h = await cloudArm();
+  const { call, handled, ws, flush, context } = h;
+  const ref = (r) => `${r} points at one button, link or field on that page. Its name isn't shown here.`;
+  const C = context.BridgeCommands;
+  const note = (msg) => context.askNote(msg, C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? '');
+  assert.equal(note({ type: 'click', urlMatch: 'mail', target: '@e7' }), ref('@e7'));
+  assert.equal(note({ type: 'click', urlMatch: 'mail', target: 'button.send' }), '', 'a selector says what it is');
+  assert.equal(note({ type: 'navigate', urlMatch: 'mail', url: 'https://example.com/@e7' }), '', 'an address is not a ref');
+  assert.equal(note({ type: 'type', urlMatch: 'bank', target: '@e9', value: '12345' }), `${TEXT_NOTE} ${ref('@e9')}`);
+  assert.equal(note({ type: 'paste', urlMatch: 'bank', value: 'x' }), TEXT_NOTE);
+  assert.equal(note({ type: 'dialog', urlMatch: 'bank', accept: true, text: 'x' }), TEXT_NOTE);
+  assert.equal(note({ type: 'dialog', urlMatch: 'bank', accept: true }), '', 'a dialog answered without text hides nothing');
+  assert.equal(note({ type: 'upload', urlMatch: 'drive', target: '@e3', files: ['a.pdf'] }), `The file's name is hidden here (***). The file comes from the AI app, not from your computer. ${ref('@e3')}`);
+  assert.equal(note({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/', headers: { 'X-Token': 'secret' } }), 'The value of each header it sends is hidden here (***).');
+  assert.equal(note({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/' }), '');
+  assert.equal(note({ type: 'drag', urlMatch: 'board', from: '@e1', to: '@e2' }), "@e1, @e2 each point at one button, link or field on that page. Their names aren't shown here.");
+  assert.equal(note({ type: 'eval', urlMatch: 'x', code: 'document.querySelector("@e7")' }), CODE_NOTE, 'code is not searched for refs');
+  assert.equal(note({ type: 'eval', urlMatch: 'x', code: 'a\nb' }), CODE_NOTE, 'code of several lines, shown as written');
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { eval: 'ask' } } });
+  await flush();
+  const code = 'x'.repeat(2500);
+  await call('chrome', { command: `eval github ${code}` }, { clientName: ' Clau​de‮ \n wants to read your mail. ”Chrome  ' });
+  const q = handled[0]._ask;
+  assert.equal(q.app, '“Claude wants to read your mail. "Chrome”', 'one line, no hidden or direction characters, its own closing quote made plain');
+  assert.equal(q.line, `eval github ${'x'.repeat(1988)}\n… 512 more characters`, 'cut at 2,000 characters, and says so');
+  await call('chrome', { command: `eval github ${'y'.repeat(1989)}` }, { clientName: '​ ‮' });
+  assert.deepEqual([handled[1]._ask.app, handled[1]._ask.line.endsWith('\n… 1 more character')], ['An AI app', true], 'a name of nothing visible is no name');
+  await call('chrome', { command: `eval github ${'z'.repeat(1988)}` }, { clientName: 7 });
+  assert.deepEqual([handled[2]._ask.app, handled[2]._ask.line.length], ['An AI app', 2000], 'exactly 2,000: whole, no mark');
+  assert.equal(context.appName(`${'a'.repeat(59)}😀😀`), `“${'a'.repeat(59)}😀”`, '60 characters, cut between characters');
 });
 
 test('cloud Ask (D3b): fetch\'s scratch tab and doctor --fix\'s releases ask once for the whole of it; a no opens, closes and releases nothing', { timeout: 10_000 }, async () => {
@@ -2664,7 +2701,7 @@ test('cloud Ask (D3b): fetch\'s scratch tab and doctor --fix\'s releases ask onc
   await h.flush();
   let pending = h.call('chrome', { command: 'fetch api.example.com https://api.example.com/v1' }, { clientName: 'Claude' });
   const view = await answer('once');
-  assert.deepEqual([view.app, view.command, view.site, view.line], ['Claude', 'fetch, open and close', 'api.example.com', 'fetch api.example.com https://api.example.com/v1\n# in a new tab on api.example.com, closed after']);
+  assert.deepEqual([view.app, view.command, view.site, view.line], ['“Claude”', 'fetch, open and close', 'api.example.com', 'fetch api.example.com https://api.example.com/v1\n# in a new tab on api.example.com, closed after']);
   assert.equal((await pending).isError, false);
   assert.deepEqual(h.handled.map((m) => [m.type, !!m._ask]), [['fetch', true], ['open', false], ['fetch', false], ['close', false]], 'the first try found no tab and asked nothing; then one question for all of it');
   assert.equal(h.ask.windows.length, 1);

@@ -45,7 +45,11 @@ chrome.runtime.sendMessage({ type: 'ask-get', id }).then(
     }
     if (q.line) {
       $('line').textContent = q.line;
-      $('line').hidden = false;
+      $('exact').hidden = $('line').hidden = false;
+    }
+    if (q.note) {
+      $('note').textContent = q.note;
+      $('note').hidden = false;
     }
     if (q.settingsUrl) {
       $('settings').href = q.settingsUrl;

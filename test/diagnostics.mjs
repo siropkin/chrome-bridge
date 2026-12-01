@@ -286,14 +286,15 @@ function askPage(reply) {
   const wake = () => timers.find((t) => t.ms === 700).fn();
   return { el, sent, timers, settle, wake, key: (e) => keydown(e) };
 }
-const QUESTION_VIEW = { ok: true, app: 'Claude', title: 'Run its own code in a page, including while waiting', command: 'eval', site: 'github.com', line: 'eval github document.title', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
+const QUESTION_VIEW = { ok: true, app: '“Claude”', title: 'Run its own code in a page, including while waiting', command: 'eval', site: 'github.com', line: 'eval github document.title', note: 'This is code the AI app wrote.', settingsUrl: 'https://hub.example/app/settings?profile=a1' };
 
 test('ask window page (D3b): shows the question in plain words, wakes its buttons after a moment with Deny focused, and answers once — only for the person\'s own click', { timeout: 10_000 }, async () => {
   const h = askPage((m) => (m.type === 'ask-get' ? { ...QUESTION_VIEW, expires: Date.now() + 44_500 } : { ok: true }));
   await h.settle();
   assert.deepEqual(h.sent, [{ type: 'ask-get', id: 'q1' }]);
   const { el } = h;
-  assert.deepEqual([el('question').hidden, el('app').textContent, el('title').textContent, el('site-line').hidden, el('site').textContent, el('line').hidden, el('line').textContent], [false, 'Claude', QUESTION_VIEW.title, false, 'github.com', false, 'eval github document.title']);
+  assert.deepEqual([el('question').hidden, el('app').textContent, el('title').textContent, el('site-line').hidden, el('site').textContent, el('line').hidden, el('line').textContent], [false, '“Claude”', QUESTION_VIEW.title, false, 'github.com', false, 'eval github document.title']);
+  assert.deepEqual([el('exact').hidden, el('note').hidden, el('note').textContent], [false, false, QUESTION_VIEW.note], 'the line is headed "The exact step:", and the note under it says what it hides');
   assert.deepEqual([el('settings').hidden, el('settings').href], [false, QUESTION_VIEW.settingsUrl]);
   assert.equal(el('left').textContent, 'No answer in 45 seconds means no.');
   assert.deepEqual([el('once').disabled, el('deny').disabled], [true, true], 'asleep at first: a click or key meant for another window can\'t answer');
@@ -312,9 +313,9 @@ test('ask window page (D3b): shows the question in plain words, wakes its button
 });
 
 test('ask window page (D3b): Escape denies once awake; a question that went (answered, timed out, the worker restarted) says nothing ran; every element it uses exists', { timeout: 10_000 }, async () => {
-  const h = askPage((m) => (m.type === 'ask-get' ? { ...QUESTION_VIEW, site: null, line: '', settingsUrl: '', expires: Date.now() + 1000 } : { ok: false }));
+  const h = askPage((m) => (m.type === 'ask-get' ? { ...QUESTION_VIEW, site: null, line: '', note: '', settingsUrl: '', expires: Date.now() + 1000 } : { ok: false }));
   await h.settle();
-  assert.deepEqual([h.el('site-line').hidden, h.el('line').hidden, h.el('settings').hidden], [true, true, true], 'no website, line or link: nothing empty shows');
+  assert.deepEqual([h.el('site-line').hidden, h.el('exact').hidden, h.el('line').hidden, h.el('note').hidden, h.el('settings').hidden], [true, true, true, true, true], 'no website, line, note or link: nothing empty shows');
   assert.equal(h.el('left').textContent, 'No answer in 1 second means no.');
   h.wake();
   h.key({ isTrusted: true, key: 'Escape' });
@@ -330,6 +331,9 @@ test('ask window page (D3b): Escape denies once awake; a question that went (ans
   const js = fs.readFileSync(new URL('../extension/ask.js', import.meta.url), 'utf8');
   for (const [, id] of js.matchAll(/\$\('([^']+)'\)/g)) assert.match(html, new RegExp(`id="${id}"`), `ask.html has #${id}`);
   assert.match(html, /<script src="ask\.js"><\/script>/);
+  // P36: what a yes covers and what silence means, before the countdown takes the last sentence over.
+  assert.ok(html.includes('<p class="exact" id="exact" hidden>The exact step:</p>'));
+  assert.ok(html.includes('Allow once lets this one step run. The next step asks again. <span id="left">No answer in 45 seconds means no.</span>'));
 });
 
 test('popup setup restarts fetched code and reloads stale extensions', () => {
