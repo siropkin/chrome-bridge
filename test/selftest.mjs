@@ -1409,6 +1409,14 @@ try {
         're-copy docs/agent-setup.md into the README quick-start block'
       );
     }
+    // The three ways in must agree on the step that matches the download to the
+    // extension: a Web Store build is usually older than master, and without
+    // `update` its user gets a skill that documents commands it doesn't have.
+    const pinStep = /^\d+\. Match the bridge to the extension[^\n]*cli\.mjs update/m;
+    assert(
+      pinStep.test(setupMd) && pinStep.test(setupPrompt) && fs.readFileSync(`${ROOT}install.sh`, 'utf8').includes('Chrome Web Store extension: run  node $ROOT/cli.mjs update'),
+      'onboarding: setup-prompt.txt, docs/agent-setup.md and install.sh all match the download to the extension (cli.mjs update)'
+    );
 
     // reference/commands.md's fenced Commands block is the agent-facing command list —
     // doc drift is a real bug class here (the --profile name landed without

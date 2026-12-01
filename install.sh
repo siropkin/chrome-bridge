@@ -8,6 +8,7 @@ PORT=${BRIDGE_PORT:-9333}
 HEALTH="127.0.0.1:$PORT/health"
 OK='"ok":[[:space:]]*true'
 EXT='"extension":[[:space:]]*true'
+STORE='"install":[[:space:]]*"store"'
 
 command -v node >/dev/null || { echo "✗ Node.js >= 18 required: https://nodejs.org"; exit 1; }
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { echo "✗ Node >= 18 required (you have $(node --version))"; exit 1; }
@@ -22,6 +23,10 @@ if [[ -n ${BRIDGE_PORT+x} && $PORT != 9333 ]]; then
   echo "✗ BRIDGE_PORT=$PORT: the extension connects to 9333 only — unset BRIDGE_PORT or edit extension/background.js WS_URL to match"
   exit 1
 fi
+
+# A Chrome Web Store extension can be older than this download (the latest code
+# runs ahead of the store): update moves the download to that extension's release.
+store_hint() { [[ $body =~ $STORE ]] && echo "  Chrome Web Store extension: run  node $ROOT/cli.mjs update  (matches this download to the release your extension runs)" || true; }
 
 if body=$(probe "$HEALTH") && [[ $body =~ $OK ]]; then
   echo "✓ server already running (localhost:$PORT)"
@@ -43,6 +48,7 @@ if [[ $body =~ $EXT ]]; then
   # seat a second 'profile' in the same browser and every command would
   # demand --profile. Skip the manual step.
   echo "✓ extension already connected — nothing to load"
+  store_hint
 else
   echo
   echo "One manual step left — load the Chrome extension:"
@@ -72,6 +78,7 @@ done
 echo
 if [[ $body =~ $EXT ]]; then
   echo "✓ extension connected — setup complete"
+  store_hint
   echo "  (to remove it later: node $ROOT/cli.mjs uninstall — it lists what goes before removing anything)"
 elif [[ -z $body ]]; then
   echo "⚠ server stopped responding — check $ROOT/server.log (restart: node $ROOT/cli.mjs start)"
