@@ -1,11 +1,11 @@
 # mail.google.com — search: run a query from the search box
 
-- preconditions: logged-in mail.google.com tab in the FOREGROUND (trusted input refuses hidden tabs — `activate <match>` first; still-hidden warnings mean the window is occluded, `emulate <match> focus` flips that).
+- preconditions: logged-in mail.google.com tab. Trusted input refuses a hidden tab. The quiet way first: `emulate mail.google.com focus` (the page counts as in front and nothing moves on the user's screen; measured 2026-12-02 on a test page, Chrome 158, not yet re-run on Gmail), then `unemulate mail.google.com` when done. The verified run below used `activate`, which takes the user's tab and raises Chrome: use it only when trusted input is still refused.
 
 ```bash
 # verified 2026-09-30 against chrome-bridge 1.25.2
 node cli.mjs snap mail.google.com                       # textbox "Search mail" @eN, button "Search mail" @eM
-node cli.mjs activate mail.google.com
+node cli.mjs activate mail.google.com                   # only if `emulate mail.google.com focus` did not do it (see preconditions)
 node cli.mjs fill mail.google.com @eN 'from:me in:anywhere'
 node cli.mjs press mail.google.com Enter @eN --trusted  # hash → #search/…, list re-renders (114 rows in the verified run)
 node cli.mjs click mail.google.com @eM --trusted        # the Search button works too — trusted only

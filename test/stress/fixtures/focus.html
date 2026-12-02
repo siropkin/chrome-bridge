@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress focus</title>
+<style>
+  @keyframes grow { from { height: 4px; } to { height: 40px; } }
+  .bar { width: 8px; background: teal; animation: grow 0.8s ease-in-out infinite alternate; }
+  .pad { width: 80px; height: 30px; }
+</style>
+</head>
+<body>
+  <!-- P69: what a tab that is NOT in front does under `emulate <match> focus`.
+       Every input event is recorded with its isTrusted, every key by name (a
+       key the suite did not send is someone typing into the window), and
+       every visibilitychange, so a check can say the tab never came forward. -->
+  <h1>Focus fixture</h1>
+  <button id="btn">Trusted button</button>
+  <form id="f"><input id="i"></form>
+  <input id="t">
+  <div id="drag-src" class="pad" style="background: #cdf">Drag me</div>
+  <div style="height: 40px"></div>
+  <div id="drag-dst" class="pad" style="background: #fdc">Drop here</div>
+  <button id="pick">Upload from computer</button>
+  <div class="bar"></div>
+  <div id="out"></div>
+  <div style="height: 3000px"></div>
+  <p id="far">Far below</p>
+  <script>
+    window.__ev = [];
+    const rec = (s) => { window.__ev.push(s); document.getElementById('out').textContent = window.__ev.join(' '); };
+    const $ = (id) => document.getElementById(id);
+    $('btn').addEventListener('click', (e) => rec('click:' + e.isTrusted), true);
+    $('f').addEventListener('submit', (e) => { e.preventDefault(); rec('submit:' + $('i').value); });
+    document.addEventListener('keydown', (e) => rec('key:' + e.key + ':' + e.isTrusted), true);
+    let down = false;
+    $('drag-src').addEventListener('mousedown', (e) => { down = e.isTrusted; });
+    $('drag-dst').addEventListener('mouseup', (e) => { if (down) rec('drag:' + e.isTrusted); down = false; });
+    $('pick').addEventListener('click', () => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.addEventListener('change', () => rec('file:' + [...inp.files].map((f) => f.name).join(',')));
+      inp.click();
+    });
+    document.addEventListener('visibilitychange', () => rec('vis:' + document.visibilityState));
+    // frames really drawn in one second: 0 in a plain background tab
+    let frames = 0;
+    (function tick() { frames++; requestAnimationFrame(tick); })();
+    window.fps = () => { const a = frames; return new Promise((r) => setTimeout(() => r(frames - a), 1000)); };
+  </script>
+</body>
+</html>

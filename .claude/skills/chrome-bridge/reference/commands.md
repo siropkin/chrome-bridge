@@ -170,7 +170,8 @@ perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): 
                                   main-thread CPU %, main-thread busy split (script/style/
                                   layout/other), style+layout rates, heap; plus running
                                   animations grouped by property — '⚠ not composited' ones
-                                  repaint every frame. Warns when the tab is hidden
+                                  repaint every frame. Warns when the tab is hidden: emulate
+                                  <match> focus, then run it again
 measure <match> <css|@ref>        rect + computed styles as JSON, one entry per match: display,
                                   alignment, gap, padding, margin, border, radius, colors,
                                   font (= size/weight) and family
@@ -181,9 +182,14 @@ console <match> [--clear] [--ask [q]]   page console + errors (hook installs on 
                                   uncaught errors/rejections, newest 5) to stderr by itself
 grid <match>                      toggle 8px alignment grid
 mark|release <match>              add/remove driven-tab markers; release clears emulation too
-activate <match>                  bring a background tab to the front (trusted input needs it);
-                                  warns when the tab STAYS hidden — an occluded/minimized
-                                  window can't be activated into view; use emulate <match> focus
+activate <match>                  bring a background tab to the front: it takes the person's tab
+                                  AND raises Chrome over their other apps. Rarely needed: for
+                                  --trusted input, upload --chooser and perf on a hidden tab,
+                                  emulate <match> focus does the job with nothing moving on
+                                  screen — activate only when that changed nothing. Warns when
+                                  the tab STAYS hidden (a covered or minimized window can't be
+                                  activated into view): emulate <match> focus is the remedy
+                                  there too
 note <match> <text>               narrate to the human: text shows in the driven tab's pill + history.
                                   Use sparingly — before a risky/long sequence ("saving the draft,
                                   then verifying the toast"), or to explain a surprising step.
@@ -211,10 +217,13 @@ emulate <match> <w> <h> [mobile] [dsf=N]   CDP device view (no window resize); d
                                   display — shot --max <w> then downsamples to exact px;
                                   mobile alone = dsf 2, 'mobile dsf=3' = a 3x phone; the reply
                                   echoes the dsf in effect);
-                                  'emulate <match> focus' makes the page believe it's focused —
-                                  focus-gated work (pages pausing on blur) keeps running in a
-                                  background tab; mobile/dsf=N/focus are the only modes;
-                                  it does NOT render an occluded window
+                                  'emulate <match> focus': the page counts as focused and in
+                                  front while no tab or window moves — frames and timers run
+                                  at full rate, and --trusted input, upload --chooser, perf and
+                                  shot work, in a background tab and in a covered window alike
+                                  (measured 2026-12-02, Chrome 158). The page believes it is
+                                  seen (read receipts, autoplay): unemulate when done;
+                                  mobile/dsf=N/focus are the only modes
 unemulate <match>                 clear emulation + detach debugger
 resize <match> <w> <h>            resize the window
 health                            server + extension status; ⚠ lines on stderr name any
@@ -255,7 +264,7 @@ uninstall [--yes]                 remove chrome-bridge from this computer: stop 
 - `batch` — `printf 'click m @e4\nwait m --text "Saved"\n' | node <repo>/cli.mjs batch`. Stops on first error, and at a `--diff` step that answered `needs_human` or `blocked` (exit 1, "batch stopped: … the N line(s) after it did not run"): do what that answer says, then run the rest. A script that is meant to go on from such a page (its own login form): leave `--diff` off that step.
 - `eval` — runs in the page world, so page globals (`window.app`, React internals) are visible. To read a page's text use `snap --text`, not `eval … innerText`. Output caps at 50K chars — return less, or `fetch --out` the data instead. Its `querySelector`/`innerText` stop at shadow boundaries (refs, CSS targets, `measure` and `snap --text` don't) — the `deep()` helper is in [recipes.md → Shadow DOM](recipes.md#shadow-dom-pages-mdn-reddit-linkedin).
 - `net` / `fetch` — every `net` line names its initiator (`⟵ script:line`). `net` sees only requests made while it's attached: for a page load, `eval <match> "setTimeout(() => location.reload(), 1000)"` then `net <match> --dur 8000`; for an action, start `net … > net.txt &` in the background, act, then read the file. `fetch` replays a URL in the page so the logged-in session rides it; with no matching tab it opens a scratch tab on that origin (`--keep` leaves it). `ERROR: CSP violation` = the page's policy forbids that host — fetch with a match that hits no tab (e.g. the API's host) to get the scratch tab instead. Through Cloud Bridge, `--out <name>` / `--har <name>` return a download link (an hour, signed-in account only) instead of writing a file.
-- `perf` — run it on a VISIBLE tab (hidden tabs are throttled; it warns). GPU-process CPU isn't visible to CDP. Reading it: [recipes.md → Why is this page eating CPU?](recipes.md#why-is-this-page-eating-cpu).
+- `perf` — it measures a page that counts as in front (hidden tabs are throttled; it warns): on a background tab run `emulate <match> focus` first, `unemulate` after. GPU-process CPU isn't visible to CDP. Reading it: [recipes.md → Why is this page eating CPU?](recipes.md#why-is-this-page-eating-cpu).
 - `console` / `ask` — `--ask` triages locally with Gemini Nano instead of spending cloud tokens on log noise. Don't poll `console` after every step: new page errors already ride every command's stderr. `Gemini Nano not ready` means Chrome has no model on this computer (it wants a desktop with 22 GB free, and over 4 GB of video memory or 16 GB of RAM): read the page yourself with `snap --text` or plain `console`.
 - `dialog` — one that wedged an unattached tab can't be answered: `nav <match> <url>` drops it.
 - `emulate` — `dsf=2` = retina-crisp `shot` on any display. Plain `emulate <match> <w> <h>` pins dsf=1, so screenshots drop to 1x on a retina screen until `unemulate`; the reply's `dsf` field says which factor is in effect.

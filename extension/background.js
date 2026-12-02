@@ -2875,11 +2875,12 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf }) {
   }
   try {
     if (focus) {
-      // Focus emulation: the page believes it's focused, so focus-GATED work
-      // (pages that pause on document.hasFocus() === false — timers, video,
-      // dashboards) keeps running while the tab sits in the background. NOT
-      // a compositor override: an occluded window's rendering suspension and
-      // visibility-based timer throttling are NOT fixed by this.
+      // Focus emulation: the page believes it's focused AND seen, with no tab
+      // or window moving. Chrome holds the tab as "being captured", so it
+      // draws frames and runs timers at full rate whatever covers it.
+      // Measured 2026-12-02 on Chrome 158 (P69): a background tab went from 0
+      // to 120 frames a second and from ~2 to 20 timers a second, in a window
+      // on screen and in one Chrome reported hidden; trusted input lands.
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
       return;
     }
@@ -4166,7 +4167,7 @@ async function capturePerf(tabId, duration) {
   const total = anims.reduce((s, [, g]) => s + g.n, 0);
   const lines = [];
   if (page.visibility !== 'visible')
-    lines.push("⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. activate <match> (or drag the tab into its own window) and re-run.");
+    lines.push("⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. " + QUIET_FRONT);
   lines.push(
     `perf ${secs.toFixed(1)}s · ${page.visibility}`,
     `cpu     renderer ${pct('ProcessTime')} · main thread ${pct('ThreadTime')}  (% of one core)`,
@@ -4694,20 +4695,30 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
   await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
 }
 
+// What a hidden tab's refusals (--trusted, upload --chooser) and perf's warning
+// name as the next step. Focus emulation first: measured live 2026-12-02 on
+// Chrome 158 (P69, the stress suite's `focus` section), a tab that is not in
+// front takes trusted input, the chooser, perf and shots under it, in a
+// background tab and in a covered window alike, and no tab or window moves.
+// activate takes the person's tab AND raises Chrome, so it comes second. The
+// bridge never switches the emulation on by itself: the page then believes it
+// is seen (read receipts, autoplay).
+const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front and nothing moves on the person's screen; unemulate <match> when done). Only if that changes nothing: activate <match> (it takes the person's tab and raises Chrome over their other apps).";
+
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
   // CDP Input.dispatch* on a hidden tab fires ZERO page events while the
   // command would still report success — and the coords trustedPointSrc
   // computes come from the hidden tab's stale layout, so a dispatch that does
   // land can hit an unrelated element (#33). Refuse loudly; the synthetic
-  // path works fine on hidden tabs. Two hidden states, two remedies (#45):
-  // hasFocus()=true + hidden = the Chrome WINDOW is fully covered by other
-  // apps (macOS occlusion) — activate cannot un-occlude it, emulate focus can;
-  // hasFocus()=false = a plain background tab — activate is the fix.
+  // path works fine on hidden tabs. Two hidden states (#45): hasFocus()=true +
+  // hidden = the Chrome WINDOW is covered or minimized while it has the
+  // keyboard — activate cannot help, emulate focus can; hasFocus()=false = a
+  // background tab, or a window under another one — emulate focus first.
   const vis = await runEval(tab.id, 'document.visibilityState + "|" + document.hasFocus()').catch(() => null);
   if (vis === 'hidden|true')
     throw new Error('tab is hidden while its window has focus — the Chrome window is fully covered by other apps (macOS occlusion) or minimized; activate cannot un-occlude it. Use emulate <match> focus (flips visibilityState — trusted input then works), or drop --trusted (synthetic input works on hidden tabs)');
   if (vis?.startsWith('hidden'))
-    throw new Error('tab is hidden — trusted (CDP) input reaches only the foreground tab: nothing would fire, and coordinates computed now are stale. activate <match> it first, or drop --trusted (synthetic input works on hidden tabs)');
+    throw new Error("tab is hidden — trusted (CDP) input reaches only the foreground tab: nothing would fire, and coordinates computed now are stale. " + QUIET_FRONT + " Or drop --trusted (synthetic input works on hidden tabs)");
   const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
   // Right before each dispatch, so a frame that arrived while aiming counts (cloud links only).
   const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT);
@@ -6459,7 +6470,7 @@ async function cmdUpload(tab, msg) {
     if (vis === 'hidden|true')
       throw new Error('tab is hidden while its window has focus — the Chrome window is fully covered by other apps (macOS occlusion) or minimized; activate cannot un-occlude it. Use emulate <match> focus (flips visibilityState), or target the file input directly without --chooser (works on hidden tabs)');
     if (vis?.startsWith('hidden'))
-      throw new Error('tab is hidden — upload --chooser clicks the trigger with trusted input, which reaches only the foreground tab. activate <match> it first, or target the file input directly without --chooser (works on hidden tabs)');
+      throw new Error("tab is hidden — upload --chooser clicks the trigger with trusted input, which reaches only the foreground tab. " + QUIET_FRONT + " Or target the file input directly without --chooser (works on hidden tabs)");
     await awaitMark(tab.id);
     return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
       let suppression = null;
@@ -7180,9 +7191,12 @@ async function handle(msg) {
     return { id: tab.id };
   }
 
-  // Bring a background tab to the front — the remedy the hidden-tab trusted
-  // input refusal (#33) names. activate within its window, then focus the
-  // window (a background WINDOW keeps the tab unfocused for CDP input too).
+  // Bring a background tab to the front — the second remedy the hidden-tab
+  // trusted input refusal (#33) names, after emulate focus (QUIET_FRONT).
+  // activate within its window, then focus the window. Measured 2026-12-02 on
+  // Chrome 158 (P69, test T2): a front tab of a window that is on screen but
+  // does NOT have the keyboard takes trusted clicks, typing and Enter, so the
+  // raise may not be needed. Kept as it is: what activate does is Ivan's call.
   if (msg.type === 'activate') {
     const tab = await findTab(msg);
     await chrome.tabs.update(tab.id, { active: true });

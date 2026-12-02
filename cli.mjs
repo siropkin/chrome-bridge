@@ -376,7 +376,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     layout/other), style+layout rates, heap; plus running
                                     animations grouped by property — '⚠ not composited' ones
                                     repaint every frame. Warns when the tab is hidden (Chrome
-                                    throttles it — the numbers would lie). GPU process not seen
+                                    throttles it — the numbers would lie): emulate <match>
+                                    focus, then run it again. GPU process not seen
   measure <match> <css|@ref>        rect + computed styles as JSON, one entry per match: display,
                                     alignment, gap, padding, margin, border, radius, colors,
                                     font (= size/weight) and family
@@ -389,11 +390,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     (console.error + uncaught, newest 5) to stderr on its own
   grid <match>                      toggle 8px alignment grid
   mark|release <match>              add/remove driven-tab markers; release clears emulation too
-  activate <match>                  bring a background tab to the front (trusted input
-                                    needs it — CDP dispatch on a hidden tab fires nothing);
-                                    warns when the tab STAYS hidden — an occluded/minimized
-                                    window can't be activated into view; emulate <match>
-                                    focus is the remedy there
+  activate <match>                  bring a background tab to the front: it takes the person's
+                                    tab AND raises Chrome over their other apps. Rarely
+                                    needed: for --trusted input, upload --chooser and perf
+                                    on a hidden tab, emulate <match> focus does the job with
+                                    nothing moving on screen — activate only when that
+                                    changed nothing. Warns when the tab STAYS hidden (a
+                                    covered or minimized window can't be activated into
+                                    view): emulate <match> focus is the remedy there too
   note <match> <text>              narrate to the human — shows in the driven tab's pill + history
                                     (use sparingly: before a risky/long sequence, or to explain why)
   watch                            live feed of every bridge command — the terminal twin of the pill;
@@ -420,9 +424,13 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     display — shot --max <w> then downsamples to exact px;
                                     mobile alone = dsf 2, 'mobile dsf=3' = a 3x phone; the
                                     reply echoes the dsf in effect);
-                                    'focus' instead of <w> <h> emulates page focus
-                                    (focus-gated work keeps running in a background tab —
-                                    does NOT render an occluded window)
+                                    'focus' instead of <w> <h>: the page counts as focused
+                                    and in front while no tab or window moves — frames and
+                                    timers run at full rate, and --trusted input, upload
+                                    --chooser, perf and shot work, in a background tab and
+                                    in a covered window alike (measured 2026-12-02, Chrome
+                                    158). The page believes it is seen (read receipts,
+                                    autoplay): unemulate when done
   unemulate <match>                 clear emulation + detach debugger
   resize <match> <w> <h>            resize the window
   health                            server + extension status; ⚠ lines on stderr name any

@@ -65,6 +65,14 @@ front() {
   return 0
 }
 
+# The front tab of every window of profile 1 (sorted ids), and the app that
+# has the keyboard (macOS; empty elsewhere). `lsappinfo` and `open -b` need no
+# Accessibility or Screen Recording permission.
+active_ids() {
+  "${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).filter(t=>t.active).map(t=>t.id).sort((a,b)=>a-b).join(" "))}catch{console.log("")}})'
+}
+front_app() { command -v lsappinfo >/dev/null 2>&1 && lsappinfo info -only bundleid "$(lsappinfo front 2>/dev/null)" 2>/dev/null | cut -d'"' -f4; }
+
 # ---------------------------------------------------------------- section 1
 s_profiles() {
   SECTION=profiles; need2 || { bad "two profiles required (have: '$P1' only)"; return; }
@@ -422,6 +430,73 @@ s_net() {
   assert_grep "follow-up fetch rides the kept tab" "$OUT/06-scratch2.log" '^200|status.{0,4}200'
   assert_ngrep "no second scratch tab opened" "$OUT/06-scratch2.log" 'scratch tab'
   "${CLI[@]}" close "9334/api" --all --profile "$P1" >/dev/null 2>&1
+}
+
+# ---------------------------------------------------------------- focus (P69)
+# What a tab that is NOT in front does under `emulate <match> focus`: trusted
+# input, the chooser, perf, pixels, scroll and measure, with no tab selected
+# and no window raised. The fixture records every event with its isTrusted and
+# every key by name, so the one comparison below also says that nothing else
+# reached the page. Measured live 2026-12-02 on Chrome 158 (macOS 26): the same
+# answers on a background tab of a window on screen, of a window under another
+# app, and on the front and a background tab of a window Chrome itself reports
+# hidden (under a second Chrome window).
+s_focus() {
+  SECTION=focus
+  local F="focus.html?x=focus" L="$OUT/focus.log" a0 app0 app1 ev fps
+  fget() { "${CLI[@]}" eval "$F" "$1" --profile "$P1" 2>/dev/null; }
+  a0=$(active_ids); app0=$(front_app)
+  echo "chooser file" >"$OUT/pick.txt"
+  "${CLI[@]}" open "$FX/$F" --profile "$P1" >/dev/null 2>&1
+  [ "$(fget 'document.visibilityState')" = hidden ] && ok "an opened tab is in the background (hidden)" || bad "an opened tab is in the background (visibilityState: $(fget 'document.visibilityState'))"
+  # the three answers a hidden tab gets name the quiet way first, activate second
+  "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1 && bad "trusted click on a hidden tab must fail" || true
+  assert_grep "hidden-tab trusted refusal names emulate focus first, activate second" "$L" '^ERROR: tab is hidden — trusted \(CDP\) input reaches only the foreground tab.* emulate <match> focus.* activate <match>'
+  "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 && bad "chooser upload on a hidden tab must fail" || true
+  assert_grep "hidden-tab chooser refusal names emulate focus first, activate second" "$L" '^ERROR: tab is hidden — upload --chooser .* emulate <match> focus.* activate <match>'
+  "${CLI[@]}" perf "$F" --dur 500 --profile "$P1" >"$L" 2>&1
+  assert_grep "perf on a hidden tab names emulate focus first, activate second" "$L" '^⚠ tab is hidden .* emulate <match> focus.* activate <match>'
+  # focus emulation on: nothing below selects the tab or raises the window
+  "${CLI[@]}" emulate "$F" focus --profile "$P1" >/dev/null 2>&1
+  [ "$(fget 'document.visibilityState+"|"+document.hasFocus()')" = 'visible|true' ] && ok "under focus emulation the page reads visible and focused" || bad "under focus emulation the page reads visible and focused ($(fget 'document.visibilityState+"|"+document.hasFocus()'))"
+  fps=$(fget 'window.fps()')
+  [ "${fps:-0}" -ge 10 ] 2>/dev/null && ok "under focus emulation the tab draws frames (${fps} in one second)" || bad "under focus emulation the tab draws frames (${fps:-none} in one second)"
+  "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1
+  "${CLI[@]}" fill "$F" '#i' hello --profile "$P1" >>"$L" 2>&1
+  "${CLI[@]}" press "$F" Enter '#i' --trusted --profile "$P1" >>"$L" 2>&1
+  "${CLI[@]}" type "$F" '#t' abc --trusted --profile "$P1" >>"$L" 2>&1
+  "${CLI[@]}" drag "$F" '#drag-src' '#drag-dst' --trusted --profile "$P1" >>"$L" 2>&1
+  "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >>"$L" 2>&1
+  ev=$(fget 'window.__ev.join(" ")')
+  if [ "$ev" = "vis:visible click:true key:Enter:true submit:hello key:a:true key:b:true key:c:true drag:true file:pick.txt" ]; then
+    ok "a tab that is not in front takes a trusted click, Enter, type, drag and the chooser under focus emulation (each isTrusted, nothing else reached the page)"
+  else
+    bad "trusted click, Enter, type, drag and the chooser under focus emulation — the page recorded: ${ev:-nothing} (a key: that is not Enter, a, b or c was typed by someone; see out/focus.log)"
+  fi
+  "${CLI[@]}" perf "$F" --dur 2000 --profile "$P1" >"$OUT/focus-perf.log" 2>&1
+  assert_grep "perf under focus emulation measures a visible page" "$OUT/focus-perf.log" '^perf [0-9.]+s · visible$'
+  assert_grep "perf under focus emulation sees the running animation" "$OUT/focus-perf.log" 'height ×1 \(1 on screen\) ⚠ not composited'
+  assert_ngrep "perf under focus emulation carries no hidden-tab warning" "$OUT/focus-perf.log" 'tab is hidden'
+  # pixels are fresh: with the animation stopped, a change made after the
+  # baseline is the difference (a stale frame would read "no pixel change")
+  fget 'document.querySelector(".bar").style.animationPlayState="paused"; 1' >/dev/null
+  "${CLI[@]}" shot "$F" "$OUT/focus-a.png" --diff --profile "$P1" >"$OUT/focus-shot.log" 2>&1
+  fget 'document.querySelector("h1").style.background="red"; 1' >/dev/null
+  "${CLI[@]}" shot "$F" "$OUT/focus-b.png" --diff --profile "$P1" >>"$OUT/focus-shot.log" 2>&1
+  assert_grep "shot under focus emulation sees a change made a moment ago" "$OUT/focus-shot.log" 'of pixels changed'
+  "${CLI[@]}" scroll "$F" bottom --profile "$P1" >"$L" 2>&1
+  [ "$(fget 'Math.round(scrollY) > 1000')" = true ] && ok "scroll under focus emulation moves the page" || bad "scroll under focus emulation moves the page ($(cat "$L"))"
+  "${CLI[@]}" measure "$F" '#far' --profile "$P1" >"$L" 2>/dev/null
+  assert_grep "measure under focus emulation returns a real box" "$L" '"w":[1-9][0-9]*,"h":[1-9]'
+  [ "$(active_ids)" = "$a0" ] && ok "no tab came to the front: every window's front tab is unchanged" || bad "a tab came to the front during the focus checks (front tabs were: $a0, now: $(active_ids)) — or someone switched tabs in profile 1"
+  if [ -n "$app0" ]; then
+    app1=$(front_app)
+    # only Chrome coming forward is the bridge's doing; any other app is the person switching
+    case "$app1" in "$app0"|"") ok "the front app is unchanged ($app0)" ;; com.google.Chrome*) bad "Chrome came to the front during the focus checks (the front app was $app0) — or you switched to it: rerun test/stress/run.sh focus cleanup" ;; *) ok "the front app is not Chrome's doing (the person went from $app0 to $app1)" ;; esac
+  fi
+  "${CLI[@]}" unemulate "$F" --profile "$P1" >/dev/null 2>&1
+  [ "$(fget 'document.visibilityState')" = hidden ] && ok "unemulate gives the tab back to the background" || bad "unemulate gives the tab back to the background (visibilityState: $(fget 'document.visibilityState'))"
+  "${CLI[@]}" close "$F" --profile "$P1" >/dev/null 2>&1
 }
 
 s_perf() {
@@ -1250,7 +1325,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue
@@ -1272,7 +1347,7 @@ cleanup() {
 }
 
 # ---------------------------------------------------------------- main
-ALL="profiles churn interact dialog pixel waits net perf marks misc edges ids refs type trusted issues safety doctor cleanup"
+ALL="profiles churn interact dialog pixel waits net focus perf marks misc edges ids refs type trusted issues safety doctor cleanup"
 SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
@@ -1343,7 +1418,7 @@ fi
 for sec in $SECTIONS; do
   case $sec in
     profiles) s_profiles ;; churn) s_churn ;; interact) s_interact ;; dialog) s_dialog ;;
-    pixel) s_pixel ;; waits) s_waits ;; net) s_net ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
+    pixel) s_pixel ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
     edges) s_edges ;; ids) s_ids ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
     *) echo "unknown section: $sec" ;;
   esac
