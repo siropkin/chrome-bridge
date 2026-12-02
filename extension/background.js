@@ -2878,7 +2878,7 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf }) {
       // Focus emulation: the page believes it's focused AND seen, with no tab
       // or window moving. Chrome holds the tab as "being captured", so it
       // draws frames and runs timers at full rate whatever covers it.
-      // Measured 2026-12-02 on Chrome 158 (P69): a background tab went from 0
+      // Measured 2026-12-02 on Chrome 158, macOS (P69): a background tab went from 0
       // to 120 frames a second and from ~2 to 20 timers a second, in a window
       // on screen and in one Chrome reported hidden; trusted input lands.
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -4697,13 +4697,13 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
 
 // What a hidden tab's refusals (--trusted, upload --chooser) and perf's warning
 // name as the next step. Focus emulation first: measured live 2026-12-02 on
-// Chrome 158 (P69, the stress suite's `focus` section), a tab that is not in
-// front takes trusted input, the chooser, perf and shots under it, in a
+// Chrome 158 on macOS (P69, the stress suite's `focus` section), a tab that is
+// not in front takes trusted input, the chooser, perf and shots under it, in a
 // background tab and in a covered window alike, and no tab or window moves.
 // activate takes the person's tab AND raises Chrome, so it comes second. The
 // bridge never switches the emulation on by itself: the page then believes it
 // is seen (read receipts, autoplay).
-const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front and nothing moves on the person's screen; unemulate <match> when done). Only if that changes nothing: activate <match> (it takes the person's tab and raises Chrome over their other apps).";
+const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front while no tab or window comes forward; Chrome's debugging bar stays until unemulate <match>). Only if that changes nothing: activate <match> (it takes the person's tab and raises Chrome over their other apps).";
 
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
   // CDP Input.dispatch* on a hidden tab fires ZERO page events while the

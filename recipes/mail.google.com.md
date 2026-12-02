@@ -1,6 +1,6 @@
 # mail.google.com — search: run a query from the search box
 
-- preconditions: logged-in mail.google.com tab. Trusted input refuses a hidden tab. The quiet way first: `emulate mail.google.com focus` (the page counts as in front and nothing moves on the user's screen; measured 2026-12-02 on a test page, Chrome 158, not yet re-run on Gmail), then `unemulate mail.google.com` when done. The verified run below used `activate`, which takes the user's tab and raises Chrome: use it only when trusted input is still refused.
+- preconditions: logged-in mail.google.com tab. Trusted input refuses a hidden tab. The quiet way first: `emulate mail.google.com focus` (the page counts as in front while no tab is selected and no window raised; measured 2026-12-02 on a test page, Chrome 158 on macOS, not yet re-run on Gmail), then `unemulate mail.google.com` when done. The verified run below used `activate`, which takes the user's tab and raises Chrome: use it only when trusted input is still refused.
 
 ```bash
 # verified 2026-09-30 against chrome-bridge 1.25.2

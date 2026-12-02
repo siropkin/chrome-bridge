@@ -96,7 +96,10 @@ front_app() { command -v lsappinfo >/dev/null 2>&1 && lsappinfo info -only bundl
 restore_front() {
   local id now; now=" $(active_ids) "
   for id in $1; do case "$now" in *" $id "*) ;; *) "${CLI[@]}" activate "id:$id" --profile "$P1" >/dev/null 2>&1 || true ;; esac; done
-  if [ -n "$2" ] && [ "$(front_app)" != "$2" ]; then open -b "$2" 2>/dev/null; sleep 1; fi
+  if [ -n "$2" ] && [ "$(front_app)" != "$2" ]; then
+    open -b "$2" 2>/dev/null
+    for _ in 1 2 3 4 5 6; do [ "$(front_app)" = "$2" ] && break; sleep 0.5; done # a slow app is not "not given back"
+  fi
   return 0
 }
 # take_window <how long> / give_back: around the steps that really bring a
@@ -111,17 +114,18 @@ take_window() {
 }
 give_back() {
   [ -z "$TAKEN" ] && return 0
-  local sec=$SECTION id all want="" now app
+  local sec=$SECTION id all now app missing=""
   TAKEN=""; SECTION=window
   restore_front "$SAVED_TABS" "$SAVED_APP"
-  # a saved tab the person closed meanwhile cannot come back: not this check's
-  all=" $(p1_ids all) "
-  for id in $SAVED_TABS; do case "$all" in *" $id "*) want="$want $id" ;; esac; done
-  now=$(active_ids); app=$(front_app)
-  if [ "$now" = "${want# }" ] && [ "$app" = "$SAVED_APP" ]; then
+  # Each saved front tab that still exists must be a front tab again. One the
+  # person closed meanwhile cannot come back (Chrome picked its neighbor): not
+  # this check's. No saved tab at all means the read failed: that is a failure.
+  all=" $(p1_ids all) "; now=" $(active_ids) "; app=$(front_app)
+  for id in $SAVED_TABS; do case "$all" in *" $id "*) case "$now" in *" $id "*) ;; *) missing="$missing $id" ;; esac ;; esac; done
+  if [ -n "$SAVED_TABS" ] && [ -z "$missing" ] && [ "$app" = "$SAVED_APP" ]; then
     ok "given back: the front tab of each window of profile 1 and the front app are what they were"
   else
-    bad "not given back: the front tabs were ${want# } and are $now; the front app was ${SAVED_APP:-unknown} and is ${app:-unknown} (someone switching tabs or apps in these seconds reads the same)"
+    bad "not given back: the front tabs were ${SAVED_TABS:-unreadable} and are$now(not in front again:${missing:- none}); the front app was ${SAVED_APP:-unknown} and is ${app:-unknown} (someone switching tabs or apps in these seconds reads the same)"
   fi
   echo "done: Chrome is yours again"
   SECTION=$sec
@@ -548,11 +552,16 @@ s_focus() {
   [ "$(fget 'Math.round(scrollY) > 1000')" = true ] && ok "scroll under focus emulation moves the page" || bad "scroll under focus emulation moves the page ($(cat "$L"))"
   "${CLI[@]}" measure "$F" '#far' --profile "$P1" >"$L" 2>/dev/null
   assert_grep "measure under focus emulation returns a real box" "$L" '"w":[1-9][0-9]*,"h":[1-9]'
-  [ "$(active_ids)" = "$a0" ] && ok "no tab came to the front: every window's front tab is unchanged" || bad "a tab came to the front during the focus checks (front tabs were: $a0, now: $(active_ids)) — or someone switched tabs in profile 1"
+  # The narrow fact: the test tab never became a front tab. (Comparing every
+  # window's front tab failed whenever the person switched tabs meanwhile, and
+  # a local run is meant to leave them working.)
+  "${CLI[@]}" tabs "$F" --profile "$P1" >"$L" 2>/dev/null
+  if grep -q '"id"' "$L" && ! grep -q '"active":true' "$L"; then ok "the test tab never came to the front of its window"; else bad "the test tab is a front tab now, or could not be read ($(cut -c1-120 "$L")) — front tabs before: $a0"; fi
   if [ -n "$app0" ]; then
+    # Not a verdict when it changed: a person switches apps many times a minute,
+    # and nothing above can raise a window without selecting its tab first.
     app1=$(front_app)
-    # only Chrome coming forward is the bridge's doing; any other app is the person switching
-    case "$app1" in "$app0"|"") ok "the front app is unchanged ($app0)" ;; com.google.Chrome*) bad "Chrome came to the front during the focus checks (the front app was $app0) — or you switched to it: rerun test/stress/run.sh focus cleanup" ;; *) ok "the front app is not Chrome's doing (the person went from $app0 to $app1)" ;; esac
+    if [ "$app1" = "$app0" ]; then ok "the front app is unchanged ($app0)"; else ok "the front app went from $app0 to $app1 while these checks ran: a person switching apps (the test tab never came forward)"; fi
   fi
   "${CLI[@]}" unemulate "$F" --profile "$P1" >/dev/null 2>&1
   [ "$(fget 'document.visibilityState')" = hidden ] && ok "unemulate gives the tab back to the background" || bad "unemulate gives the tab back to the background (visibilityState: $(fget 'document.visibilityState'))"
@@ -633,6 +642,9 @@ s_misc() {
   # opened nothing and failed 10 checks as "no tab matching" — a regression
   # look-alike. Open it when it's missing.
   "${CLI[@]}" tabs "$M" | grep -q '"id"' || "${CLI[@]}" open "$FX/$M" --profile "$P1" >/dev/null
+  # CI ran this section on a front tab until `marks` stopped fronting it (P70);
+  # the emulate readbacks below were only ever seen on a hidden tab on macOS.
+  ci_vis "$M"
   "${CLI[@]}" snap "$M" >/dev/null 2>&1
   # grid toggle
   "${CLI[@]}" grid "$M" >/dev/null 2>&1
@@ -1012,7 +1024,7 @@ s_type() {
     done
     local per=$((SECONDS - t0)) # seconds for 1000 keys = ms a key
     if [ "$per" -gt 120 ]; then
-      bad "heavy editor: the reply was lost after ${took}s because the page typed at ~${per}ms a key (the fixture's own cost is 80ms) — the computer was too busy, or Chrome slowed the page down because profile 1's window was covered or minimized (busiest now: $(ps -A -o %cpu=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); print p[n] " " $1 "%"}')); rerun with that window in front and the computer idle: test/stress/run.sh type cleanup"
+      bad "heavy editor: the reply was lost after ${took}s because the page typed at ~${per}ms a key (the fixture's own cost is 80ms) — the computer was too busy, or Chrome slowed the page down because profile 1's window was covered or minimized (busiest now: $(ps -A -o %cpu=,comm= | sort -rn | head -1 | awk '{n=split($2,p,"/"); print p[n] " " $1 "%"}')); rerun with the computer idle, and with that window in front if it repeats: test/stress/run.sh type cleanup"
     else
       bad "heavy editor: long type survives past the old 70s cap — the reply was lost after ${took}s although the page typed at ~${per}ms a key"
     fi
@@ -1451,10 +1463,11 @@ echo "profiles: P1=$P1 P2=${P2:-<none>}"
 # runs lost their window sections to a screen that locked meanwhile. Detached,
 # like the fixture server below, so no bare `wait` ever waits for it.
 command -v caffeinate >/dev/null 2>&1 && ( caffeinate -d -i -w $$ >/dev/null 2>&1 & )
-# A server older than its checkout prints its "⚠ this server runs …" line into
-# every command's stderr, and a check that reads a log whole then fails for
-# that alone (three `edges` runs, 2026-12-02). One command fixes it: say so.
-stale=$("${CLI[@]}" health 2>&1 | grep -m1 '⚠ this server runs' || true)
+# A server older than its checkout prints its "⚠ this server runs …" line (or,
+# with no version change, "⚠ server code on disk changed …") into every
+# command's stderr, and a check that reads a log whole then fails for that
+# alone (three `edges` runs, 2026-12-02). One command fixes it: say so.
+stale=$("${CLI[@]}" health 2>&1 | grep -m1 -E '⚠ (this server runs|server code on disk changed)' || true)
 if [ -n "$stale" ]; then
   echo "FAIL [preflight] the bridge server is older than this checkout ($stale) — its warning lands in every command's output and fails checks that are not about it. Restart it, then run the suite again: node cli.mjs stop && node cli.mjs start"
   exit 1
@@ -1463,14 +1476,18 @@ fi
 # like a regression (a lost last key, a tab that stopped counting as in front,
 # an extension reload). Read before this run sends anything; said again beside
 # the result when something failed.
-BUSY=$("${CLI[@]}" history -n 300 2>/dev/null | BUSY_P1="$P1" BUSY_TWO="$P2" node -e '
+# Not in CI (the workflow's own probe step runs there seconds before), and not
+# what this suite's previous run sent (it leaves the time it ended in out/).
+BUSY=""
+[ -z "${CI:-}" ] && BUSY=$("${CLI[@]}" history -n 300 2>/dev/null | BUSY_P1="$P1" BUSY_TWO="$P2" BUSY_SINCE="$(cat "$OUT/.ended" 2>/dev/null || echo 0)" node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const now = new Date(), day = 86400, t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+    const window = Math.min(60, Math.floor(now / 1000) - Number(process.env.BUSY_SINCE)); // seconds back that count
     const mine = s.split("\n").filter((l) => {
       const m = /^(\d\d):(\d\d):(\d\d) /.exec(l);
       if (!m) return false;
       if (process.env.BUSY_TWO && !l.includes(" @" + process.env.BUSY_P1 + " ")) return false; // lines carry @profile with two connected
-      return (t - (m[1] * 3600 + m[2] * 60 + +m[3]) + day) % day <= 60;
+      return (t - (m[1] * 3600 + m[2] * 60 + +m[3]) + day) % day < window;
     });
     if (mine.length) console.log(mine.length + " command(s), the last: " + mine[mine.length - 1].replace(/ · .*/, ""));
   });')
@@ -1541,6 +1558,20 @@ if needs_window; then
     echo "FAIL [preflight] profile 1 ($P1): its Chrome window is not on screen (visibilityState: $vis) — the trusted-input checks would fail for that alone. Unlock the screen and bring $P1's window back (not minimized), or pin a visible profile: STRESS_P1=<name>"
     exit 1
   fi
+elif case " $SECTIONS " in *" pixel "*|*" focus "*|*" issues "*|*" safety "*) true ;; *) false ;; esac; then
+  # A local run brings nothing to the front, so its probe does not either: one
+  # screenshot of a background tab, the thing these sections need. A covered
+  # window passes it (measured 2026-12-02). When Chrome cannot draw at all the
+  # run stops here with the cause, in place of ten minutes of pixel failures.
+  # ponytail: a locked screen and a minimized window were not tried; whatever
+  # makes the capture fail is refused the same way.
+  "${CLI[@]}" open "$FX/static.html?x=visprobe" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" shot "static.html?x=visprobe" "$OUT/visprobe.png" --profile "$P1" >"$OUT/visprobe.log" 2>&1; vis=$?
+  "${CLI[@]}" close "static.html?x=visprobe" --all --profile "$P1" >/dev/null 2>&1
+  if [ "$vis" -ne 0 ]; then
+    echo "FAIL [preflight] profile 1 ($P1): a screenshot of a background tab failed ($(grep -m1 . "$OUT/visprobe.log" | cut -c1-200)) — Chrome is not drawing its pages: the screen is locked, the display is asleep or the window is minimized, and the pixel checks would fail for that alone. Unlock or restore it, or pin another profile: STRESS_P1=<name>"
+    exit 1
+  fi
 fi
 for sec in $SECTIONS; do
   # where tabs really come to the front, those sections are one announced block
@@ -1555,6 +1586,7 @@ done
 give_back
 echo
 [ -n "$OFFSCREEN" ] && echo "⚠ profile 1 ($P1)'s window was off screen during:$OFFSCREEN (a locked screen or a sleeping display) — those failures are the environment, not the product. Unlock, and re-run: test/stress/run.sh$OFFSCREEN"
-[ "$FAIL" -gt 0 ] && [ -n "$BUSY" ] && echo "⚠ profile 1 ($P1) was in use just before this run ($BUSY): rerun the failed sections on a quiet profile (STRESS_P1=<name>) before reading them as a regression"
+[ "$FAIL" -gt 0 ] && [ -n "$BUSY" ] && echo "⚠ profile 1 ($P1) was in use just before this run ($BUSY): if that was another session, rerun the failed sections on a quiet profile (STRESS_P1=<name>) before reading them as a regression"
+date +%s >"$OUT/.ended"
 echo "=== stress suite: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

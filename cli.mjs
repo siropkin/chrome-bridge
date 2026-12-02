@@ -393,11 +393,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   activate <match>                  bring a background tab to the front: it takes the person's
                                     tab AND raises Chrome over their other apps. Rarely
                                     needed: for --trusted input, upload --chooser and perf
-                                    on a hidden tab, emulate <match> focus does the job with
-                                    nothing moving on screen — activate only when that
-                                    changed nothing. Warns when the tab STAYS hidden (a
-                                    covered or minimized window can't be activated into
-                                    view): emulate <match> focus is the remedy there too
+                                    on a hidden tab, emulate <match> focus does the job
+                                    while no tab or window comes forward — activate only
+                                    when that changed nothing. Warns when the tab STAYS
+                                    hidden after it: emulate <match> focus is the remedy
+                                    there too
   note <match> <text>              narrate to the human — shows in the driven tab's pill + history
                                     (use sparingly: before a risky/long sequence, or to explain why)
   watch                            live feed of every bridge command — the terminal twin of the pill;
@@ -429,8 +429,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     timers run at full rate, and --trusted input, upload
                                     --chooser, perf and shot work, in a background tab and
                                     in a covered window alike (measured 2026-12-02, Chrome
-                                    158). The page believes it is seen (read receipts,
-                                    autoplay): unemulate when done
+                                    158 on macOS). The page believes it is seen (read
+                                    receipts, autoplay) and Chrome's debugging bar stays:
+                                    unemulate when done
   unemulate <match>                 clear emulation + detach debugger
   resize <match> <w> <h>            resize the window
   health                            server + extension status; ⚠ lines on stderr name any

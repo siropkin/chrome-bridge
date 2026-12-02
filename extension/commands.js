@@ -1148,7 +1148,7 @@
     {
       name: 'chrome_click', command: 'click', title: 'Click an element', annotations: ACT,
       description: 'Click an element and report what changed, with a verdict: succeeded · needs_human (login/bot wall: chrome_wait with human hands it to the user and returns at their first action) · blocked · uncertain (verify, never assume). A ref that changed fails loudly: snap again, don\'t retry blindly.',
-      inputSchema: schema({ tab: TAB, target: TARGET, double: { type: 'boolean', description: 'Double-click.' }, trusted: { type: 'boolean', description: 'Real input events, for apps that ignore synthetic clicks (the tab must be in front).' } }, ['tab', 'target']),
+      inputSchema: schema({ tab: TAB, target: TARGET, double: { type: 'boolean', description: 'Double-click.' }, trusted: { type: 'boolean', description: 'Real input events, for apps that ignore synthetic clicks (a hidden tab refuses them: the answer names the next step).' } }, ['tab', 'target']),
       argv: (a) => ['click', str(a, 'tab', 'chrome_click'), str(a, 'target', 'chrome_click'), '--diff', ...flag(a.double, '--dbl'), ...flag(a.trusted, '--trusted')],
     },
     {
@@ -1163,12 +1163,12 @@
     {
       name: 'chrome_press', command: 'press', title: 'Press a key', annotations: ACT,
       description: 'Press a key or chord (Enter, Escape, Tab, Control+k, …), optionally on an element, then report what changed.',
-      inputSchema: schema({ tab: TAB, key: { type: 'string', description: 'e.g. "Enter", "Escape", "Control+k".' }, target: { type: 'string', description: 'Optional @eN ref or CSS selector to focus first.' }, trusted: { type: 'boolean', description: 'Real key events, for apps that ignore synthetic keys (the tab must be in front).' } }, ['tab', 'key']),
+      inputSchema: schema({ tab: TAB, key: { type: 'string', description: 'e.g. "Enter", "Escape", "Control+k".' }, target: { type: 'string', description: 'Optional @eN ref or CSS selector to focus first.' }, trusted: { type: 'boolean', description: 'Real key events, for apps that ignore synthetic keys (a hidden tab refuses them: the answer names the next step).' } }, ['tab', 'key']),
       argv: (a) => ['press', str(a, 'tab', 'chrome_press'), str(a, 'key', 'chrome_press'), ...(opt(a, 'target') ? [a.target] : []), '--diff', ...flag(a.trusted, '--trusted')],
     },
     {
       name: 'chrome_upload', command: 'upload', title: 'Upload files', annotations: ACT,
-      description: "Put files into a file input (visible or hidden). Files come from a public http(s) URL or as base64 — Cloud Bridge can't read the user's disk. chooser:true is for apps that open the picker from a button with no input in the page (the tab must be in front).",
+      description: "Put files into a file input (visible or hidden). Files come from a public http(s) URL or as base64 — Cloud Bridge can't read the user's disk. chooser:true is for apps that open the picker from a button with no input in the page (a hidden tab refuses it: the answer names the next step).",
       inputSchema: schema({ tab: TAB, target: { type: 'string', description: 'The <input type=file> or an element wrapping it: @eN ref or CSS selector (with chooser: the button that opens the picker).' }, files: { type: 'array', description: 'One or more files.', items: { type: 'object', properties: { url: { type: 'string', description: 'A public http(s) URL to download the file from.' }, name: { type: 'string', description: 'File name, e.g. report.pdf (with base64).' }, base64: { type: 'string', description: 'The file bytes, base64-encoded.' }, mimeType: { type: 'string', description: 'e.g. application/pdf (with base64).' } } } }, chooser: { type: 'boolean', description: 'Click target and catch the file picker it opens.' } }, ['tab', 'target', 'files']),
       argv: (a) => {
         if (!Array.isArray(a.files) || !a.files.length) fail('chrome_upload needs files: [{url}] or [{name, base64, mimeType}]');
