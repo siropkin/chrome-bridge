@@ -955,6 +955,43 @@ try {
   assert(helpFlag.status === 0 && helpFlag.stdout.includes('chrome-bridge CLI'), 'cli --help prints usage, exit 0', helpFlag.stdout + helpFlag.stderr);
   const unknown = await cli('nope');
   assert(unknown.status !== 0 && unknown.stderr.includes('unknown command'), 'cli unknown command fails', unknown.stdout + unknown.stderr);
+  // A wrong word used to print all of USAGE (20 KB into the agent's context).
+  assert(
+    unknown.stderr.length < 600 && !unknown.stdout && /^ERROR: unknown command: nope — did you mean: note\? commands: batch tabs .* uninstall\. One command's usage: help <command>\n$/.test(unknown.stderr),
+    'cli unknown command: one line with the nearest command, the names and where the usage is',
+    unknown.stdout + unknown.stderr
+  );
+  const otherWord = await cli('text', 'example');
+  assert(otherWord.status !== 0 && otherWord.stderr.includes('unknown command: text — did you mean: snap <match> --text?'), "cli 'text' names snap --text", otherWord.stderr);
+  const farWord = await cli('zzzzzz');
+  assert(farWord.stderr.startsWith('ERROR: unknown command: zzzzzz — commands: batch '), 'cli unknown command with nothing near: no guess', farWord.stderr);
+  // A guess is for a typo: a word that is merely close to a command that does
+  // something else gets none (install is two edits from uninstall).
+  for (const word of ['install', 'reload', 'kill', 'constructor']) {
+    const r = await cli(word);
+    assert(r.stderr.startsWith(`ERROR: unknown command: ${word} — commands: batch `), `cli unknown command '${word}': no guess at a command that does something else`, r.stderr);
+  }
+  // Per-command help: 'help <command>' and '<command> --help' print that
+  // command's lines of USAGE; --help counts only as the first word after the
+  // command (later it is the command's own text) and never reaches the bridge.
+  const helpSnap = await cli('help', 'snap');
+  assert(
+    helpSnap.status === 0 && helpSnap.stdout.startsWith('  snap <match> ') && helpSnap.stdout.includes('--skeleton') && !/^  click /m.test(helpSnap.stdout) && !helpSnap.stdout.includes('chrome-bridge CLI'),
+    'cli help <command> prints that command only',
+    helpSnap.stdout + helpSnap.stderr
+  );
+  for (const argv of [['snap', '--help'], ['--help', 'snap'], ['-h', 'snap']]) {
+    const r = await cli(...argv);
+    assert(r.status === 0 && r.stdout === helpSnap.stdout, `cli ${argv.join(' ')} = help snap`, r.stdout + r.stderr);
+  }
+  const helpAlias = await cli('navigate', '--help');
+  assert(helpAlias.status === 0 && helpAlias.stdout.startsWith('  nav <match> <url>'), 'cli help follows an alias (navigate → nav)', helpAlias.stdout + helpAlias.stderr);
+  const helpShared = await cli('help', 'release');
+  assert(helpShared.status === 0 && helpShared.stdout.startsWith('  mark|release <match>'), 'cli help release prints the shared mark|release line', helpShared.stdout + helpShared.stderr);
+  const helpUnknown = await cli('help', 'nope');
+  assert(helpUnknown.status !== 0 && helpUnknown.stderr.includes('unknown command: nope — did you mean: note?'), 'cli help <wrong word> is the one-line unknown-command answer', helpUnknown.stdout + helpUnknown.stderr);
+  const helpLater = await cli('note', 'help-later-probe', '--help');
+  assert(helpLater.stdout.includes('"type":"note"') && helpLater.stdout.includes('"text":"--help"'), 'cli --help after the first word is the command\'s own text, not a request for help', helpLater.stdout + helpLater.stderr);
 
   // Stress-fix tripwires: selftest drives a FAKE extension, so the service
   // worker's own guards can't be executed here — assert them at source level.
@@ -1195,6 +1232,17 @@ try {
     }
     const usageDrift = registry.filter((e) => synopses.get(e.name) !== e.usage).map((e) => `${e.name}: registry '${e.usage}' vs USAGE '${synopses.get(e.name)}'`);
     assert(usageDrift.length === 0, 'drift: commands.js REGISTRY usage lines match the cli USAGE synopses', usageDrift.join('\n'));
+    // 'help <command>' cuts its answer out of USAGE by layout (a synopsis at two
+    // spaces, its text deeper): every command must have a block that starts
+    // with its own synopsis line, or a reshaped USAGE breaks help without a word.
+    const helpDrift = (await Promise.all(registry.map(async (e) => {
+      const r = await cli('help', e.name);
+      const first = r.stdout.split('\n')[0].trim().split(/\s{2,}/)[0];
+      const head = first.split(' ')[0];
+      return r.status === 0 && head.split('|').includes(e.name) && e.name + first.slice(head.length) === e.usage ? null : `${e.name}: '${first}' ${r.stderr}`;
+    }))).filter(Boolean);
+    assert(helpDrift.length === 0, 'drift: cli help <command> answers every REGISTRY command with its own USAGE block', helpDrift.join('\n'));
+    assert(usageBlock.split('\n')[0].includes('help <command>'), "cli USAGE's first line names help <command> (in the header: a '  help' line would read as a command to the gates above)");
     assert(registry.some((e) => e.aliases.includes('navigate') && e.name === 'nav'), 'commands.js: nav carries its navigate alias (the wire type)');
     // MUTATING (extension) = acts as the user or runs page code — never a read-only tool.
     const mutating = [...bg.slice(bg.indexOf('const MUTATING'), bg.indexOf(']);', bg.indexOf('const MUTATING'))).matchAll(/'(\w+)'/g)].map((m) => m[1]);

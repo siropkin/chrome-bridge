@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { lookup, splitLine, parse, render, replyWarnings, fileName } = globalThis.BridgeCommands;
+const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -205,7 +205,7 @@ const io = {
 // cli.mjs USAGE · extension/commands.js REGISTRY + parse() (or cli.mjs run() for the
 // commands the CLI handles itself) · extension/commands.js REPLAY · server.mjs route() (only if it
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
-const USAGE = `chrome-bridge CLI — drive the user's real Chrome.
+const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's usage: help <command> (or <command> --help).
 
   batch                             read commands from stdin, one per line ('#' = comment,
                                     quotes honored; eval payloads ride verbatim — quotes are
@@ -447,11 +447,56 @@ Multiple Chrome profiles can be connected at once (one seat each). A <match>
 routes to the only profile that has a matching tab; a match in SEVERAL profiles
 is refused — name one with --profile <id or name> (an id prefix is enough; see: profiles).`;
 
+const HELP_WORDS = ['help', '-h', '--help'];
+
+// One command's lines of USAGE: its synopsis and the indented lines under it
+// (a shared 'mark|release <match>' line answers for both).
+function usageOf(word) {
+  const name = lookup(word)?.name;
+  const lines = USAGE.split('\n');
+  const start = lines.findIndex((l) => /^  \S/.test(l) && l.trim().split(' ')[0].split('|').includes(name));
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && /^   /.test(lines[end])) end++;
+  return lines.slice(start, end).join('\n');
+}
+
+// Words agents reach for that are another command here.
+const OTHER_WORDS = { text: 'snap <match> --text', screenshot: 'shot', goto: 'nav' };
+
+function editDistance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+
+// A wrong word used to print all of USAGE (20 KB of agent context): one line
+// now, with the nearest command and where one command's usage is.
+function unknownCommand(word) {
+  const names = REGISTRY.map((e) => e.name);
+  const w = String(word).toLowerCase();
+  // A guess is for a typo, so it keeps the first letter and stays close (a
+  // short word is 2 edits from too much: back → batch). Anything looser
+  // offers a command that does something else: install → uninstall, reload → upload.
+  const near = Object.hasOwn(OTHER_WORDS, w)
+    ? OTHER_WORDS[w]
+    : names.filter((n) => n[0] === w[0]).map((n) => [editDistance(w, n), n]).sort((x, y) => x[0] - y[0]).find(([d]) => d <= (w.length > 4 ? 2 : 1))?.[1];
+  return `unknown command: ${word} — ${near ? `did you mean: ${near}? ` : ''}commands: ${names.join(' ')}. One command's usage: help <command>`;
+}
+
 // Adding a command? EIGHT registries stay in sync (a missing one fails SILENTLY):
 // cli.mjs USAGE · extension/commands.js REGISTRY + parse() (or cli.mjs run() for the
 // commands the CLI handles itself) · extension/commands.js REPLAY · server.mjs route() (only if it
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
 async function run(cmdName, args) {
+  // '<command> --help' is 'help <command>': only as the first word after the
+  // command (a later one is the command's own text: note <match> --help), and
+  // answered here, before the bridge is contacted.
+  if (cmdName && !HELP_WORDS.includes(cmdName) && args[0] === '--help') [cmdName, args] = ['help', [cmdName]];
   const previous = invocation;
   invocation = randomUUID();
   const started = performance.now();
@@ -474,9 +519,12 @@ async function runCommand(cmdName, args) {
     case undefined:
     case 'help':
     case '-h':
-    case '--help':
-      console.log(USAGE);
+    case '--help': {
+      const word = args[0];
+      if (!word || HELP_WORDS.includes(word)) console.log(USAGE);
+      else console.log(usageOf(word) ?? fail(unknownCommand(word)));
       break;
+    }
 
     case 'health': {
       try {
@@ -1027,7 +1075,7 @@ async function runCommand(cmdName, args) {
         // Interactive/process verbs make no sense inside a batch: watch never
         // exits (the batch hangs forever), start/stop kill the relay the rest
         // of the script rides on.
-        if (c === 'watch' || c === 'start' || c === 'stop') fail(`'${c}' can't run inside batch — run it as its own command`);
+        if ((c === 'watch' || c === 'start' || c === 'stop') && a[0] !== '--help') fail(`'${c}' can't run inside batch — run it as its own command`);
         await run(c, a);
       }
       break;
@@ -1138,7 +1186,7 @@ async function runCommand(cmdName, args) {
     default: {
       // Browser commands: the shared grammar (extension/commands.js) parses
       // and renders; this side owns the transport and the printing.
-      if (lookup(cmdName)?.scope !== 'browser') fail(`unknown command: ${cmdName}\n\n${USAGE}`);
+      if (lookup(cmdName)?.scope !== 'browser') fail(unknownCommand(cmdName));
       const parsed = await parse([cmdName, ...args], io);
       emit(render(parsed, await cmd(parsed.msg)));
     }
