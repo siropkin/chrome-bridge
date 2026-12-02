@@ -655,7 +655,7 @@ function actionQueue({ baseline = async () => {} } = {}) {
   const context = vm.createContext({
     ownershipSeq: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
-    runEval: baseline, SNAP_SRC: () => '', observeDiff: async (_tabId, result) => result,
+    runEval: baseline, SNAP_SRC: () => '', WALL_SRC: '', observeDiff: async (_tabId, result) => result,
   });
   vm.runInContext(queueSource, context);
   return context;
@@ -707,6 +707,57 @@ test('queued action checks again after baseline and never retroactively cancels 
   context.ownershipSeq.set(7, 2);
   running.resolve('completed');
   assert.equal(await active, 'completed');
+});
+
+// The verdict of a --diff action on a page that stays put: what the wall scan
+// read before the action (wall0) against what it reads after it.
+function verdictOf({ before, after, diff = '+ button "Saved"' }) {
+  const context = vm.createContext({
+    chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
+    runEval: async (_tabId, src) => (src === 'WALL' ? after : src === 'SNAP' ? diff : null),
+    WALL_SRC: 'WALL', SNAP_SRC: () => 'SNAP', SETTLE_SRC: 'SETTLE', HAND_OFF_BOT: 'hand off', HAND_OFF_LOGIN: 'hand off',
+    setTimeout,
+  });
+  vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')), context);
+  return context.observeDiff(7, 'clicked #go', 'https://example.test/', 'doc', before);
+}
+
+test('a wall that was on the page before the action does not overrule a visible change (P46: a reCAPTCHA badge answered needs_human to every action that worked)', async () => {
+  const same = '(no changes since last snap)';
+  assert.equal(
+    await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA' } }),
+    'succeeded · clicked #go — the page embeds reCAPTCHA, as it did before this step, so that is not this step\'s result (if a challenge appears: wait <match> --human)\n+ button "Saved"'
+  );
+  assert.equal(
+    await verdictOf({ before: { block: 'rate limit / bot wall' }, after: { block: 'rate limit / bot wall' } }),
+    'succeeded · clicked #go — the page\'s text names a rate limit or a block, as it did before this step, so that is not this step\'s result\n+ button "Saved"'
+  );
+  // a wall the action brought decides, as before (the diff still rides along)
+  assert.equal(await verdictOf({ before: {}, after: { captcha: 'reCAPTCHA' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
+  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA, Cloudflare Turnstile' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA, Cloudflare Turnstile — hand off\n+ button "Saved"', 'a second wall beside the one that was there is new');
+  assert.equal(await verdictOf({ before: {}, after: { block: 'rate limit / bot wall' } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"');
+  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA', block: 'rate limit / bot wall' } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"', 'a block that came with the action wins over a badge that was there');
+  assert.equal(await verdictOf({ before: undefined, after: { captcha: 'reCAPTCHA' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"', 'no reading from before: the wall counts as new');
+  // nothing changed: the wall is the only thing to go by, old or new
+  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA' }, diff: same }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off');
+  assert.equal(await verdictOf({ before: { block: 'rate limit / bot wall' }, after: { block: 'rate limit / bot wall' }, diff: same }), 'blocked · clicked #go — rate limit / bot wall');
+  assert.match(await verdictOf({ before: {}, after: {}, diff: same }), /^uncertain · clicked #go — no observable change after the action/);
+  assert.equal(await verdictOf({ before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
+});
+
+test('a --diff action reads the walls before it acts, and hands them to the verdict', async () => {
+  const order = [];
+  const context = vm.createContext({
+    ownershipSeq: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
+    chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
+    runEval: async (_tabId, src) => { order.push(src); if (src === 'WALL') return { captcha: 'reCAPTCHA' }; },
+    SNAP_SRC: () => 'SNAP', WALL_SRC: 'WALL',
+    observeDiff: async (...args) => args,
+  });
+  vm.runInContext(queueSource, context);
+  const args = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { order.push('act'); return 'clicked'; });
+  assert.deepEqual(order, ['SNAP', 'WALL', 'act']);
+  assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
 });
 
 const trustedInputSource = source.slice(source.indexOf('async function trustedInput('), source.indexOf('// Key press on the focused element'));

@@ -1,0 +1,25 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress walls</title>
+</head>
+<body>
+  <h1>A page that works, with a wall word on it</h1>
+  <!-- ?w=badge: a frame whose address names a bot wall, as a reCAPTCHA badge does.
+       ?w=text: an article that only talks about one. Neither stops anything. -->
+  <div id="ambient"></div>
+  <button id="save" onclick="out.textContent = 'saved ' + ++n">Save</button>
+  <button id="idle">Does nothing</button>
+  <button id="trip" onclick="out.textContent = 'Too many requests: try again later'">Trip the limit</button>
+  <div id="out" role="status">nothing yet</div>
+  <script>
+    let n = 0;
+    const out = document.getElementById('out');
+    const w = new URLSearchParams(location.search).get('w');
+    document.getElementById('ambient').innerHTML = w === 'badge'
+      ? '<iframe src="static.html?frame=recaptcha-badge" width="60" height="20" title="badge"></iframe>'
+      : '<p>This article explains how our API\'s rate limit works.</p>';
+  </script>
+</body>
+</html>

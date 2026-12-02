@@ -5363,7 +5363,7 @@ async function runEval(tabId, code, world) {
 // settle, then diff-snap, appended to the action result. playwright-mcp and
 // BrowserMCP return a post-action snapshot with every action for the same
 // reason; a diff costs fewer tokens than the full snap it replaces.
-async function observeDiff(tabId, actionResult, url0, doc0) {
+async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
   try {
     const url = () => chrome.tabs.get(tabId).then((t) => t.url).catch(() => null);
     const acted = () => actionResult.replace(/ — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/, '');
@@ -5420,25 +5420,37 @@ async function observeDiff(tabId, actionResult, url0, doc0) {
     const wall = await runEval(tabId, WALL_SRC);
     const snap = await runEval(tabId, SNAP_SRC(null, true, false));
     // Verdict (neobrowser VERIFIED-ACTIONS style): the first word of the
-    // result. Order matters — a wall overrides anything the diff says, and
-    // uncertain is never promoted to succeeded: a bare return must never be
-    // readable as "ok".
+    // result. Order matters — a wall the action brought overrides anything the
+    // diff says, and uncertain is never promoted to succeeded: a bare return
+    // must never be readable as "ok".
+    // A wall that was on the page BEFORE the action (wall0) is not its result:
+    // a reCAPTCHA badge frame, or an article that says "rate limit", answered
+    // needs_human or blocked to every action that worked, and the agent handed
+    // the tab to a person with nothing to do (P46). Such a wall decides only
+    // when nothing changed; with a visible change the verdict is the diff's,
+    // and the wall is a note.
+    const same = /^\(no changes since last snap\)/.test(snap);
+    const had = wall0?.captcha ? wall0.captcha.split(', ') : [];
+    const captcha = wall.captcha && (same || wall.captcha.split(', ').some((name) => !had.includes(name)));
+    const block = wall.block && (same || !wall0?.block);
     let status, why;
-    if (wall.captcha) {
+    if (captcha) {
       status = 'needs_human';
       why = 'bot wall: ' + wall.captcha + ' — ' + HAND_OFF_BOT;
-    } else if (wall.block) {
+    } else if (block) {
       status = 'blocked';
       why = wall.block;
-    } else if (/^\(no changes since last snap\)/.test(snap)) {
+    } else if (same) {
       status = 'uncertain';
       why = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target';
     } else {
       status = 'succeeded';
       // The diff proves an effect the page-side observer missed (async renders) — its retry hint would contradict the verdict.
       actionResult = actionResult.replace(/ — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/, '');
+      if (wall.captcha) why = `the page embeds ${wall.captcha}, as it did before this step, so that is not this step's result (if a challenge appears: wait <match> --human)`;
+      else if (wall.block) why = "the page's text names a rate limit or a block, as it did before this step, so that is not this step's result";
     }
-    return `${status} · ${actionResult}${why ? ' — ' + why : ''}${status === 'uncertain' || /^\(no changes since last snap\)/.test(snap) ? '' : '\n' + snap}`;
+    return `${status} · ${actionResult}${why ? ' — ' + why : ''}${same ? '' : '\n' + snap}`;
   } catch (e) {
     // The action worked; only the observation failed. Don't turn a success
     // into an error — but never claim the verdict either.
@@ -5489,9 +5501,10 @@ async function actAndVerify(tabId, msg, run) {
     const url0 = (await chrome.tabs.get(tabId)).url;
     const doc0 = await docId(tabId); // tells a same-URL commit from a dropped navigation
     await runEval(tabId, SNAP_SRC(null, false, false)); // pre-action baseline
+    const wall0 = await runEval(tabId, WALL_SRC).catch(() => ({})); // the walls already there: observeDiff lets only a new one overrule a visible change
     check();
     const result = await run(check);
-    return await observeDiff(tabId, result, url0, doc0);
+    return await observeDiff(tabId, result, url0, doc0, wall0);
   });
 }
 
