@@ -39,7 +39,7 @@ else
     body=$(probe "$HEALTH") && [[ $body =~ $OK ]] && break
     sleep 0.25
   done
-  [[ $body =~ $OK ]] || { echo "✗ server did not start — see $ROOT/server.log (EADDRINUSE? something else holds $PORT — find it: lsof -i :$PORT)"; exit 1; }
+  [[ $body =~ $OK ]] || { echo "✗ server did not start — see $ROOT/server.log (EADDRINUSE? something else holds $PORT — find it: lsof -i :$PORT, on Windows: netstat -ano | findstr :$PORT)"; exit 1; }
   echo "✓ server started (localhost:$PORT, log: $ROOT/server.log)"
 fi
 

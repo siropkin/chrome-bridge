@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget } from './drift.mjs';
-import { bridgeFetch, listCheckouts, LocalAuthError, stateDir } from './localauth.mjs';
+import { bridgeFetch, listCheckouts, LocalAuthError, stateDir, WHO_HOLDS } from './localauth.mjs';
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -621,7 +621,7 @@ async function runCommand(cmdName, args) {
         try {
           await bridgeFetch(BASE, '/health');
         } catch (e) {
-          if (e instanceof LocalAuthError) fail(`port ${PORT} is taken by a program that can't prove it is this OS user's chrome-bridge server — see who holds it (lsof -i :${PORT}), quit it, then run node ${SELF} start`);
+          if (e instanceof LocalAuthError) fail(`port ${PORT} is taken by a program that can't prove it is this OS user's chrome-bridge server — see who holds it (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
         }
         // A bare 'already running' reads as fully ready while the extension
         // is disconnected — the fresh-start path below says it, this one too.

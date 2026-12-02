@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, listCheckouts, mac, nonce } from '../localauth.mjs';
+import { bridgeFetch, listCheckouts, mac, nonce, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
@@ -1776,6 +1776,19 @@ try {
       // It answers /health like a bridge: start must not call that "already running".
       const st = await cliRaw(['start'], null, { BRIDGE_PORT: port });
       assert(st.status === 1 && !st.stdout.includes('already running') && st.stderr.includes(`port ${port} is taken`) && st.stderr.includes(`lsof -i :${port}`), 'auth: start names an impostor on the port as taken, not "already running"', st.stdout + st.stderr);
+      // Windows has no lsof (P46): the CLI and the auth error name the command for this computer; install.sh and the READMEs name both.
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const onWindows = WHO_HOLDS(port);
+      Object.defineProperty(process, 'platform', { value: platform });
+      assert(
+        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds it: lsof -i :${port})`))) &&
+          fs.readFileSync(`${ROOT}install.sh`, 'utf8').includes('find it: lsof -i :$PORT, on Windows: netstat -ano | findstr :$PORT)') &&
+          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -i :9333` (on Windows: `netstat -ano | findstr :9333`)') &&
+          fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`'),
+        'who holds the port: netstat on Windows, lsof elsewhere, in the CLI, the auth error, install.sh and both READMEs',
+        onWindows + '\n' + fill.stderr
+      );
       // A proof of non-ASCII characters must read as "couldn't prove", not a dropped connection.
       weird = true;
       const odd = await cliRaw(['tabs'], null, { BRIDGE_PORT: port });

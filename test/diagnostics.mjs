@@ -344,7 +344,7 @@ test('popup setup restarts fetched code and reloads stale extensions', () => {
   assert.match(prompt, /Preserve existing diagnostic logs and settings/);
 });
 
-function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }, healthDown = false, manifestVersion, clipboard, management, abortSignal = AbortSignal } = {}) {
+function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }, healthDown = false, manifestVersion, clipboard, management, abortSignal = AbortSignal, platform } = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, { value: '', checked: false, hidden: true, handlers: {}, addEventListener(type, handler) { this.handlers[type] = handler; } });
@@ -355,7 +355,7 @@ function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }
     URL, // a real popup has it; the Cloud section reads the hub's host with it
     fetch: async () => { if (healthDown) throw new Error('connection refused'); return { json: async () => health }; },
     AbortSignal: abortSignal,
-    ...(clipboard ? { navigator: { clipboard } } : {}),
+    ...(clipboard ? { navigator: { clipboard, platform } } : {}),
     chrome: { tabs: { query: async () => tab ? [tab] : [] }, runtime: { sendMessage, ...(manifestVersion ? { getManifest: () => ({ version: manifestVersion }) } : {}) }, ...(management ? { management } : {}) },
   });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -589,6 +589,14 @@ test('popup local auth: a refused or unproven local link says so in plain words 
     assert.equal(copied.includes('git checkout v1.34.0') && copied.includes('lsof -i :9333') && copied.includes('package.json'), old, name);
     assert.ok(!p.element('local-status').textContent.includes('older'), `${name}: the status line stays one sentence`);
   }
+  // Windows has no lsof: there the same two places name netstat (P46).
+  let copied = '';
+  const win = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: false, local: true, localAuth: { state: 'unverified' }, profile: 'poplar' } : {}), { tab: { id: 7 }, health, manifestVersion: '1.34.0', platform: 'Win32', clipboard: { writeText: async (t) => { copied = t; } } });
+  await win.settle();
+  assert.ok(win.element('update-text').title.includes('see who holds it: netstat -ano | findstr :9333)') && !win.element('update-text').title.includes('lsof'));
+  await win.element('copy-update').handlers.click();
+  await win.settle();
+  assert.ok(copied.includes('quit the old server (netstat -ano | findstr :9333 shows what holds the port;') && !copied.includes('lsof'), copied);
   // Still connecting (or a blip after it was fine): no alarm, no banner.
   for (const localAuth of [{ state: 'connecting' }, { state: 'ok' }]) {
     const p = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: false, local: true, localAuth } : {}), { tab: { id: 7 }, health: { ok: true, extension: true } });

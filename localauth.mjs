@@ -45,6 +45,9 @@ export function stateDir(env = process.env, platform = process.platform, home = 
   return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'chrome-bridge');
 }
 
+// The command that shows who holds a port, for this computer: Windows has no lsof.
+export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`);
+
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
@@ -145,7 +148,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   if (!key || typeof a?.s !== 'string' || !same(a.p, mac(key, 'server', cn, a.s)))
     throw new LocalAuthError(
       'unverified',
-      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it — restart the bridge: node cli.mjs stop && node cli.mjs start (if start says the port is taken, see who holds it: lsof -i :${where.split(':')[1] || 9333})`
+      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it — restart the bridge: node cli.mjs stop && node cli.mjs start (if start says the port is taken, see who holds it: ${WHO_HOLDS(where.split(':')[1] || 9333)})`
     );
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;
