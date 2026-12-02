@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress subsite frame</title>
+</head>
+<body>
+  <p>frame on mail.site.localhost</p>
+  <script>
+    // Every way a page's messages reach the bridge's console hook and error tap.
+    setInterval(() => {
+      console.error('FRAME-ERR');
+      console.log('FRAME-LOG');
+      Promise.reject(new Error('FRAME-REJECT'));
+      setTimeout(() => { throw new Error('FRAME-THROW'); });
+    }, 250);
+  </script>
+</body>
+</html>

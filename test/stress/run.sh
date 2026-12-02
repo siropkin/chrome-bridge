@@ -717,6 +717,27 @@ s_edges() {
   "${CLI[@]}" eval "wall.html?w=badge" "document.getElementById('out').textContent" --profile "$P1" >"$OUT/09-wall-after.log" 2>/dev/null
   assert_grep "the line after the wall did not run" "$OUT/09-wall-after.log" '^Too many requests: try again later$'
   for wl in badge text; do "${CLI[@]}" close "wall.html?w=$wl" --profile "$P1" >/dev/null 2>&1; done
+  # A frame from another subdomain of the page's own site keeps its console and
+  # its errors to itself (P49): the console hook and the error tap live in the
+  # top document, so a website blocked for Cloud AI apps can't speak through an
+  # allowed page that frames it, whether or not Chrome runs both in one process.
+  # *.site.localhost is one site with two origins; Chrome resolves it itself.
+  local sb=www.site.localhost:9334 sf=mail.site.localhost:9334
+  "${CLI[@]}" open "http://$sb/fixtures/subsite.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" console "$sb" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "$sb" --js "window.__bridgeLog.length >= 3" --timeout 10000 --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" eval "$sb" "document.getElementById('mail').src" --profile "$P1" >"$OUT/09-subsite.log" 2>&1
+  "${CLI[@]}" console "$sb" --profile "$P1" >>"$OUT/09-subsite.log" 2>&1
+  assert_grep "a page that frames another subdomain of its site: its own errors are in console and on the reply" "$OUT/09-subsite.log" '^error TOP-ERR$'
+  assert_grep "the frame is there" "$OUT/09-subsite.log" "^http://$sf/fixtures/subsite-frame.html$"
+  assert_ngrep "nothing the frame logged or threw reaches console or the reply's page errors" "$OUT/09-subsite.log" 'FRAME-'
+  "${CLI[@]}" open "http://$sf/fixtures/subsite-frame.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" console "$sf/fixtures/subsite-frame" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "$sf/fixtures/subsite-frame" --js "window.__bridgeLog.length >= 4" --timeout 10000 --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" console "$sf/fixtures/subsite-frame" --profile "$P1" >"$OUT/09-subsite-frame.log" 2>&1
+  if grep -q '^error FRAME-ERR$' "$OUT/09-subsite-frame.log" && grep -q 'FRAME-THROW' "$OUT/09-subsite-frame.log" && grep -q 'FRAME-REJECT' "$OUT/09-subsite-frame.log"; then ok "control: that frame's page does log, throw and reject when it is the tab"; else bad "control: the frame fixture logged nothing (see out/09-subsite-frame.log)"; fi
+  "${CLI[@]}" close "$sb" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" close "$sf" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 11

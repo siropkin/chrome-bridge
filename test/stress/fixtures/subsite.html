@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress subsite</title>
+</head>
+<body>
+  <h1>A page that frames another subdomain of its own site</h1>
+  <!-- Open as http://www.site.localhost:9334/fixtures/subsite.html: the frame is then
+       cross-origin and same-site, so Chrome may run both in one process (P49). -->
+  <iframe id="mail" width="300" height="60"></iframe>
+  <div id="out" role="status">top</div>
+  <script>
+    document.getElementById('mail').src = location.protocol + '//mail.site.localhost:' + location.port + '/fixtures/subsite-frame.html';
+    setInterval(() => console.error('TOP-ERR'), 250);
+  </script>
+</body>
+</html>
