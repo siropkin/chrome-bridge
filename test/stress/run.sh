@@ -706,8 +706,12 @@ s_edges() {
   assert_grep "a click that worked on a page that talks about a rate limit says succeeded, with a note" "$OUT/09-wall-text.log" "^succeeded · clicked #save — the page's text names a rate limit or a block, as it did before this step"
   "${CLI[@]}" click "wall.html?w=badge" '#idle' --diff --profile "$P1" >"$OUT/09-wall-idle.log" 2>&1
   assert_grep "a click that changed nothing beside that frame still says needs_human" "$OUT/09-wall-idle.log" '^needs_human · clicked #idle .*bot wall: reCAPTCHA'
-  "${CLI[@]}" click "wall.html?w=badge" '#trip' --diff --profile "$P1" >"$OUT/09-wall-trip.log" 2>&1
+  # ... and ends a batch: the lines after it were written for the page behind the wall
+  printf '%s\n' 'click "wall.html?w=badge" "#trip" --diff' 'click "wall.html?w=badge" "#save"' | "${CLI[@]}" batch --profile "$P1" >"$OUT/09-wall-trip.log" 2>&1 && bad "a batch that met a wall must exit 1" || true
   assert_grep "a block the click itself brought still says blocked" "$OUT/09-wall-trip.log" '^blocked · clicked #trip — rate limit / bot wall$'
+  assert_grep "a batch stops at a blocked answer and says what did not run" "$OUT/09-wall-trip.log" '^ERROR: batch stopped: that step answered blocked, so the 1 line\(s\) after it did not run — do what its answer says, then run them$'
+  "${CLI[@]}" eval "wall.html?w=badge" "document.getElementById('out').textContent" --profile "$P1" >"$OUT/09-wall-after.log" 2>/dev/null
+  assert_grep "the line after the wall did not run" "$OUT/09-wall-after.log" '^Too many requests: try again later$'
   for wl in badge text; do "${CLI[@]}" close "wall.html?w=$wl" --profile "$P1" >/dev/null 2>&1; done
 }
 

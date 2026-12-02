@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, filePath, WINDOWS_QUOTES } = globalThis.BridgeCommands;
+const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, filePath, WINDOWS_QUOTES, batchStop } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -99,6 +99,7 @@ const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`
 
 // soft: return { error } instead of exiting — for callers that translate a
 // known server-side failure into their own advice (extreload's bootstrap).
+let lastStop = null; // the last command's needs_human or blocked verdict: `batch` stops at one
 async function cmd(msg, soft) {
   let res;
   try {
@@ -123,6 +124,7 @@ async function cmd(msg, soft) {
   // health's version warning, so they survive stdout pipes (stdout stays the
   // command's own result).
   for (const line of replyWarnings(out)) console.error(line);
+  if (out.ok) lastStop = batchStop(msg, out.result);
   if (!out.ok) {
     if (soft) return { error: String(out.error) };
     if (msg.type === 'eval' && typeof msg.code === 'string' && /\bSyntaxError:/.test(String(out.error))) {
@@ -217,7 +219,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   batch                             read commands from stdin, one per line ('#' = comment,
                                     quotes honored; eval payloads ride verbatim — quotes are
                                     JS syntax there, not grouping) — one process for N
-                                    commands; stops on first error
+                                    commands; stops on first error, and at a needs_human
+                                    or blocked answer (the lines after it do not run)
   tabs [match]                      list tabs (compact JSON); [match] filters by URL/title substring;
                                     with multiple Chrome profiles connected, merged with a profile tag.
                                     Rows carry the tab id: a <match> of id:<tabId> — from the toolbar
@@ -1070,7 +1073,7 @@ async function runCommand(cmdName, args) {
       // first error (`$ line` echoes show where). `eval <match> -` can't read
       // stdin here — batch owns it; inline the JS instead.
       const lines = (await stdin()).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-      for (const line of lines) {
+      for (const [i, line] of lines.entries()) {
         console.error('$ ' + line); // stderr: stdout stays pure concatenated results (machine-parseable)
         // An optional leading --profile routes the line and holds for the rest
         // of the script, like the original session had it; eval payloads ride
@@ -1083,7 +1086,11 @@ async function runCommand(cmdName, args) {
         // exits (the batch hangs forever), start/stop kill the relay the rest
         // of the script rides on.
         if ((c === 'watch' || c === 'start' || c === 'stop') && a[0] !== '--help') fail(`'${c}' can't run inside batch — run it as its own command`);
+        lastStop = null;
         await run(c, a);
+        // A wall is no error, but the lines after it were written for the page behind it: a batch ran on past
+        // needs_human and clicked (P46). The last line has nothing after it to hold back.
+        if (lastStop && i < lines.length - 1) fail(`batch stopped: that step answered ${lastStop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then run them`);
       }
       break;
     }

@@ -2817,6 +2817,26 @@ test('cloud: chrome_batch runs in order and stops at the first failure', async (
   assert.match(text(r), /^\$ tabs\nok\n\$ start\nstart manages .*\nstopped here: the 1 line\(s\) after it did not run$/s);
 });
 
+test('cloud: a chrome_batch stops at a step that answered needs_human or blocked — a wall is no failure, but the lines after it were written for the page behind it (P46)', async () => {
+  for (const verdict of ['needs_human', 'blocked']) {
+    const { call, handled, text } = await cloudArm({ handle: (msg) => (msg.type === 'click' ? `${verdict} · clicked @e1 — a wall` : msg.type === 'eval' ? 'blocked · said the page' : 'ok') });
+    const r = await call('chrome_batch', { lines: ['tabs', 'click github @e1 --diff', 'fill github @e2 -- x', 'click github @e3'] });
+    assert.equal(r.isError, true);
+    assert.deepEqual(handled.map((m) => m.type), ['tabs', 'click'], 'nothing acted after the wall');
+    assert.equal(text(r), `$ tabs\nok\n$ click github @e1 --diff\n${verdict} · clicked @e1 — a wall\nstopped here: that step answered ${verdict}, so the 2 line(s) after it did not run — do what its answer says, then send them in a new call`);
+    // as the last line it holds nothing back; without --diff, or from eval, the same words are page text
+    const last = await call('chrome_batch', { lines: ['tabs', 'click github @e1 --diff'] });
+    assert.equal(last.isError, false);
+    assert.ok(!text(last).includes('stopped here'));
+    const n = handled.length;
+    const plain = await call('chrome_batch', { lines: ['eval github 1', 'click github @e1', 'tabs'] });
+    assert.equal(plain.isError, false);
+    assert.deepEqual(handled.slice(n).map((m) => m.type), ['eval', 'click', 'tabs']);
+    // one line through `chrome` is that step's answer and no error
+    assert.equal((await call('chrome', { command: 'click github @e1 --diff' })).isError, false);
+  }
+});
+
 test('cloud: a chrome_batch stops where its hub connection dropped — the AI app was already told the call failed, so later lines must not act unseen', { timeout: 10_000 }, async () => {
   let ws;
   const h = await cloudArm({ handle: (msg) => { if (msg.type === 'tabs') ws.drop(); return 'ok'; } });

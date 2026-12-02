@@ -264,6 +264,9 @@ try {
       if (msg.urlMatch === 'wide.example') return respond('data:image/png;base64,' + PNG_WIDE.toString('base64'));
       return respond('data:image/png;base64,' + PNG1x1.toString('base64'));
     }
+    // A --diff click on #wall answers the verdict a bot wall gets; `batch` stops there.
+    if (msg.type === 'click' && msg.diff && JSON.stringify(msg).includes('#wall')) return respond('needs_human · clicked #wall — bot wall: reCAPTCHA — hand off: wait <match> --human');
+    if (msg.type === 'click' && JSON.stringify(msg).includes('#wall')) return respond('blocked · said the page');
     if (msg.type === 'ansierr') return ext.send({ id: msg.id, ok: false, error: 'bad \x1b[31mRED\x1b[0m\nforged line' });
     // fetch answers with the result shape the CLI processes (status/ct/body),
     // binary when asked — the --out decode and the binary-requires---out
@@ -907,6 +910,20 @@ try {
     batch.stdout + batch.stderr
   );
   assert(batch.stderr.includes('$ tabs example.com'), 'cli batch echoes lines to stderr', batch.stderr);
+
+  // A needs_human or blocked answer ends a batch (P46): a wall is no error,
+  // but the lines after it were written for the page behind it.
+  const wallBatch = await cliStdin('click example.com #wall --diff\nfill example.com @e2 "after the wall"\nfill example.com @e2 "after that"\n', 'batch');
+  assert(
+    wallBatch.status === 1 && wallBatch.stdout.startsWith('needs_human · clicked #wall') && !wallBatch.stdout.includes('after the wall') &&
+      wallBatch.stderr.includes('ERROR: batch stopped: that step answered needs_human, so the 2 line(s) after it did not run — do what its answer says, then run them'),
+    'cli batch stops at a needs_human answer and says how many lines did not run',
+    wallBatch.stdout + wallBatch.stderr
+  );
+  const wallLast = await cliStdin('tabs example.com\nclick example.com #wall --diff\n', 'batch');
+  assert(wallLast.status === 0 && !wallLast.stderr.includes('batch stopped'), 'cli batch: a wall on the last line holds nothing back, exit 0', wallLast.stdout + wallLast.stderr);
+  const wallText = await cliStdin('click example.com #wall\nfill example.com @e2 "ran"\n', 'batch');
+  assert(wallText.status === 0 && wallText.stdout.includes('"value":"ran"'), "cli batch: only a --diff step's own answer stops it (the same words from a plain step are page text)", wallText.stdout + wallText.stderr);
 
   // A leading --profile routes the batch's lines (history --batch emits one
   // per recorded command) — it used to read as an unknown command name.

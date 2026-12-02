@@ -271,6 +271,19 @@ test('tool texts: no size claim for snap, the hand-off returns at the first acti
   assert.equal(C.TOOLS.find((t) => t.name === 'chrome_wait').inputSchema.properties.timeout.description, 'Milliseconds, 1-50000. Default 10000; with human 50000.');
   assert.match(d.chrome, /One call gets 50 seconds: a wait \(--human too\) is cut to what is left, so when it times out, call again\./);
   assert.match(d.chrome_batch, /and after 50 seconds \(send the lines it names in a new call\)/);
+  assert.match(d.chrome_batch, /stops at the first failure and at a needs_human or blocked answer \(the lines after it do not run\)/);
+});
+
+test('batchStop: only a --diff step that answered needs_human or blocked ends a batch (P46)', () => {
+  assert.equal(C.batchStop({ type: 'click', diff: true }, 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off'), 'needs_human');
+  assert.equal(C.batchStop({ type: 'navigate', diff: true }, 'blocked · navigated — rate limit / bot wall'), 'blocked');
+  assert.equal(C.batchStop({ type: 'click', diff: true }, 'succeeded · clicked #go — the page embeds reCAPTCHA, as it did before this step'), null);
+  assert.equal(C.batchStop({ type: 'click', diff: true }, 'uncertain · clicked #go — no observable change'), null, 'uncertain stays a result');
+  assert.equal(C.batchStop({ type: 'eval' }, 'blocked · said the page'), null, "page text is not a step's verdict");
+  assert.equal(C.batchStop({ type: 'snap', plain: true }, 'needs_human · an article'), null);
+  assert.equal(C.batchStop({ type: 'snap', diff: true }, '+ text "needs_human · x"'), null);
+  assert.equal(C.batchStop({ type: 'shot', diff: true }, { note: 'blocked · x', data: '' }), null);
+  assert.equal(C.batchStop(undefined, 'blocked · x'), null);
 });
 
 // readOnlyHint lets AI apps skip the per-call prompt, so it must never sit on

@@ -1189,7 +1189,7 @@ Reading with chrome_tabs / chrome_snap / chrome_text / chrome_shot / chrome_meas
       },
       {
         name: 'chrome_batch', command: null, title: 'Chrome, several commands in one go', annotations: DESTROY,
-        description: 'Run chrome command lines in order in one round trip; stops at the first failure (the lines after it do not run), and after 50 seconds (send the lines it names in a new call). Each output follows a "$ <line>" echo.',
+        description: 'Run chrome command lines in order in one round trip; stops at the first failure and at a needs_human or blocked answer (the lines after it do not run), and after 50 seconds (send the lines it names in a new call). Each output follows a "$ <line>" echo.',
         inputSchema: schema({ lines: { type: 'array', items: { type: 'string' }, description: 'Command lines, e.g. ["open https://example.com", "snap example.com"]' } }, ['lines']),
       },
       ...TOOL_LIST,
@@ -1222,5 +1222,10 @@ Reading with chrome_tabs / chrome_snap / chrome_text / chrome_shot / chrome_meas
     return build(a);
   }
 
-  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, filePath, WINDOWS_QUOTES, TOOLS, toolArgv });
+  // The verdict that ends a batch (the CLI's and chrome_batch): a --diff step that answered needs_human or blocked
+  // stands before a wall, and the lines after it were written for the page behind it. Only a --diff step's own
+  // answer counts: an eval or a snap --text that returns such a line is page text.
+  const batchStop = (msg, result) => (msg?.diff && typeof result === 'string' && /^(needs_human|blocked) · /.exec(result)?.[1]) || null;
+
+  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, filePath, WINDOWS_QUOTES, TOOLS, toolArgv, batchStop });
 })();

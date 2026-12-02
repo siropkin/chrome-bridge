@@ -1070,10 +1070,16 @@ async function cloudCall(link, name, args, report) {
         content.push({ type: 'text', text: `stopped here: this call has run for ${CLOUD_CALL_MS / 1000} seconds, about as long as an AI app waits for an answer, so the ${lines.length - i} line(s) from here did not run — send them in a new call` });
         return { content, isError: true };
       }
+      report.stop = null;
       const r = await cloudLine(link, line, report);
       content.push({ type: 'text', text: '$ ' + line }, ...r.content);
       if (r.isError) {
         if (i < lines.length - 1) content.push({ type: 'text', text: `stopped here: the ${lines.length - 1 - i} line(s) after it did not run` });
+        return { content, isError: true };
+      }
+      // A wall is no failure, but the lines after it were written for the page behind it (P46: the batch ran on, and clicked).
+      if (report.stop && i < lines.length - 1) {
+        content.push({ type: 'text', text: `stopped here: that step answered ${report.stop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then send them in a new call` });
         return { content, isError: true };
       }
     }
@@ -1172,6 +1178,7 @@ async function cloudArgv(link, argv, report) {
   }
   report.steps.push(cloudStep(parsed.name, parsed.msg, result));
   report.site = (await cloudSite(parsed.name === 'fetch' ? parsed.msg : sent)) || report.site;
+  if (!result.isError) report.stop = C.batchStop(parsed.msg, result.content[0]?.text); // chrome_batch reads it
   return result;
 }
 
