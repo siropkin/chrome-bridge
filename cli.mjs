@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName } = globalThis.BridgeCommands;
+const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, WINDOWS_QUOTES } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -199,7 +199,8 @@ const io = {
     try {
       p = fs.realpathSync(f);
     } catch {
-      fail(`file not found: ${f}`);
+      // C:Usersmepic.png: a drive letter and no slash is a double-quoted Windows path after a batch line's escapes.
+      fail(`file not found: ${f}${/^[A-Za-z]:[^\\/]/.test(f) ? ` — ${WINDOWS_QUOTES}` : ''}`);
     }
     if (!fs.statSync(p).isFile()) fail(`not a file: ${f}`);
     return p;

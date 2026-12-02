@@ -630,6 +630,11 @@ try {
   assert(up.status === 0 && up.stdout.includes('"files":["') && up.stdout.includes(`${ROOT}package.json`) && up.stdout.includes('"diff":true'), 'cli upload resolves absolute paths + --diff', up.stdout + up.stderr);
   const upMissing = await cli('upload', 'example.com', '@e5', '/nope/missing-file.txt');
   assert(upMissing.status !== 0 && upMissing.stderr.includes('file not found'), 'cli upload rejects missing file before round trip', upMissing.stdout + upMissing.stderr);
+  // A double-quoted Windows path in a batch line: its backslashes are the line's escapes (P24).
+  const upWin = await cliStdin('upload example.com #file "C:\\Users\\me\\pic.png"\nupload example.com #file "C:\\Users\\me\\new.png"\n', 'batch');
+  assert(upWin.status !== 0 && upWin.stderr.includes('file not found: C:Usersmepic.png — in a batch line a backslash inside double quotes starts an escape') && upWin.stderr.includes('single quotes'), 'cli upload: a Windows path that lost its backslashes says how to quote it', upWin.stdout + upWin.stderr);
+  const upCtl = await cliStdin('upload example.com #file "C:\\Users\\me\\new.png"\n', 'batch');
+  assert(upCtl.status !== 0 && upCtl.stderr.includes('file path "C:Usersme\\new.png" has a control character in it') && !upCtl.stderr.includes('file not found'), 'cli upload: a path with a control character is refused before the disk is asked', upCtl.stdout + upCtl.stderr);
   const upTypo = await cli('upload', 'example.com', '@e5', '--dfif');
   assert(upTypo.status !== 0 && upTypo.stderr.includes('unknown flag --dfif'), 'cli upload rejects an unknown flag before treating it as a file', upTypo.stdout + upTypo.stderr);
   const upNoArgs = await cli('upload', 'example.com');
