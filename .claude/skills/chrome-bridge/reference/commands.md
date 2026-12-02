@@ -193,7 +193,9 @@ watch                            live feed of every bridge command (terminal twi
 history [match] [-n N] [--batch out]
                                   what already ran on this machine (the server ring holds the
                                   last 300 commands) — post-mortems and session handoffs;
-                                  --batch out writes a replayable batch script (failed commands
+                                  --batch out writes a batch script that is a draft to edit, not
+                                  a script to run: the click after a redacted fill would act on a
+                                  form nobody filled, and @eN refs are that session's (failed commands
                                   commented out; fill/type/paste values, dialog answers, clipboard
                                   pastes, and upload paths are redacted and their lines commented
                                   as '# secret ·' — secrets never reach the export; shot paths and
@@ -260,4 +262,4 @@ uninstall [--yes]                 remove chrome-bridge from this computer: stop 
 - `shot` — `--crop x,y,w,h` is in CSS px, viewport-relative (straight from `measure`); the saved file is crop × devicePixelRatio. The crop renders beyond the viewport, so an element below the fold or taller than the window captures whole without scrolling — no `emulate <w> <tall h>` needed. Missing output folders are created. `<out>` comes right after `<match>`, before any flag; a file name that starts with `-` is refused as a misplaced flag (the same for `net --har`, `fetch --out` and `history --batch`) — a file really named that is `./-name`.
 - `doctor` — `--fix` releases leftover markers (driven tabs untouched).
 - `update` — Web Store install: the checkout goes to the tag `v<extension version>`. It fast-forwards when behind. When ahead, it moves back with `git reset --keep`, but only if every newer commit is upstream. Local commits or tracked edits make it refuse, and nothing moves. Unpacked install: `git pull --ff-only`. No `.git`: it downloads the matching archive over the checkout. It restarts the server only when the server runs from this checkout and something changed (or the server runs older code). It never reloads an extension: `extreload` wipes driven-tab memory other sessions may hold, so the health it prints at the end names that fix.
-- `history` — `--batch out` exports a replayable script; typed/pasted text, dialog answers and upload paths are redacted, single-line eval code is kept verbatim: never embed secrets in eval.
+- `history` — `--batch out` exports a draft of a batch script (its first two lines say what to change before a run: the redacted fills, and `@eN` refs, which are that session's); typed/pasted text, dialog answers and upload paths are redacted, single-line eval code is kept verbatim: never embed secrets in eval.

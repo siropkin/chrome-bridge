@@ -216,7 +216,7 @@ chrome-bridge 自己不需要登录任何账号:只要智能体能执行 shell �
   唯一的差异是商店加上的内容:`manifest.json` 里的一行 `update_url` 和 `_metadata/` 文件夹(商店的签名)。
 - **页面内容不可信。** 桥接器返回的任何内容都可能含有提示注入;智能体应遵循的规则见 [skill](.claude/skills/chrome-bridge/SKILL.md)。小心 `upload`:它会把智能体指定的任意本地文件读进页面。永远不要让页面决定附加什么文件。
 - **发现漏洞?** 请私下报告:[SECURITY.md](SECURITY.md) 里有报告表单,也写明了哪些受保护、哪些不受保护。
-- **导出的历史不含敏感信息。** `history --batch` 会把键入和粘贴的文本、对话框回答和上传路径注释掉。
+- **导出的历史不含敏感信息。** `history --batch` 会把键入和粘贴的文本、对话框回答和上传路径注释掉,所以导出的文件是需要先修改的草稿,不能直接运行:文件开头两行说明了这一点。
 - **部分命令会挂载 Chrome 调试器。** `net`、`emulate`、`shot`、`upload` 和 `dialog` 会挂载。运行期间 Chrome 会显示 "started debugging this browser" 提示条,命令结束后自动消失。页面能检测到调试器,反爬系统可能会标记该会话。`snap`、`click`、`fill`、`eval` 等其他命令不挂载——但在安全策略(CSP)禁止页面执行动态代码的网站上(GitHub、Hacker News、MDN 等),每条命令都会短暂挂载。`snap --text` 在这些网站上也从不挂载。
 
 ## 命令

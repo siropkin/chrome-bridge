@@ -404,8 +404,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     last 300 commands): [match] filters, -n takes the newest N —
                                     the same lines watch shows live, for post-mortems and session
                                     handoffs; --batch out writes the recorded commands as a
-                                    replayable batch script (failed ones commented out;
-                                    fill/type/paste values redacted as '# secret ·' lines;
+                                    batch script: a draft to edit, not a script to run
+                                    (failed ones commented out; fill/type/paste values
+                                    redacted as '# secret ·' lines, so the click after one
+                                    would act on a form nobody filled; @eN refs are that
+                                    session's — snap again, or use css;
                                     shot output paths and multiline eval code don't survive —
                                     but single-line eval code is kept VERBATIM: a secret inside
                                     the JS lands in the export, so don't embed any)
@@ -1040,8 +1043,16 @@ async function runCommand(cmdName, args) {
         // Commands the ring couldn't replay (multiline eval, unknown types)
         // stay visible as comments — a silent drop would read as "that
         // command never ran".
-        fs.writeFileSync(outFile, lines.map((a) => a.cmd || '# ' + a.line).join('\n') + '\n');
-        console.log(`saved ${outFile} (${lines.length} lines — replay with: node ${SELF} batch < ${outFile})`);
+        // The export is a draft: run as it is, it skips every fill and still
+        // clicks the button after them, by refs that were positions in
+        // another session's snaps (P46). The file says so first, and so does
+        // the line that used to read "replay with:".
+        const head = [
+          '# A draft to edit, not a script to run. Left out, as "# secret" lines: typed and pasted text, dialog answers, upload paths. The click after one would act on a form nobody filled: write those lines yourself.',
+          "# @eN refs are positions in that session's snaps: snap again and use the new refs, or a CSS selector.",
+        ];
+        fs.writeFileSync(outFile, [...head, ...lines.map((a) => a.cmd || '# ' + a.line)].join('\n') + '\n');
+        console.log(`saved ${outFile} (${lines.length} lines — a draft to edit, not a script to run: typed text is left out and @eN refs are that session's (the file's first two lines say what to change). Then: node ${SELF} batch < ${outFile})`);
       } else {
         print(lines.map((a) => a.line).join('\n') || '(no history — the ring holds the last 300 commands, and it is empty)');
       }

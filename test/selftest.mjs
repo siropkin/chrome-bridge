@@ -954,6 +954,16 @@ try {
     'cli history --batch omits typed, pasted, dialog, clipboard, and upload-path secrets',
     histExport.stdout + '\n' + histScript
   );
+  // The export is a draft (P46): run as it was, it skipped the fills and
+  // still clicked the button after them, and its "replay with:" said to.
+  assert(
+    histScript.startsWith('# A draft to edit, not a script to run. Left out, as "# secret" lines: typed and pasted text, dialog answers, upload paths.') &&
+      histScript.split('\n')[1].startsWith("# @eN refs are positions in that session's snaps: snap again") &&
+      /^saved .* \(\d+ lines — a draft to edit, not a script to run: typed text is left out and @eN refs are that session's \(the file's first two lines say what to change\)\. Then: node .*cli\.mjs"? batch < /.test(histExport.stdout) &&
+      !histExport.stdout.includes('replay with'),
+    'cli history --batch: the file and the saved line both say it is a draft to edit',
+    histExport.stdout + '\n' + histScript.slice(0, 400)
+  );
   fs.unlinkSync(histPath);
 
   // History output is a batch file, so its quoting must round-trip hostile

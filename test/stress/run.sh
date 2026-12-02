@@ -525,6 +525,10 @@ s_misc() {
   # history lists this session
   "${CLI[@]}" history "$M" -n 60 >>"$OUT/08.log" 2>&1
   assert_grep "history records the session" "$OUT/08.log" 'grid '
+  # the export of a real session says it is a draft, in the file and in the saved line (P46)
+  "${CLI[@]}" history "$M" --batch "$OUT/08-history.batch" >"$OUT/08-history.log" 2>&1
+  if [ "$(head -1 "$OUT/08-history.batch" | cut -c1-39)" = "# A draft to edit, not a script to run." ] && grep -q '^grid ' <(sed 's/^--profile [^ ]* //' "$OUT/08-history.batch"); then ok "history --batch: the export starts by saying it is a draft, then the commands"; else bad "history --batch export (see out/08-history.batch)"; fi
+  assert_grep "history --batch: the saved line says so too" "$OUT/08-history.log" '^saved .* — a draft to edit, not a script to run: '
   # console hook + clear
   "${CLI[@]}" console "$M" >/dev/null 2>&1
   "${CLI[@]}" eval "$M" "console.log('MARKER-12345'); 'logged'" >/dev/null 2>&1
