@@ -73,6 +73,11 @@ test('snap --text: no text, a scope that is not there, a stuck tab and an emoji 
   assert.ok(part.startsWith('x'.repeat(19999) + '\n… cut at 19999 of 20005 chars — next part: snap <match> --text --from 19999'), 'the cut never splits a two-unit character');
 });
 
+test('Gemini Nano not ready: the error says what Chrome asks of the computer, with the page (P50: most computers get "unavailable" and nothing said why)', () => {
+  const guard = source.slice(source.indexOf('const NANO_GUARD = `'), source.indexOf('const askSrc = '));
+  assert.match(guard, /Gemini Nano not ready \(availability: ' \+ avail \+ '\) — the first LanguageModel\.create\(\) downloads it \(several GB\), then ask works\. .*22 GB free.*more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores.*developer\.chrome\.com\/docs\/ai\/prompt-api'\);`;/);
+});
+
 // The boot sweep (P24, review G4 and EE-F6): a worker that died mid-command leaves its debugger
 // attached, and nothing in the new worker knew. loadWorker() can't show it (its chrome never answers).
 test('boot: a debugger a dead worker left attached is detached at the end of hydration; an emulation\'s, a live command\'s and anyone else\'s stay', async () => {

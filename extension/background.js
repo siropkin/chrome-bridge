@@ -5038,7 +5038,7 @@ const SETTLE_SRC = `(async () => {
 // use needs whole-page Q&A, chunk + map-reduce is the upgrade path.
 const NANO_GUARD = `if (typeof LanguageModel === 'undefined') throw new Error('no Prompt API in this Chrome (needs 148+) — developer.chrome.com/docs/ai/get-started');
   const avail = await LanguageModel.availability();
-  if (avail !== 'available') throw new Error('Gemini Nano not ready (availability: ' + avail + ') — the first LanguageModel.create() downloads it (~2GB), then ask works');`;
+  if (avail !== 'available') throw new Error('Gemini Nano not ready (availability: ' + avail + ') — the first LanguageModel.create() downloads it (several GB), then ask works. Chrome offers the model only on a desktop computer with at least 22 GB free on the disk that holds the Chrome profile, and more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores; "unavailable" means this computer is not one: developer.chrome.com/docs/ai/prompt-api');`;
 
 const askSrc = (question) => `(async () => {
   ${NANO_GUARD}
