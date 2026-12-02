@@ -2640,6 +2640,30 @@ test('cloud: --profile accepts the name the user gave this Chrome on the hub (ar
   assert.equal(text(await call('chrome', { command: '--profile oak tabs' })), 'ok');
 });
 
+test('cloud: the popup learns whose Cloud Bridge account this is from the hub (arm/name), for this connection only: nothing saved, nothing sent on (P23)', async () => {
+  const { ws, flush, storage, sockets, timers, context } = await cloudArm();
+  const says = async (socket, params) => { await socket.recv({ jsonrpc: '2.0', method: 'arm/name', params }); await flush(); return context.cloudState().login; };
+  assert.equal(context.cloudState().login, '', 'not before the hub says');
+  assert.equal(await says(ws, { name: 'oak', login: 'octo-cat' }), 'octo-cat');
+  assert.doesNotMatch(JSON.stringify(storage), /octo-cat/, 'in memory only: a restart, a sign-out or a hub that forgot this profile leaves no username behind');
+  assert.doesNotMatch(JSON.stringify(ws.sent), /octo-cat/, 'never sent back');
+  // A hub from before this (no login), or one that sends something GitHub never gave: nothing is shown.
+  for (const login of [undefined, '', 7, 'a b', '<img src=x>', '-a', 'x'.repeat(40)]) assert.equal(await says(ws, { name: 'oak', login }), '', JSON.stringify(login));
+  assert.equal(await says(ws, { name: 'oak', login: 'octo_cat' }), 'octo_cat');
+  // The connection takes it along: the next one shows nothing until its hub says.
+  ws.drop();
+  await flush();
+  assert.equal(context.cloudState().login, '');
+  timers.splice(0).forEach((t) => t.fn());
+  await flush();
+  const next = sockets.filter((s) => s.url.includes('/arm')).at(-1);
+  assert.notEqual(next, ws);
+  next.open();
+  await flush();
+  assert.equal(context.cloudState().connected, true);
+  assert.equal(context.cloudState().login, '');
+});
+
 test('cloud: a command line runs through the CLI grammar, tagged with the cloud link', async () => {
   const { call, handled, text } = await cloudArm();
   const r = await call('chrome', { command: 'snap github' });

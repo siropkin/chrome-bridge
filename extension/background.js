@@ -673,6 +673,7 @@ addLink({
 function cloudOpen(link, s) {
   const version = chrome.runtime.getManifest().version;
   link.hubName = ''; // until this connection's hub sends its own (arm/name)
+  link.hubLogin = '';
   // instanceId: the profile's own id, so the rules the user set for this
   // profile survive turning Cloud AI apps off and on (a new hub record each
   // time). registry: what the hub's settings page lists for it.
@@ -933,6 +934,11 @@ async function cloudMessage(link, s, data) {
   if (msg.method === 'arm/name') {
     const name = msg.params?.name;
     link.hubName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 64) : '';
+    // Whose Cloud Bridge account this profile is connected to, for the popup:
+    // a pairing code can be approved under another account than the person
+    // meant. Held for this connection only — never saved, never sent on.
+    const login = msg.params?.login;
+    link.hubLogin = typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,38}$/.test(login) ? login : '';
     return;
   }
   if (msg.id === undefined || msg.id === null) return; // a notification this version doesn't know
@@ -1266,6 +1272,7 @@ function cloudState() {
   const p = cloudCfg.pairing;
   return {
     hub: cloudCfg.hub, paired: !!cloudCfg.token, enabled: !!cloudCfg.enabled, connected: linkOpen('cloud'), profile: PROFILE_NAME,
+    login: (linkOpen('cloud') && links.get('cloud').hubLogin) || '', // the account, as this connection's hub said it (arm/name)
     noId: !PROFILE_ID_STORED, // the cloud link stays down (its enabled()): the popup says why
     pairing: p ? { code: p.code, verificationUri: p.verificationUri, expires: p.expires } : null, notice: cloudCfg.notice || '',
   };

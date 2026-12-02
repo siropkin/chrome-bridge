@@ -728,6 +728,13 @@ test('popup Cloud AI apps (Settings): connected shows how to add it to Claude or
   }, { tab: { id: 7 }, clipboard: { writeText: async (t) => { copied = t; } } });
   await settle();
   assert.equal(element('cloud-status').textContent, 'Connected: Claude.ai and ChatGPT apps you add can use this browser', 'the switch says on; the line says what it means');
+  // Whose account, once Cloud Bridge has said: a code can be approved under another account than the person meant (P23).
+  {
+    const as = { ...cloud, login: 'octo-cat' };
+    const { element, settle } = popupHarness(async (message) => (message.type === 'bridge-state' ? { count: 0, active: false, connected: true, profile: 'poplar', cloud: as } : { ok: true, ...as }), { tab: { id: 7 } });
+    await settle();
+    assert.equal(element('cloud-status').textContent, 'Connected as @octo-cat: Claude.ai and ChatGPT apps you add can use this browser');
+  }
   assert.equal(element('cloud-off-hint').hidden, false, 'says what turning it off does');
   // Each opens Cloud Bridge's steps for that app in a tab (the popup closes) and copies the link they ask for.
   assert.equal(element('cloud-add-claude').href, 'http://localhost:8787/add?app=claude');
