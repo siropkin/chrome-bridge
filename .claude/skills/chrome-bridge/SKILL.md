@@ -24,7 +24,7 @@ No checkout, or no extension ever connected? Have the user install the extension
 
 ## Preflight — every session
 
-`node <repo>/cli.mjs health` → `{"ok":true,"extension":true}` (exit 1 while the extension is disconnected). Act on what it says:
+`node <repo>/cli.mjs health` → one JSON line that starts `{"ok":true,"extension":true` (exit 1 while the extension is disconnected); it also carries `profiles`, `warn`, the versions (`v` loaded, `disk` on disk) and `repo`. Act on what it says:
 
 - `bridge server not running` → run `node <repo>/cli.mjs start` yourself (it waits briefly for a loaded extension to reconnect).
 - `couldn't prove it is this OS user's chrome-bridge server` → run `node <repo>/cli.mjs stop && node <repo>/cli.mjs start` yourself (if `start` says the port is taken, another program holds it: do what it says). The CLI signs commands with a per-user key automatically; never look for, print or pass that key.
@@ -48,7 +48,7 @@ No checkout, or no extension ever connected? Have the user install the extension
 Flags and edge cases: [reference/commands.md](reference/commands.md); one command's usage alone, from the CLI: `node <repo>/cli.mjs help <command>` (or `<command> --help`).
 
 - **Tabs:** `tabs [match]` · `open <url>` · `nav <match> <url>` · `close <match> [--all]` (only tabs YOU opened) · `release <match>` · `mark <match>` · `activate <match>` (deliberately focuses the tab and its window).
-- **Read:** `snap` (`--text` for the page's text) · `measure <match> <css|@ref>` (rect + computed styles of every match — layout truth without pixels) · `eval <match> <js|->` (runs in the page world — page globals visible; `--world main` is the default) · `console <match> [--ask]` · `ask <match> <question>` (local Nano) · `fetch <match> <url> [--out f] [--header "k: v"] [--csrf]` (in-page, rides the login) · `net <match> [--filter s] [--body s] [--ws] [--har f]` · `perf <match>` (CPU; visible tab).
+- **Read:** `snap` (`--text` for the page's text) · `measure <match> <css|@ref>` (rect + computed styles of every match — layout truth without pixels) · `eval <match> <js|->` (runs in the page world — page globals visible) · `console <match> [--ask]` · `ask <match> <question>` (local Nano) · `fetch <match> <url> [--out f] [--header "k: v"] [--csrf]` (in-page, rides the login) · `net <match> [--filter s] [--body s] [--ws] [--har f]` · `perf <match>` (CPU; visible tab).
 - **Act:** `click [--dbl]` · `fill` (also native `<select>`) · `type` (per-key, for autocomplete) · `paste <match> @eN -- "text"` / `--html` (rich editors that revert `fill`) · `clear` · `press <match> Control+k` · `hover` · `drag <match> @a @b` · `scroll` · `upload <match> @eN <file…> [--chooser]` · `dialog <match> accept|dismiss`. App ignores synthetic events (canvas tools, Figma) or Enter won't submit → `--trusted` (CDP input; foreground tab only — `activate` first, or `emulate <match> focus` if it stays hidden).
 - **Pixels:** `shot` (see Screenshots) · `wait <match> --pixel-change` · `emulate <match> <w> <h> [mobile] [dsf=N]` · `emulate <match> focus` · `unemulate <match>`.
 - **Compose:** `wait` (`--text` / css / `--js` / `--human` / `--pixel-change`) · `batch`.

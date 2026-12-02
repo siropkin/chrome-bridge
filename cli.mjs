@@ -315,7 +315,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     apps whose input exists only at pick time)
   ask <match> <question>            (experimental) answer from page text with Chrome's
                                     built-in Gemini Nano — local, no cloud tokens
-  wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms] [--world main]
+  wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]
                                     wait for element or visible text (timeout default 10s,
                                     max 60s); --text takes every word up to the next flag
                                     (unquoted multi-word is fine); css/--text are
@@ -332,7 +332,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     login with wait <match> --text "<signed-in text>";
                                     --pixel-change polls the viewport until pixels move
                                     (canvas changes the tree can't see; attaches CDP)
-  eval <match> <js|-> [--world main]              '-' reads JS from stdin; output
+  eval <match> <js|->               '-' reads JS from stdin; output
                                     caps at 50K chars — return less (slice in-page), or fetch --out;
                                     top-level const/let are scoped to each call — re-running
                                     the same snippet never collides (set globals via window.x)

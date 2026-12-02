@@ -112,7 +112,7 @@ scroll <match> <up|down|top|bottom|@ref|css> [--diff]
                                   changed — never read it as ok)
 ask <match> <question>              (experimental) local Gemini Nano answers from page
                                   text — no cloud tokens; pre-filter quality, not truth
-wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms] [--world main]
+wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]
                                   wait for element or visible text (default 10s, max 60s);
                                   --text takes every word up to the next flag (unquoted
                                   multi-word is fine); css/--text are alternatives — pass
@@ -131,7 +131,7 @@ wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms] [--w
                                   wait <match> --text "<signed-in text>";
                                   --pixel-change polls until pixels move — canvas changes
                                   the tree can't see (attaches CDP for the wait)
-eval <match> <js|-> [--world main]              '-' reads JS from stdin; output caps at
+eval <match> <js|->               '-' reads JS from stdin; output caps at
                                   50K chars (truncation note names the remedy) — return less;
                                   top-level const/let are call-scoped: re-runs never collide
                                   (set globals via window.x)
@@ -250,7 +250,7 @@ uninstall [--yes]                 remove chrome-bridge from this computer: stop 
 - `open` / `nav` / `close` / `release` / `mark` — `close` is only for tabs YOU opened; a tab you found is the user's — `release` it. `close --all` closes only your link's matches: tabs another link drives come back as `"skipped":N` with a `note` (all of them foreign → refused, nothing closed). `mark` re-claims a tab the human ⏏-released (ask first).
 - `wait` — default 10s, max 60s: raise `--timeout` before concluding the page is broken. `wait m --js "document.querySelectorAll('.row').length >= 20"` instead of sleeping inside `eval`; it runs in the page world, so page globals are visible. `--human` returns at the user's FIRST click, key or scroll, or a navigation (default 2 min, max ~4.5 min), with the diff of what they did — not when they finish: after a login, follow with `wait <match> --text "<signed-in text>"`. Through Cloud Bridge every wait is cut to the 50 seconds one call gets (`--human` too): when it times out, call again.
 - `batch` — `printf 'click m @e4\nwait m --text "Saved"\n' | node <repo>/cli.mjs batch`. Stops on first error.
-- `eval` — runs in the page world, so page globals (`window.app`, React internals) are visible; `--world main` is the default and needs no flag. To read a page's text use `snap --text`, not `eval … innerText`. Output caps at 50K chars — return less, or `fetch --out` the data instead. Its `querySelector`/`innerText` stop at shadow boundaries (refs, CSS targets, `measure` and `snap --text` don't) — the `deep()` helper is in [recipes.md → Shadow DOM](recipes.md#shadow-dom-pages-mdn-reddit-linkedin).
+- `eval` — runs in the page world, so page globals (`window.app`, React internals) are visible. To read a page's text use `snap --text`, not `eval … innerText`. Output caps at 50K chars — return less, or `fetch --out` the data instead. Its `querySelector`/`innerText` stop at shadow boundaries (refs, CSS targets, `measure` and `snap --text` don't) — the `deep()` helper is in [recipes.md → Shadow DOM](recipes.md#shadow-dom-pages-mdn-reddit-linkedin).
 - `net` / `fetch` — every `net` line names its initiator (`⟵ script:line`). `net` sees only requests made while it's attached: for a page load, `eval <match> "setTimeout(() => location.reload(), 1000)"` then `net <match> --dur 8000`; for an action, start `net … > net.txt &` in the background, act, then read the file. `fetch` replays a URL in the page so the logged-in session rides it; with no matching tab it opens a scratch tab on that origin (`--keep` leaves it). `ERROR: CSP violation` = the page's policy forbids that host — fetch with a match that hits no tab (e.g. the API's host) to get the scratch tab instead. Through Cloud Bridge, `--out <name>` / `--har <name>` return a download link (an hour, signed-in account only) instead of writing a file.
 - `perf` — run it on a VISIBLE tab (hidden tabs are throttled; it warns). GPU-process CPU isn't visible to CDP. Reading it: [recipes.md → Why is this page eating CPU?](recipes.md#why-is-this-page-eating-cpu).
 - `console` / `ask` — `--ask` triages locally with Gemini Nano instead of spending cloud tokens on log noise. Don't poll `console` after every step: new page errors already ride every command's stderr.

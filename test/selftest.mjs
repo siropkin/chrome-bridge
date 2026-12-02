@@ -1519,7 +1519,7 @@ try {
     const SKILL_OMITS = ['grid', 'resize', 'stop']; // niche/rare — reference/commands.md-only by design
     const skillMissing = [...usageCmds].filter((c) => !SKILL_OMITS.includes(c) && !new RegExp(`\\b${c}\\b`).test(skillMd));
     assert(skillMissing.length === 0, 'drift: SKILL.md names every cli USAGE command (else list it in SKILL_OMITS)', `missing: ${skillMissing.sort()}`);
-    for (const flag of ['--chooser', '--csrf', '--world', '--trusted', '--profile'])
+    for (const flag of ['--chooser', '--csrf', '--trusted', '--profile']) // --world left the docs with P24: it has one value, the default
       assert(skillMd.includes(flag), `drift: SKILL.md mentions ${flag}`, 'load-bearing for first-hour flows — the skill must name it');
     // A needs_human verdict, the usage and the skill say when the hand-off
     // returns (the person's FIRST input, not when they finish), and nothing
