@@ -770,8 +770,18 @@ async function runCommand(cmdName, args) {
       }
       // A restart drops in-flight commands of every session on this server.
       if (restart) {
-        runCli('stop');
-        steps.push('server restarted — ' + runCli('start').stdout.trim());
+        // By what the two commands returned, not by what start printed: a stop
+        // the server refused (an older server can't verify this CLI) and a
+        // start that failed both read "server restarted — " with nothing
+        // after it, and the old code kept running (P46).
+        const stop = runCli('stop');
+        const start = stop.status ? null : runCli('start');
+        if (start?.status === 0 && start.stdout.startsWith('started')) steps.push('server restarted — ' + start.stdout.trim());
+        else {
+          const r = start || stop;
+          steps.push(`server NOT restarted, so it still runs the code from before — ${start ? 'start' : 'stop'} said: ${(r.status ? r.stderr : r.stdout).trim().replace(/^ERROR: /, '') || 'nothing'}. Next: node ${SELF} stop, then node ${SELF} start`);
+          process.exitCode = 1;
+        }
       } else if (!serverHere) steps.push(`server not restarted — ${elsewhere}`);
       print({ repo, from: before, to: after, steps });
       if (plan.note) console.error('⚠ ' + plan.note);

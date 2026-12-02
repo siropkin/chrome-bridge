@@ -2374,6 +2374,30 @@ try {
     assert(hj.v === PKG_V && hj.disk === PKG_V, 'health reports the running server version and the checkout version', h.stdout);
   }
 
+  // The npm launcher (npm/bin.mjs): a bare run starts the server and then runs
+  // `update`; it used to `git pull`, which moved a checkout pinned to the
+  // store's release on to master (P46). Forwarded commands never update.
+  {
+    const home = fs.mkdtempSync(join(tmpdir(), 'bridge-npx-'));
+    const calls = join(home, 'calls.log');
+    fs.writeFileSync(join(home, 'cli.mjs'), `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n');\nif (process.argv[2] === 'update') console.log('{"steps":["checkout moved to v1.0.0"]}');\n`);
+    const npx = (...a) => spawnSync('node', [`${ROOT}npm/bin.mjs`, ...a], { encoding: 'utf8', env: { ...env, CHROME_BRIDGE_HOME: home } });
+    try {
+      const bare = npx();
+      const forwarded = npx('health');
+      assert(
+        bare.status === 0 && forwarded.status === 0 && fs.readFileSync(calls, 'utf8') === 'start\nupdate\nstart\nhealth\n' && bare.stdout.includes('checkout moved to v1.0.0') && !/['"]pull['"]/.test(fs.readFileSync(`${ROOT}npm/bin.mjs`, 'utf8')),
+        'npx launcher: a bare run starts, then runs update (never git pull) and shows what it did; a forwarded command only starts',
+        bare.stdout + bare.stderr + fs.readFileSync(calls, 'utf8')
+      );
+      fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.log('noise'); console.error('ERROR: no extension connected'); process.exit(1); }\n`);
+      const quiet = npx();
+      assert(quiet.status === 0 && !quiet.stdout.includes('noise') && !quiet.stderr.includes('no extension') && quiet.stdout.includes('chrome-bridge is up'), 'npx launcher: an update that could not run (no extension yet) is silent and never blocks the next steps', quiet.stdout + quiet.stderr);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }
+
   // cli update against a throwaway origin: a CLI copy in a temp clone updates
   // ITS checkout (never this repo). Store seat → pinned to v<ext version>;
   // unpacked → branch; local commits / tracked edits / no extension refuse.
@@ -2479,6 +2503,32 @@ try {
       assert(second.status === 0 && shallowV() === '1.0.2', 'update: the next store release applies to a shallow clone pinned before', second.stdout + second.stderr);
       s.socket.destroy();
       await new Promise((r) => setTimeout(r, 100));
+
+      // A restart that did not happen (P46): the server on the port says it
+      // runs from this checkout, on older code, and can't prove it holds the
+      // key (what a pre-1.34 server looks like to this CLI), so `stop` is
+      // refused. update printed "server restarted — " and exited 0.
+      const old = http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(req.url.startsWith('/auth') ? JSON.stringify({ s: nonce(), p: nonce() + nonce() }) : JSON.stringify({ ok: true, extension: true, v: '0.9.0', repo: fs.realpathSync(shallow) + '/', profiles: [{ id: 'old-seat', name: 'old', v: '1.0.2', install: 'store' }] }));
+      });
+      await new Promise((r) => old.listen(0, '127.0.0.1', r));
+      try {
+        const stuck = await new Promise((resolve) => {
+          const p = spawn('node', [join(shallow, 'cli.mjs'), 'update'], { env: { ...env, BRIDGE_PORT: String(old.address().port) } });
+          let stdout = '', stderr = '';
+          p.stdout.on('data', (c) => (stdout += c));
+          p.stderr.on('data', (c) => (stderr += c));
+          p.on('close', (status) => resolve({ status, stdout, stderr }));
+        });
+        assert(
+          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: node .*cli\.mjs stop, then node .*cli\.mjs start/.test(stuck.stdout) && !stuck.stdout.includes('server restarted'),
+          'update: a restart the server refused is reported as NOT restarted, with what stop said, and exits 1',
+          stuck.stdout + stuck.stderr
+        );
+      } finally {
+        old.close();
+      }
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
