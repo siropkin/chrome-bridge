@@ -54,6 +54,12 @@ function render() {
   $('idle').hidden = true;
   $('off-card').hidden = true;
   $('update').hidden = true; // renderBanner shows it again when it applies
+  // Until this profile's own worker answers, nothing about it is known:
+  // /health's `extension` is any profile's seat, and the cloud link's state
+  // rides the worker's answer. "Checking…" stays — not "Ready" from another
+  // profile's seat, nor "Not connected" over a cloud link that is up. (A dead
+  // worker doesn't leave it here: its error makes the state null.)
+  if (bridgeState === undefined) return;
   // The cloud link, from the newest answer the popup has (a Connect or a
   // sign-out in Settings answers with it, before the next bridge-state).
   const c = cloudState;
@@ -242,23 +248,22 @@ $('setup').addEventListener('click', () => copySetup('setup-status'));
 $('setup-again').addEventListener('click', () => copySetup('setup-again-status'));
 
 chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
-  if (!tab) {
-    $('copy').disabled = true;
-    return;
-  }
+  // No tab to point at: nothing to copy or release, but the state still comes
+  // from the worker (the status must not be read from /health alone).
+  if (!tab) $('copy').disabled = true;
   // The reference names the profile once the worker says which it is: with
   // several profiles connected an agent otherwise has to ask, and the human
   // only knows their profiles by Chrome's names, never the bridge's.
-  let ref = 'id:' + tab.id;
+  let ref = tab ? 'id:' + tab.id : '';
   $('copy').title = ref;
   $('copy').addEventListener('click', () => copyTo(ref, 'status', `Copied ${ref} ✓ — paste it to your agent`));
   const refreshState = async () => {
-    const state = await chrome.runtime.sendMessage({ type: 'bridge-state', tabId: tab.id });
+    const state = await chrome.runtime.sendMessage({ type: 'bridge-state', tabId: tab?.id });
     if (state?.error || !Number.isInteger(state?.count) || state.count < 0 || typeof state.active !== 'boolean') throw new Error(state?.error || 'Tab state unavailable');
     bridgeState = state;
     renderCloud(state.cloud);
     if (typeof state.profile === 'string' && /^[a-z]+$/.test(state.profile)) {
-      ref = `id:${tab.id} --profile ${state.profile}`;
+      if (tab) ref = `id:${tab.id} --profile ${state.profile}`;
       $('copy').title = ref;
       $('profile-name').textContent = state.profile;
       $('profile').hidden = false;
@@ -270,7 +275,7 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
     $('release-tab').disabled = true;
     let failure;
     try {
-      const response = await chrome.runtime.sendMessage({ type: 'release-active', tabId: tab.id });
+      const response = await chrome.runtime.sendMessage({ type: 'release-active', tabId: tab?.id });
       if (response?.error || !Number.isInteger(response?.count) || response.count < 0) throw new Error(response?.error || 'no acknowledgement from the extension');
     } catch (error) {
       failure = error;

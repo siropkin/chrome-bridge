@@ -372,6 +372,7 @@ test('popup settings save, validate, confirm deletion, and surface unavailable s
   let offline = false;
   const requests = [];
   const { element, open } = popupHarness(async (msg) => {
+      if (msg.type !== 'diagnostics') return {}; // the popup also asks the worker for its state
       requests.push(msg);
       if (offline) return { ok: false, error: 'Settings unavailable' };
       if (msg.action === 'configure') settings = { ...settings, enabled: msg.enabled, limitMiB: msg.limitMiB };
@@ -411,6 +412,7 @@ test('popup reconciles applied mutations after lost or failed acknowledgements',
       let settings = { enabled: false, limitMiB: 10, bytes: 500, directory: '/local/logs', error: null };
       const requests = [];
       const { element, open } = popupHarness(async (message) => {
+        if (message.type !== 'diagnostics') return {}; // the popup also asks the worker for its state
         requests.push(message.action);
         if (message.action === 'status') return { ok: true, result: { ...settings } };
         settings = action === 'configure' ? { ...settings, enabled: true, limitMiB: 25 } : { ...settings, bytes: 0 };
@@ -601,7 +603,7 @@ test('popup local auth: a refused or unproven local link says so in plain words 
   // Nor before the worker answered (review): no tab at all, or health first.
   const noTab = popupHarness(async () => ({}), { health, manifestVersion: '1.34.0' });
   await noTab.settle();
-  assert.equal(noTab.element('update').hidden, true, 'no tab: the worker is never asked, so nothing is verified');
+  assert.equal(noTab.element('update').hidden, true, 'no tab, and a worker that answers nothing usable: nothing is verified');
   let answer;
   const late = popupHarness((m) => (m.type === 'bridge-state' ? new Promise((r) => { answer = r; }) : Promise.resolve({})), { tab: { id: 7 }, health, manifestVersion: '1.34.0' });
   await late.settle();
@@ -798,6 +800,27 @@ test('popup: cloud-only (no local helper) is a complete setup, not "not connecte
     assert.equal(element('release-tab').hidden, count === 0);
     assert.match(element('local-status').textContent, /isn't running/);
   }
+});
+
+test('popup: "Checking…" stays until this profile\'s own worker answers — /health is any profile\'s seat, and the cloud link\'s state comes with the answer', async () => {
+  const cloud = { paired: true, enabled: true, connected: true, hub: 'https://cb.example', profile: 'poplar', pairing: null, notice: '' };
+  for (const [name, healthDown, tab, state, status] of [
+    ['helper up, another profile seated', false, { id: 7 }, { count: 0, active: false, connected: false, profile: 'poplar' }, 'Reconnecting to your AI agent…'],
+    ['helper down, cloud link up', true, { id: 7 }, { count: 0, active: false, connected: false, profile: 'poplar', cloud }, 'Ready for cloud AI apps'],
+    ['no tab to point at: the worker is still asked', false, undefined, { count: 0, active: false, connected: true, profile: 'poplar' }, 'Ready for your AI agent'],
+  ]) {
+    let answer;
+    const { element, settle } = popupHarness((m) => (m.type === 'bridge-state' ? new Promise((r) => { answer = r; }) : Promise.resolve({})), { tab, healthDown });
+    await settle();
+    assert.equal(element('status-text').textContent, undefined, name + ': the page\'s own "Checking…" is untouched');
+    assert.equal(element('setup-card').hidden, true, name + ': no card yet');
+    assert.equal(element('idle').hidden, true, name);
+    answer(state);
+    await settle();
+    assert.equal(element('status-text').textContent, status, name);
+    assert.equal(element('profile-name').textContent, 'poplar', name);
+  }
+  assert.match(fs.readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8'), /<span id="status-text">Checking…<\/span>/);
 });
 
 // P19: the popup's two doors. Someone whose AI is Claude.ai can't run a setup
