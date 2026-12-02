@@ -698,6 +698,11 @@ s_refs() {
   # click on the ALREADY-focused button can't exercise the focus self-mask.
   "${CLI[@]}" click "x=refs" 'button:nth-of-type(2)' >"$OUT/refs-noop-btn.log" 2>&1
   assert_grep "ignored click on a focusable button still warns" "$OUT/refs-noop-btn.log" 'no observable page effect.*--trusted'
+  # A synthetic double-click clicked twice and then threw 'double is not
+  # defined' while building its answer: the note was spliced into the page
+  # script bare, so the answer read sel (double), a call.
+  "${CLI[@]}" click "x=refs" 'button:nth-of-type(2)' --dbl >"$OUT/refs-dbl.log" 2>&1
+  assert_grep "synthetic double-click answers (no error after the clicks)" "$OUT/refs-dbl.log" '^clicked button:nth-of-type\(2\) \(double\)'
   # #50: same trap through press — a synthetic Enter nothing handles must not
   # read as a plain success either (Gmail search ignored it silently).
   "${CLI[@]}" press "x=refs" Enter 'p' >"$OUT/refs-noop-press.log" 2>&1

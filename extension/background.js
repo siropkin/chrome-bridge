@@ -3654,7 +3654,10 @@ const clickSrc = (target, dbl) => `(async () => {
   ${DEEPQ}
   ${FRAME_SRC}
   ${MODAL_FUNCS}
-  const sel = ${JSON.stringify(target)};
+  // dblNote as a string: spliced in bare, the answer read sel (double) — a
+  // call — and every synthetic double-click threw 'double is not defined'
+  // AFTER it had clicked twice.
+  const sel = ${JSON.stringify(target)}, dblNote = ${JSON.stringify(dbl ? ' (double)' : '')};
   const el = mustQuery(sel);
   ${FILE_INPUT_GUARD}
   el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -3719,7 +3722,7 @@ const clickSrc = (target, dbl) => `(async () => {
   setTimeout(unarm, 350);
   await navSeen;
   mo.disconnect();
-  if (navigating) return 'clicked ' + sel${dbl ? ' (double)' : ''} + ' — page navigating';
+  if (navigating) return 'clicked ' + sel + dblNote + ' — page navigating';
   // The dispatch's own el.focus() must not count as the page effect — a dead
   // button read as clean 'clicked' purely because focus moved onto it (#50,
   // Gmail's Search button). Focus still counts when it lands ELSEWHERE (an
@@ -3727,7 +3730,7 @@ const clickSrc = (target, dbl) => `(async () => {
   const ae = document.activeElement;
   const focusEffect = ae !== f0 && (ae !== el || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   const effect = mutated || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
-  return 'clicked ' + sel${dbl ? ' (double)' : ''} + (effect ? '' : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted') + bridgeModalNote(m0);
+  return 'clicked ' + sel + dblNote + (effect ? '' : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted') + bridgeModalNote(m0);
 })()`;
 
 const fillSrc = (target, value) => `(() => {
