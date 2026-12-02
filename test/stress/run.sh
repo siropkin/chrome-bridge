@@ -941,8 +941,15 @@ s_refs() {
   "${CLI[@]}" click "x=refs" "@$ref" >"$OUT/refs-stale.log" 2>&1 && bad "stale ref click must fail" || true
   assert_grep "stale ref names both identities + the remedy" "$OUT/refs-stale.log" 'was "button Static button one" at snap time, now resolves to "button Josh Wiggs'
   # A re-snap re-mints the renamed node under a fresh ref that works.
+  local old="$ref"
   tree=$("${CLI[@]}" snap "x=refs" 2>/dev/null)
   ref=$(echo "$tree" | grep -m1 'Josh Wiggs' | grep -o '@e[0-9]*' | tr -d '@')
+  # P71: and the old number stops answering. Left in the page's table it
+  # resolved to the renamed node (the stale check compared the node's new name
+  # with itself), so a click on the ref a snap had shown under the old name
+  # pressed the new one.
+  "${CLI[@]}" click "x=refs" "@$old" >"$OUT/refs-renamed.log" 2>&1 && bad "a ref renamed in place must not answer to its old number after a re-snap ($(head -1 "$OUT/refs-renamed.log" | cut -c1-80))" || true
+  assert_grep "a ref renamed in place no longer answers to its old number" "$OUT/refs-renamed.log" "element not found: @$old — the page re-rendered since the snap"
   "${CLI[@]}" click "x=refs" "@$ref" >"$OUT/refs-fresh.log" 2>&1
   assert_grep "re-snap re-mints: fresh ref clicks" "$OUT/refs-fresh.log" 'clicked @e'
   # #23: a synthetic click the page ignores must not read as a plain success —

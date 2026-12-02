@@ -3705,3 +3705,36 @@ test('perf on Linux names activate for a tab that is not in front, hidden or und
   assert.equal(await perf('linux', false, 'visible'), '⚠ tab is in the background — ' + LINUX, 'under focus emulation the page reads visible while Linux draws it a few times a second');
   assert.match(await perf('linux', true, 'visible'), /^perf [0-9.]+s · visible$/, 'the front tab on Linux: no warning');
 });
+
+// P71: the snap's ref table and the ref lookup, run as the page runs them, on
+// a DOM of two buttons (just enough of one: the real proof is the stress
+// suite's refs section).
+function refPage() {
+  const el = (tagName, text) => ({
+    tagName, id: '', innerText: text, children: [], isConnected: true, nodeType: 1,
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 80, height: 20 }), checkVisibility: () => true, matches: () => false,
+    querySelectorAll: () => [],
+  });
+  const one = el('BUTTON', 'Follow'), two = el('BUTTON', 'Mute');
+  const body = { ...el('BODY', ''), children: [one, two], querySelectorAll: () => [] };
+  const context = vm.createContext({ document: { body, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) });
+  context.window = context;
+  vm.runInContext(source.slice(source.indexOf('const REFKEY_SRC = `'), source.indexOf('// --- eval machinery')) + '\nglobalThis.snapSrc = SNAP_SRC; globalThis.deepq = DEEPQ;', context);
+  return {
+    one,
+    snap: () => vm.runInContext(context.snapSrc(null, false, false, false, false), context),
+    click: (ref) => vm.runInContext(`(() => { ${context.deepq}; return mustQuery(${JSON.stringify(ref)}).innerText; })()`, context),
+  };
+}
+
+test('a ref renamed in place stops answering to its old number once a snap has given the node a new one (P71: a click on the ref shown as "Follow" pressed "Unfollow")', () => {
+  const page = refPage();
+  assert.equal(page.snap(), 'button "Follow" @e1\nbutton "Mute" @e2');
+  assert.equal(page.click('@e1'), 'Follow');
+  page.one.innerText = 'Unfollow';
+  assert.throws(() => page.click('@e1'), /@e1 was "button Follow" at snap time, now resolves to "button Unfollow"/, 'before any new snap the old ref names both, as it did');
+  assert.equal(page.snap(), '* button "Unfollow" @e3\nbutton "Mute" @e2', 'the renamed node gets a new number, the other keeps its own');
+  assert.throws(() => page.click('@e1'), /^Error: element not found: @e1 — the page re-rendered since the snap \(this node is gone or hidden, no navigation happened\); run snap again for fresh refs$/, 'the old number is gone, like every other stale ref');
+  assert.equal(page.click('@e3'), 'Unfollow');
+  assert.equal(page.click('@e2'), 'Mute');
+});

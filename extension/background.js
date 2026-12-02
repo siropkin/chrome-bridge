@@ -3273,6 +3273,8 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
   const seen = (window.__bridgeSeen = window.__bridgeSeen || new Set());
   const markFresh = seen.size > 0 && !${diff ? 'true' : 'false'};
   for (const k in refs) if (!refs[k].isConnected) delete refs[k];
+  // A node about to get a fresh ref gives up its old one (see walk).
+  const unmint = (el, ref) => { if (refs[ref] === el) delete refs[ref]; return null; };
   let n = (window.__bridgeRefN = window.__bridgeRefN || 0);
   let truncated = false;
   let skipped = 0;
@@ -3358,7 +3360,11 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
       } else {
         const key = role + ' ' + name;
         let ref = el.__bridgeRef;
-        if (ref && (refs[ref] !== el || el.__bridgeRefKey !== key)) ref = null; // name/role changed → mint fresh
+        // name/role changed → mint fresh, and the old number stops answering:
+        // left in the table it kept resolving to this node under its NEW name
+        // (deepQuery compares the node's key with itself), so a click on the
+        // ref a snap had shown as "Follow" pressed "Unfollow" (P71).
+        if (ref && (refs[ref] !== el || el.__bridgeRefKey !== key)) ref = unmint(el, ref);
         if (!ref) {
           ref = 'e' + ++n;
           window.__bridgeRefN = n;
@@ -3397,7 +3403,7 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
         const cname = nameOf(el, crole) || '';
         const key2 = crole + ' ' + cname;
         let ref = el.__bridgeRef;
-        if (ref && (refs[ref] !== el || el.__bridgeRefKey !== key2)) ref = null;
+        if (ref && (refs[ref] !== el || el.__bridgeRefKey !== key2)) ref = unmint(el, ref);
         if (!ref) { ref = 'e' + ++n; window.__bridgeRefN = n; el.__bridgeRef = ref; el.__bridgeRefKey = key2; }
         refs[ref] = el;
         myRef = ref;
