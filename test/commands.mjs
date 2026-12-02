@@ -430,6 +430,11 @@ test('replayLine: every browser command and flag comes back from its replay line
     const replay = C.replayLine(first.msg);
     assert.equal(typeof replay, 'string', line);
     assert.doesNotMatch(replay, /hunter2|\/abs\//, `${line}: typed values, answers, header values and file paths never reach a replay line`);
+    // raw (the line an Ask question shows, which stays in Chrome): nothing hidden, so all of it comes back.
+    const raw = C.replayLine(first.msg, { raw: true });
+    assert.doesNotMatch(raw, /\*\*\*|^#/, `${line}: a raw line hides nothing and is no comment`);
+    const whole = JSON.parse(json(await C.parse(C.tokenize(raw), { ...io, resolveFile: (p) => p })));
+    assert.deepEqual(canon({ ...whole.msg, clip: undefined }), canon({ ...first.msg, clip: undefined }), `${line} → ${raw} (raw)`);
     const again = JSON.parse(json(await C.parse(C.tokenize(replay.replace(/^# secret · /, '')), io)));
     for (const k of REDACTED[first.msg.type] || []) delete first.msg[k], delete again.msg[k];
     assert.deepEqual(canon(again.msg), canon(first.msg), `${line} → ${replay}`);
@@ -446,9 +451,17 @@ test('replayLine: failed, redacted and worker-restarting steps are comments; --p
   assert.equal(C.replayLine({ type: 'dialog', urlMatch: 'gh', accept: true }), 'dialog gh accept', 'a dialog without an answer replays');
   assert.equal(C.replayLine({ type: 'fetch', urlMatch: 'gh', url: 'https://a.test/', headers: {} }), 'fetch gh https://a.test/', 'no header values, nothing to hide');
   assert.equal(C.replayLine({ type: 'extreload' }), '# worker-restart · extreload');
+  // raw: only for a line that stays on the computer (the Ask question). The value is quoted like any other word.
+  assert.equal(C.replayLine({ type: 'fill', urlMatch: 'gh', target: '@e1', value: 'my pw' }, { raw: true, profile: 'oak' }), '--profile oak fill gh @e1 -- "my pw"');
+  assert.equal(C.replayLine({ type: 'fill', urlMatch: 'gh', target: '@e1', value: 'pw' }, { raw: 1 }), '# secret · fill gh @e1 -- "***"', 'only true shows a value');
+  assert.equal(C.replayLine({ type: 'type', urlMatch: 'gh', target: '@e1', value: '--draft\nline 2' }, { raw: true }), 'type gh @e1 -- "--draft\\nline 2"', 'text of several lines stays one line');
+  assert.equal(C.replayLine({ type: 'upload', urlMatch: 'gh', target: '@e1', files: [{ url: 'https://a.test/my file.pdf' }, { name: 'b.txt', data: 'aGk=' }, '/abs/c.txt'] }, { raw: true }), 'upload gh @e1 "https://a.test/my file.pdf" b.txt /abs/c.txt', 'a link not downloaded yet, sent bytes by name, a path');
+  assert.equal(C.replayLine({ type: 'upload', urlMatch: 'gh', target: '@e1', files: 'a.txt' }, { raw: true }), 'upload gh @e1 "***"', 'no file list: nothing to show');
+  assert.equal(C.replayLine({ type: 'fetch', urlMatch: 'gh', url: 'https://a.test/', headers: { 'X-A': 'one two', B: 3 } }, { raw: true }), 'fetch gh https://a.test/ --header "X-A: one two" --header "B: 3"');
+  assert.equal(C.replayLine({ type: 'dialog', urlMatch: 'gh', accept: false, text: 'no' }, { raw: true }), 'dialog gh dismiss --text no');
   assert.equal(C.replayLine({ type: 'eval', urlMatch: 'gh', code: 'a\nb' }), null, 'multiline code has no one-line form');
   for (const msg of [null, undefined, 'snap', {}, { type: 5 }, { type: '__proto__' }, { type: 'constructor' }, { type: 'toString' }, { type: 'eval' }, { type: 'eval', code: 5 }, { type: 'eval', code: 'x', world: true },
     { type: 'wait', js: true }, { type: 'shot', crop: 'z' }, { type: 'emulate', dsf: '2' }, { type: 'fetch', headers: 'x' }, { type: 'upload', files: 'a.txt' }])
-    assert.doesNotThrow(() => C.replayLine(msg), json(msg));
+    assert.doesNotThrow(() => [C.replayLine(msg), C.replayLine(msg, { raw: true })], json(msg));
   for (const type of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) assert.equal(C.replayLine({ type }), null, type);
 });

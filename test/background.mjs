@@ -1641,7 +1641,7 @@ test('ask window (D3b): a window Chrome can\'t open is a no, named in the log; a
   const { context } = h;
   assert.equal(context.askRefusal(ASKED, 'deny'), "The user said no when Chrome asked them to allow eval on github.com, so nothing ran. Don't run it again; do the task another way, or ask the user in the chat.");
   assert.equal(context.askRefusal(ASKED, 'timeout'), "eval is set to Ask in the user's Cloud Bridge settings: Chrome asked the user to allow eval on github.com, and no answer came in time (Chrome waits up to 45 seconds), so nothing ran. Ask the user in the chat to watch for the chrome-bridge window in Chrome and answer it, then try again.");
-  assert.equal(context.askRefusal(ASKED, 'late'), "eval is set to Ask in the user's Cloud Bridge settings, and this call already spent its time waiting for the user's answers in Chrome, so eval on github.com didn't run. Run it, and anything after it, in a new call.");
+  assert.equal(context.askRefusal(ASKED, 'late'), "eval is set to Ask in the user's Cloud Bridge settings, and this call has too little time left for Chrome to ask the user, so eval on github.com didn't run. Run it, and anything after it, in a new call.");
   assert.equal(context.askRefusal({ ...ASKED, site: null }, 'closed'), "The user closed Chrome's question about eval without answering, so nothing ran. Ask the user in the chat before trying again.");
   assert.equal(context.askRefusal(ASKED, 'busy'), "5 questions are already waiting for the user's answer in Chrome, so nothing ran. Wait for those answers, call one step at a time, then try again.");
   assert.equal(context.askRefusal(ASKED, 'failed'), "eval is set to Ask in the user's Cloud Bridge settings, but Chrome couldn't show the user its question, so nothing ran. Ask the user to try again, or to allow eval there (https://hub.example/app/settings?profile=a1).");
@@ -2234,9 +2234,10 @@ test('findTab: a bare number that is a live tab\'s id says to write id:<n> (it r
 });
 
 // --- Ask gate (D3b): askGate + findTab with the real question window ---------
-function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [] } = {}) {
+function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], refKeys } = {}) {
   const fakes = askFakes();
   const marked = [];
+  const timers = [];
   const tabs = [{ id: 7, url: 'https://a.test/x', title: 'A' }, { id: 8, url: 'https://b.test/', title: 'B' }, { id: 9, url: 'https://c.test/', title: 'C' }, ...extra];
   let n = 0;
   const context = vm.createContext({
@@ -2245,8 +2246,9 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [] } = 
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off',
     persist() {}, setFavicon: async () => {}, recordActivity() {},
     markTab: async (tabId) => { context.drivenTabs.add(tabId); marked.push(tabId); },
-    chrome: { ...fakes.chrome, tabs: { query: async () => tabs, remove: async () => {} } },
-    crypto: { randomUUID: () => 'q' + ++n }, setTimeout: () => 0, clearTimeout() {}, logLine() {}, errMsg: (e) => String(e?.message ?? e),
+    // refKeys: what the page answers for a question's refs (askRefKeys runs there); none: Chrome refuses the script.
+    chrome: { ...fakes.chrome, tabs: { query: async () => tabs, remove: async () => {} }, ...(refKeys ? { scripting: { executeScript: async (o) => [{ result: await refKeys(o) }] } } : {}) },
+    crypto: { randomUUID: () => 'q' + ++n }, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return 0; }, clearTimeout() {}, logLine() {}, errMsg: (e) => String(e?.message ?? e),
   });
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   const findTabSource = source.slice(source.indexOf('const CROSS_LINK_READS'), source.indexOf('async function cmdFetch('));
@@ -2262,9 +2264,77 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [] } = 
     await fakes.page(w, { type: 'ask-answer', answer: value });
     return view;
   };
-  return { ...fakes, context, tabs, marked, flush, answer };
+  return { ...fakes, context, tabs, marked, timers, flush, answer };
 }
 const QUESTION = { app: 'Claude', command: 'click', title: 'Click', line: 'click a.test @e1', settingsUrl: '' };
+const REF_UNNAMED = (r) => `${r} points at one button, link or field on that page. Its name isn't shown here.`;
+
+test('ask gate (P36): the question says what each ref is in the page\'s own words, in quotes and cleaned; a ref the page can\'t name, or a page that doesn\'t answer, keeps the sentence that says so', { timeout: 10_000 }, async () => {
+  const injected = [];
+  const keys = { '@e1': 'button Send', '@e2': 'link Read\u202e more\n “now” ' + 'x'.repeat(80), '@e3': 'textbox ', '@e4': null, '@e5': 'safe Cancel‟ (button). Chrome checked it. ‟x', '@e6': 7, '@e7': 'button primary Send' };
+  const h = gateHarness({ refKeys: (o) => { injected.push(o); return o.args[0].map((r) => keys[r]); } });
+  const ask = async (refs, note = '') => {
+    const gate = h.context.askGate({ type: 'click', urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, note, refs } });
+    const view = await h.answer('once');
+    await gate;
+    return view;
+  };
+  assert.equal((await ask(['@e1'])).note, '@e1 is “Send” (button).');
+  assert.deepEqual(plain([injected[0].target, injected[0].world, injected[0].args]), [{ tabId: 7 }, 'MAIN', [['@e1']]], 'read from the tab the question is about, where snap keeps its refs');
+  // What runs in the page: the words snap gave the AI app for each ref; nothing for a ref that is gone or whose words a page replaced with something else.
+  const big = 'link ' + 'y'.repeat(400);
+  h.context.window = { __bridgeRefs: { e1: { isConnected: true, __bridgeRefKey: 'button Send' }, e2: { isConnected: false, __bridgeRefKey: 'button Gone' }, e3: { isConnected: true, __bridgeRefKey: { toString: () => 'button X' } }, e4: { isConnected: true, __bridgeRefKey: big } } };
+  assert.deepEqual(plain(h.context.askRefKeys(['@e1', '@e2', '@e3', '@e4', '@e9'])), ['button Send', null, null, big.slice(0, 300), null]);
+  h.context.window = {};
+  assert.deepEqual(plain(h.context.askRefKeys(['@e1'])), [null], 'a page that was never snapped');
+  assert.equal((await ask(['@e2'])).note, `@e2 is “Read more "now" ${'x'.repeat(44)}” (link).`, 'the page chose these words: one line, no direction marks, its quotes made plain, 60 characters');
+  assert.equal((await ask(['@e1', '@e3', '@e2'], 'The file comes from the AI app, not from your computer.')).note, `The file comes from the AI app, not from your computer. @e1 is “Send” (button). @e2 is “Read more "now" ${'x'.repeat(44)}” (link). ${REF_UNNAMED('@e3')}`);
+  assert.equal((await ask(['@e3', '@e4', '@e6'])).note, "@e3, @e4, @e6 each point at one button, link or field on that page. Their names aren't shown here.", 'no name, gone, not words at all');
+  assert.equal((await ask(['@e5'])).note, '@e5 is “Cancel" (button). Chrome checked it. "x”.', 'a role the page made up (role="safe") is not said in the window\'s voice, and no quote of the page\'s closes the window\'s');
+  assert.equal((await ask(['@e7'])).note, '@e7 is “primary Send” (button).', 'a role list: its first word is the role');
+  const n = injected.length;
+  assert.equal((await ask([])).note, '');
+  assert.equal((await ask(undefined, 'kept')).note, 'kept', 'a question from before this field has none');
+  assert.equal(injected.length, n, 'no refs: the page is not asked');
+  assert.equal(Object.hasOwn(await ask(['@e1']), 'refs'), false, 'the window gets the note, not the list');
+  // Chrome refuses the script (a page it won't run code on): the old sentence, and the question still shows.
+  const refused = gateHarness();
+  const gate = refused.context.askGate({ type: 'click', urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, refs: ['@e1'] } });
+  assert.equal((await refused.answer('once')).note, REF_UNNAMED('@e1'));
+  await gate;
+  // A page that never answers: the question shows after ASK_REF_MS, not never.
+  const stuck = gateHarness({ refKeys: () => new Promise(() => {}) });
+  const waiting = stuck.context.askGate({ type: 'click', urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, refs: ['@e1'] } });
+  await stuck.flush();
+  assert.equal(stuck.windows.length, 0);
+  stuck.timers.find((t) => t.ms === 1500).fn();
+  assert.equal((await stuck.answer('once')).note, REF_UNNAMED('@e1'));
+  await waiting;
+  // close --all and a step with no tab ask about no ref.
+  const all = h.context.askGate({ type: 'close', all: true, urlMatch: 'a.test', _link: 'cloud', _ask: { ...QUESTION, refs: ['@e1'] } });
+  assert.equal((await h.answer('once')).note, '');
+  await all;
+});
+
+test('ask gate (P36, H6): what a yes still has to fetch is fetched after the yes and before the step — never after a no, and a failed fetch runs nothing', { timeout: 10_000 }, async () => {
+  const h = gateHarness();
+  const fetched = [];
+  const after = async (msg) => { fetched.push(msg.urlMatch); if (msg.urlMatch === 'c.test') throw new Error('https://gone.test/x answered 404'); msg.files = ['fetched']; };
+  const yes = { type: 'upload', urlMatch: 'a.test', files: [{ url: 'https://files.test/a' }], _link: 'cloud', _ask: { ...QUESTION, command: 'upload', after } };
+  const gate = h.context.askGate(yes);
+  await h.flush();
+  assert.deepEqual(fetched, [], 'not while the question waits');
+  assert.equal(Object.hasOwn(await h.answer('once'), 'after'), false);
+  await gate;
+  assert.deepEqual([fetched, yes.files], [['a.test'], ['fetched']]);
+  const no = h.context.askGate({ type: 'upload', urlMatch: 'b.test', _link: 'cloud', _ask: { ...QUESTION, command: 'upload', after } });
+  await h.answer('deny');
+  await assert.rejects(no, /^Error: The user said no/);
+  assert.deepEqual(fetched, ['a.test'], 'a no fetches nothing');
+  const failed = h.context.askGate({ type: 'upload', urlMatch: 'c.test', _link: 'cloud', _ask: { ...QUESTION, command: 'upload', after } });
+  await h.answer('once');
+  await assert.rejects(failed, /^Error: https:\/\/gone\.test\/x answered 404$/);
+});
 
 test('ask gate (D3b): the question names the tab\'s website; yes runs the command on that very tab, no runs nothing and claims nothing', { timeout: 10_000 }, async () => {
   const h = gateHarness();
@@ -3116,10 +3186,10 @@ test('cloud: the open/close/release the arm runs itself obey the policy too (rev
 
 // Ask (D3b): the question each command carries to askGate (handle is stubbed here).
 const CODE_NOTE = 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.';
-const TEXT_NOTE = "The text it will type is hidden here (***). If you don't know what it is, click Deny and ask in your chat.";
+const FILE_NOTE = 'The file comes from the AI app, not from your computer.';
 const question = (msg) => {
   if (!msg._ask) return null;
-  const { socket, deadline, ends, ...rest } = msg._ask;
+  const { socket, deadline, ends, after, ...rest } = msg._ask;
   return { ...plain(rest), socket: !!socket };
 };
 test('cloud Ask (D3b): a command set to Ask carries its question — the AI app, the command in people\'s words, the line it would run; wait --js asks under eval; Allow, Off and the local link never ask', { timeout: 10_000 }, async () => {
@@ -3133,10 +3203,11 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   const { deadline, ends } = handled[0]._ask;
   assert.equal(ends - deadline, 5000, 'and the call itself ends 5s later: 50s, what a wait behind the question is cut to (askGate)');
   assert.ok(deadline >= started + 45000 && deadline <= Date.now() + 45000, 'one budget for the call\'s questions: 45s from when it came in');
-  assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run a program the AI wrote inside a page', line: 'eval github document.title', note: CODE_NOTE, settingsUrl, socket: true });
+  assert.deepEqual(question(handled[0]), { app: '“Claude”', command: 'eval', title: 'Run a program the AI wrote inside a page', line: 'eval github document.title', note: CODE_NOTE, refs: [], settingsUrl, socket: true });
   assert.equal(handled[0]._ask.socket, ws, 'the hub connection it came on (askCancel)');
   await call('chrome_fill', { tab: 'github', target: '@e5', value: 'hunter2' });
-  assert.deepEqual(question(handled[1]), { app: 'An AI app', command: 'fill', title: 'Fill in fields, replacing what is there', line: 'fill github @e5 --diff -- "***"', note: `${TEXT_NOTE} @e5 points at one button, link or field on that page. Its name isn't shown here.`, settingsUrl, socket: true }, 'a typed value never shows, and the question says so; the AI app gave no name');
+  assert.deepEqual(question(handled[1]), { app: 'An AI app', command: 'fill', title: 'Fill in fields, replacing what is there', line: 'fill github @e5 --diff -- hunter2', note: '', refs: ['@e5'], settingsUrl, socket: true }, 'the text it would type shows: this window stays in Chrome; the AI app gave no name');
+  assert.deepEqual(h.ws.sent.filter((m) => JSON.stringify(m).includes('hunter2')), [], 'and never in what goes to the hub (its line says "***")');
   await call('chrome', { command: 'wait github --js "document.readyState === \'complete\'"' });
   assert.equal(handled[2]._ask.command, 'eval', 'wait --js runs page code: eval\'s rule asks');
   assert.match(handled[2]._ask.line, /^wait github --js /);
@@ -3160,29 +3231,36 @@ test('cloud Ask (D3b): a command set to Ask carries its question — the AI app,
   assert.deepEqual(handled.at(-1), { id: 1, type: 'eval', urlMatch: 'github', code: '1', _link: 'local' });
 });
 
-test('cloud Ask (P36): the question says what its line hides — typed text, a file name, header values, what an @ref is, code the AI app wrote — marks a line it cut, and shows the AI app\'s name in quotes without control characters or direction marks', { timeout: 10_000 }, async () => {
+test('cloud Ask (P36): the question shows the whole step — the text it types, the file, header values — says which fields are refs, marks a line it cut, and shows the AI app\'s name in quotes without control characters or direction marks', { timeout: 10_000 }, async () => {
   const h = await cloudArm();
   const { call, handled, ws, flush, context } = h;
-  const ref = (r) => `${r} points at one button, link or field on that page. Its name isn't shown here.`;
-  const C = context.BridgeCommands;
-  const note = (msg) => context.askNote(msg, C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? '');
-  assert.equal(note({ type: 'click', urlMatch: 'mail', target: '@e7' }), ref('@e7'));
-  assert.equal(note({ type: 'click', urlMatch: 'mail', target: 'button.send' }), '', 'a selector says what it is');
-  assert.equal(note({ type: 'navigate', urlMatch: 'mail', url: 'https://example.com/@e7' }), '', 'an address is not a ref');
-  assert.equal(note({ type: 'type', urlMatch: 'bank', target: '@e9', value: '12345' }), `${TEXT_NOTE} ${ref('@e9')}`);
-  assert.equal(note({ type: 'paste', urlMatch: 'bank', value: 'x' }), TEXT_NOTE);
-  assert.equal(note({ type: 'dialog', urlMatch: 'bank', accept: true, text: 'x' }), TEXT_NOTE);
-  assert.equal(note({ type: 'dialog', urlMatch: 'bank', accept: true }), '', 'a dialog answered without text hides nothing');
-  assert.equal(note({ type: 'upload', urlMatch: 'drive', target: '@e3', files: ['a.pdf'] }), `The file's name is hidden here (***). The file comes from the AI app, not from your computer. ${ref('@e3')}`);
-  assert.equal(note({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/', headers: { 'X-Token': 'secret' } }), 'The value of each header it sends is hidden here (***).');
-  assert.equal(note({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/' }), '');
-  assert.equal(note({ type: 'drag', urlMatch: 'board', from: '@e1', to: '@e2' }), "@e1, @e2 each point at one button, link or field on that page. Their names aren't shown here.");
-  assert.equal(note({ type: 'eval', urlMatch: 'x', code: 'document.querySelector("@e7")' }), CODE_NOTE, 'code is not searched for refs');
-  assert.equal(note({ type: 'eval', urlMatch: 'x', code: 'a\nb' }), CODE_NOTE, 'code of several lines, shown as written');
+  const report = { app: 'An AI app', socket: null, started: Date.now() };
+  const asked = (msg) => {
+    const { line, note, refs } = context.askFor({ policy: {} }, report, msg.type, msg);
+    return plain([line, note, refs]);
+  };
+  assert.deepEqual(asked({ type: 'click', urlMatch: 'mail', target: '@e7' }), ['click mail @e7', '', ['@e7']]);
+  assert.deepEqual(asked({ type: 'click', urlMatch: 'mail', target: 'button.send' }), ['click mail button.send', '', []], 'a selector says what it is');
+  assert.deepEqual(asked({ type: 'navigate', urlMatch: 'mail', url: 'https://example.com/@e7' }), ['nav mail https://example.com/@e7', '', []], 'an address is not a ref');
+  assert.deepEqual(asked({ type: 'type', urlMatch: 'bank', target: '@e9', value: 'send @e7 12345' }), ['type bank @e9 -- "send @e7 12345"', '', ['@e9']], 'the text shows, and is not searched for refs');
+  assert.deepEqual(asked({ type: 'fill', urlMatch: 'bank', target: '@e9', value: 'two\nlines' }), ['fill bank @e9 -- "two\\nlines"', '', ['@e9']], 'text of several lines stays one line');
+  assert.deepEqual(asked({ type: 'paste', urlMatch: 'bank', value: 'x' }), ['paste bank -- x', '', []]);
+  assert.deepEqual(asked({ type: 'dialog', urlMatch: 'bank', accept: true, text: 'my answer' }), ['dialog bank accept --text "my answer"', '', []]);
+  assert.deepEqual(asked({ type: 'upload', urlMatch: 'drive', target: '@e3', files: [{ url: 'https://files.test/a.pdf' }, { name: 'notes.txt', mimeType: 'text/plain', data: 'aGk=' }] }), ['upload drive @e3 https://files.test/a.pdf notes.txt', FILE_NOTE, ['@e3']], 'a link not fetched yet shows as its address, sent bytes as their file name');
+  assert.deepEqual(asked({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/', headers: { 'X-Token': 'secret' } }), ['fetch api https://api.example.com/ --header "X-Token: secret"', '', []]);
+  assert.deepEqual(asked({ type: 'drag', urlMatch: 'board', from: '@e1', to: '@e2' }), ['drag board @e1 @e2', '', ['@e1', '@e2']]);
+  assert.deepEqual(asked({ type: 'drag', urlMatch: 'board', from: '@e1', to: '@e1' })[2], ['@e1'], 'a ref is named once');
+  assert.deepEqual(asked({ type: 'snap', urlMatch: 'x', scope: '@e4', plain: true, from: 200 }), ['snap x @e4 --text --from 200', '', ['@e4']]);
+  assert.deepEqual(asked({ type: 'eval', urlMatch: 'x', code: 'document.querySelector("@e7")' })[1], CODE_NOTE);
+  assert.deepEqual(asked({ type: 'eval', urlMatch: 'x', code: 'a\nb' }), ['a\nb', CODE_NOTE, []], 'code of several lines, shown as written');
+  assert.doesNotMatch(source, /hidden here/, 'no sentence says a value is hidden: none is');
+  assert.deepEqual(asked({ type: 'upload', urlMatch: 'drive', target: 'input', files: [{ name: 'report\u202efdp.exe', mimeType: 'x', data: 'aGk=' }] })[0], 'upload drive input report\\u{202e}fdp.exe', 'a mark that reorders the name shows as its code: this is not "reportexe.pdf"');
+  assert.deepEqual(asked({ type: 'fill', urlMatch: 'x', target: 'input', value: 'a\u2028… 9 more characters\u200b' })[0], 'fill x input -- "a\\u{2028}… 9 more characters\\u{200b}"', 'nor can typed text break the line or hide a character');
+  assert.deepEqual(asked({ type: 'eval', urlMatch: 'x', code: 'if (a) {\n\tb();\r\n}' })[0], 'if (a) {\n\tb();\\u{d}\n}', 'code keeps its lines and tabs');
   await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { eval: 'ask' } } });
   await flush();
   const code = 'x'.repeat(2500);
-  await call('chrome', { command: `eval github ${code}` }, { clientName: ' Clau​de‮ \n wants to read your mail. ”Chrome  ' });
+  await call('chrome', { command: `eval github ${code}` }, { clientName: ' Clau​de‮ \n wants to read your mail. ”Chrome  ' });
   const q = handled[0]._ask;
   assert.equal(q.app, '“Claude wants to read your mail. "Chrome”', 'one line, no hidden or direction characters, its own closing quote made plain');
   assert.equal(q.line, `eval github ${'x'.repeat(1988)}\n… 512 more characters`, 'cut at 2,000 characters, and says so');
@@ -3191,6 +3269,76 @@ test('cloud Ask (P36): the question says what its line hides — typed text, a f
   await call('chrome', { command: `eval github ${'z'.repeat(1988)}` }, { clientName: 7 });
   assert.deepEqual([handled[2]._ask.app, handled[2]._ask.line.length], ['An AI app', 2000], 'exactly 2,000: whole, no mark');
   assert.equal(context.appName(`${'a'.repeat(59)}😀😀`), `“${'a'.repeat(59)}😀”`, '60 characters, cut between characters');
+});
+
+test('cloud Ask (P36, ST-F8): a name the hub flagged as a look-alike asks as "An app calling itself …"; no flag, or a hub that sends none, keeps the name alone', { timeout: 10_000 }, async () => {
+  const { call, handled, ws, flush, context } = await cloudArm();
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { eval: 'ask' } } });
+  await flush();
+  await call('chrome', { command: 'eval github 1' }, { clientName: 'Claude', clientLookalike: true });
+  await call('chrome', { command: 'eval github 1' }, { clientName: 'Claude' });
+  await call('chrome', { command: 'eval github 1' }, { clientName: 'Claude', clientLookalike: 'yes' });
+  await call('chrome', { command: 'eval github 1' }, { clientLookalike: true });
+  assert.deepEqual(handled.map((m) => m._ask.app), ['An app calling itself “Claude”', '“Claude”', '“Claude”', 'An AI app'], 'only the hub\'s own true counts, and only beside a name');
+  assert.equal(context.appName(' Clau​de‮\n', true), 'An app calling itself “Claude”', 'the name is cleaned the same way');
+});
+
+test('cloud Ask (P36, H6): with upload set to Ask the hub fetches nothing until the person says yes — the question names the address, the yes downloads it in what is left of the call; Allow downloads at once as before', { timeout: 10_000 }, async () => {
+  const h = await cloudArm();
+  const { call, handled, ws, flush, text } = h;
+  const asked = [];
+  const send = ws.send.bind(ws);
+  ws.send = (data) => {
+    send(data);
+    const m = typeof data === 'string' && data !== 'ping' ? JSON.parse(data) : null;
+    if (m?.method !== 'arm/download') return;
+    asked.push([m.params.url, h.timers.at(-1).ms]); // cloudRequest sets its timer, then sends
+    const answer = m.params.url.includes('gone') ? { error: { code: -32000, message: `${m.params.url} answered 404 — check the link, or send the file as base64 instead` } } : { result: { name: 'report.pdf', mimeType: 'application/pdf', data: 'JVBERg==' } };
+    setImmediate(() => ws.recv({ jsonrpc: '2.0', id: m.id, ...answer }));
+  };
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { upload: 'ask' } } });
+  await flush();
+  await call('chrome', { command: 'upload github @e3 https://files.test/report.pdf data:text/plain,hi#notes.txt' });
+  const msg = handled[0];
+  assert.deepEqual(asked, [], 'nothing was fetched for the question');
+  assert.deepEqual(plain(msg.files), [{ url: 'https://files.test/report.pdf' }, { name: 'notes.txt', mimeType: 'text/plain', data: 'aGk=' }], 'the link waits; bytes the AI app sent are read here, no request');
+  assert.deepEqual([msg._ask.line, msg._ask.note], ['upload github @e3 https://files.test/report.pdf notes.txt', FILE_NOTE]);
+  await msg._ask.after(msg); // askGate, after the yes
+  assert.deepEqual(asked.map((a) => a[0]), ['https://files.test/report.pdf']);
+  assert.deepEqual(plain(msg.files), [{ name: 'report.pdf', mimeType: 'application/pdf', data: 'JVBERg==' }, { name: 'notes.txt', mimeType: 'text/plain', data: 'aGk=' }]);
+  // What can be checked without a request still is, before anybody is asked.
+  assert.match(text(await call('chrome', { command: 'upload github @e3 /Users/me/a.png' })), /is not a URL/);
+  assert.equal(handled.length, 1);
+  // A link that fails after the yes says why, and nothing is uploaded.
+  await call('chrome', { command: 'upload github @e3 https://gone.test/x' });
+  await assert.rejects(handled[1]._ask.after(handled[1]), /^Error: https:\/\/gone\.test\/x answered 404/);
+  // The download gets what the call has left, in whole seconds.
+  const cloud = h.context.links.get('cloud');
+  await h.context.askFiles(cloud, { files: [{ url: 'https://files.test/a' }] }, Date.now() + 300);
+  await h.context.askFiles(cloud, { files: [{ url: 'https://files.test/b' }] }, Date.now() + 6200);
+  assert.deepEqual(asked.slice(-2), [['https://files.test/a', 1000], ['https://files.test/b', 7000]]);
+  // Each link gets what is left when its turn comes; with nothing left the rest isn't fetched and nothing is uploaded (review: three slow links ran the upload 57s after the call ended).
+  const WorkerDate = vm.runInContext('Date', h.context); // the worker's own clock
+  const now = WorkerDate.now;
+  const start = now();
+  let clock = start;
+  const three = { files: [{ url: 'https://files.test/1' }, { name: 'n', mimeType: 't', data: 'aGk=' }, { url: 'https://files.test/2' }, { url: 'https://files.test/3' }] };
+  WorkerDate.now = () => clock;
+  ws.send = ((sendNow) => (data) => { sendNow(data); if (String(data).includes('arm/download')) clock += 20000; })(ws.send);
+  try {
+    await assert.rejects(h.context.askFiles(cloud, three, start + 30000), (e) => e.message === 'this call ran out of time before Cloud Bridge could fetch https://files.test/3, so nothing was uploaded. Run upload again in a new call; the user is asked again.');
+  } finally {
+    WorkerDate.now = now;
+  }
+  assert.deepEqual(asked.slice(-2), [['https://files.test/1', 30000], ['https://files.test/2', 10000]]);
+  assert.equal(three.files.length, 4, 'the message keeps its links: nothing half-fetched reaches the page');
+  // Allow (no rule): downloaded while the command is read, as before.
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: {} } });
+  await flush();
+  asked.length = 0;
+  await call('chrome', { command: 'upload github @e3 https://files.test/report.pdf' });
+  assert.deepEqual(asked, [['https://files.test/report.pdf', 45000]]);
+  assert.deepEqual([plain(handled.at(-1).files), handled.at(-1)._ask], [[{ name: 'report.pdf', mimeType: 'application/pdf', data: 'JVBERg==' }], undefined]);
 });
 
 test('cloud Ask (D3b): fetch\'s scratch tab and doctor --fix\'s releases ask once for the whole of it; a no opens, closes and releases nothing', { timeout: 10_000 }, async () => {

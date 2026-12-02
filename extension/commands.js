@@ -918,6 +918,9 @@
     return /[\s'"#\\]/.test(s) || /^--/.test(s) ? JSON.stringify(s) : s;
   };
   const D = (m) => (m.diff ? ' --diff' : '');
+  // A value a replay line hides. raw: as written — only for a line that stays
+  // on this computer (the question an Ask rule shows, replayLine's raw).
+  const V = (raw, v) => (raw ? shellq(v ?? '') : '"***"');
   // REPLAY mirrors the flag parsers (parse() above, cli.mjs run()) flag-for-
   // flag — an unmirrored flag is silently dropped from history --batch
   // replays. Every formatter is total over ANY parsed /cmd body, not just
@@ -941,7 +944,7 @@
     // A prompt answer can be a password, one-time code, or recovery token. It
     // must not be retained in a replay export any more than text typed into a
     // field; the command is commented out by replayLine below.
-    dialog: (m) => `dialog ${shellq(m.urlMatch)} ${m.accept ? 'accept' : 'dismiss'}${m.text ? ' --text "***"' : ''}`,
+    dialog: (m, raw) => `dialog ${shellq(m.urlMatch)} ${m.accept ? 'accept' : 'dismiss'}${m.text ? ' --text ' + V(raw, m.text) : ''}`,
     // fill/type: flags first, then the '--' separator, then the value — a value
     // starting with '--' (dev.to front-matter) would otherwise die on the
     // fill parser's stray-flag scan at replay. The VALUE ITSELF IS REDACTED:
@@ -949,7 +952,7 @@
     // can be secrets (server.log's display line never had them — the ring
     // shouldn't either). replayLine emits these as `# secret ·` comments so a
     // replay skips the step instead of typing literal stars.
-    fill: (m) => `fill ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)} -- "***"`,
+    fill: (m, raw) => `fill ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)} -- ${V(raw, m.value)}`,
     // clear: the #34 emptier — a replay without it APPENDS where the recorded
     // session REPLACED. activate: the #33 hidden-tab companion of a --trusted
     // click; without it the replayed click hits the hidden-tab refusal. Both
@@ -957,23 +960,27 @@
     // comment warns fails silently): the commands ran fine and silently
     // dropped out of every history --batch export.
     clear: (m) => `clear ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)}`,
-    type: (m) => `type ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)} -- "***"`,
+    type: (m, raw) => `type ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)} -- ${V(raw, m.value)}`,
     // A clipboard-mode replay would read whatever sensitive content happens to
     // be on the clipboard later. Treat BOTH paste modes as non-replayable.
-    paste: (m) => `paste ${shellq(m.urlMatch)}${m.target ? ' ' + shellq(m.target) : ''}${m.html ? ' --html' : ''}${D(m)} -- "***"`,
+    paste: (m, raw) => `paste ${shellq(m.urlMatch)}${m.target ? ' ' + shellq(m.target) : ''}${m.html ? ' --html' : ''}${D(m)} -- ${V(raw, m.value)}`,
     press: (m) => `press ${shellq(m.urlMatch)} ${shellq(m.key)}${m.target ? ' ' + shellq(m.target) : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     hover: (m) => `hover ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     scroll: (m) => `scroll ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)}`,
     // Absolute paths and filenames are local sensitive data; never preserve
-    // them in a durable replay file.
-    upload: (m) => `upload ${shellq(m.urlMatch)} ${shellq(m.target)} "***"${m.chooser ? ' --chooser' : ''}${D(m)}`,
+    // them in a durable replay file. raw: each file as the caller gave it — a
+    // path, the address of one not downloaded yet ({url}), else its name.
+    upload: (m, raw) =>
+      `upload ${shellq(m.urlMatch)} ${shellq(m.target)} ${
+        (raw && Array.isArray(m.files) && m.files.map((f) => shellq(typeof f === 'string' ? f : (f?.url ?? f?.name ?? ''))).join(' ')) || '"***"'
+      }${m.chooser ? ' --chooser' : ''}${D(m)}`,
     // --csrf replays honestly (the token is derived extension-side per run —
     // that's its point). --header VALUES are redacted like fill values: a
     // csrf-token or Authorization header is the same class of secret, and the
     // line is commented out (secret below) so a replay skips the step.
-    fetch: (m) =>
+    fetch: (m, raw) =>
       `fetch ${shellq(m.urlMatch)} ${shellq(m.url)}${m.csrf ? ' --csrf' : ''}${
-        m.headers && typeof m.headers === 'object' ? Object.keys(m.headers).map((k) => ` --header ${shellq(k + ': ***')}`).join('') : ''
+        m.headers && typeof m.headers === 'object' ? Object.keys(m.headers).map((k) => ` --header ${shellq(k + ': ' + (raw ? m.headers[k] : '***'))}`).join('') : ''
       }`,
     ask: (m) => `ask ${shellq(m.urlMatch)} ${shellq(m.question)}`,
     // --js follows eval's rules: multiline/non-string code can't be one batch line.
@@ -1028,18 +1035,21 @@
   // one (fill/type/paste values, a dialog answer, upload files, fetch header
   // values: a replay must skip the step, not type "***"), and extreload
   // (mid-batch it restarts the worker out from under the later lines).
-  // profile: the --profile word to lead with ('' = none).
-  function replayLine(msg, { ok = true, profile = '' } = {}) {
+  // profile: the --profile word to lead with ('' = none). raw: nothing hidden
+  // and no comment for it — the line an Ask rule shows the person in Chrome,
+  // which never leaves the computer; never for a line that is kept or sent.
+  function replayLine(msg, { ok = true, profile = '', raw = false } = {}) {
     // Own-key only: REPLAY is a plain object, so a type of '__proto__'
     // resolves to Object.prototype (not callable) and 'constructor'/'toString'
     // to builtins that would emit a garbage '[object Object]' line.
-    const line = msg && typeof msg === 'object' && typeof msg.type === 'string' && Object.hasOwn(REPLAY, msg.type) ? REPLAY[msg.type](msg) : null;
+    const line = msg && typeof msg === 'object' && typeof msg.type === 'string' && Object.hasOwn(REPLAY, msg.type) ? REPLAY[msg.type](msg, raw === true) : null;
     if (line == null) return null;
     const prof = profile ? `--profile ${profile} ` : '';
     const secret =
-      ['fill', 'type', 'paste', 'upload'].includes(msg.type) ||
-      (msg.type === 'dialog' && !!msg.text) ||
-      (msg.type === 'fetch' && !!msg.headers && typeof msg.headers === 'object' && Object.keys(msg.headers).length > 0);
+      raw !== true &&
+      (['fill', 'type', 'paste', 'upload'].includes(msg.type) ||
+        (msg.type === 'dialog' && !!msg.text) ||
+        (msg.type === 'fetch' && !!msg.headers && typeof msg.headers === 'object' && Object.keys(msg.headers).length > 0));
     return !ok ? `# failed · ${prof}${line}`
       : secret ? `# secret · ${prof}${line}`
       : msg.type === 'extreload' ? `# worker-restart · ${prof}${line}`

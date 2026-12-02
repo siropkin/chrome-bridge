@@ -796,17 +796,36 @@ function cloudDataFile(token) {
   if (data.length * 0.75 > CLOUD_UPLOAD_MAX) throw new Error(tooBig(data.length * 0.75));
   return { name: name.replace(/[\\/]/g, '_'), mimeType, data };
 }
-function cloudIo(link) {
+// One upload file the hub downloads; ms: the time it gets (cloudRequest's own when not given).
+async function cloudDownload(link, url, ms) {
+  const file = await cloudRequest(link, 'arm/download', { url }, ms);
+  if (!file || typeof file.data !== 'string' || typeof file.name !== 'string') throw new Error('Cloud Bridge sent back no file for ' + url);
+  if (file.data.length * 0.75 > CLOUD_UPLOAD_MAX) throw new Error(tooBig(file.data.length * 0.75));
+  return { name: file.name, mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream', data: file.data };
+}
+// askFirst: upload is set to Ask, so a link stays {url} until the person says
+// yes (askFiles downloads it then). Before that the hub went to an address the
+// AI app chose with nobody asked, and a slow file used up the question's time.
+function cloudIo(link, askFirst) {
   return {
     async resolveFile(token) {
       if (/^data:/i.test(token)) return cloudDataFile(token);
       if (!/^https?:\/\//i.test(token)) throw new Error(`${token} is not a URL. ${CLOUD_FILE_HELP}`);
-      const file = await cloudRequest(link, 'arm/download', { url: token });
-      if (!file || typeof file.data !== 'string' || typeof file.name !== 'string') throw new Error('Cloud Bridge sent back no file for ' + token);
-      if (file.data.length * 0.75 > CLOUD_UPLOAD_MAX) throw new Error(tooBig(file.data.length * 0.75));
-      return { name: file.name, mimeType: typeof file.mimeType === 'string' ? file.mimeType : 'application/octet-stream', data: file.data };
+      return askFirst ? { url: token } : cloudDownload(link, token);
     },
   };
+}
+// After the yes to an upload (askGate): the links its question named, each
+// downloaded in what is then left of the call — past that its AI app has
+// stopped waiting, and the upload would run unseen.
+async function askFiles(link, msg, ends) {
+  const files = [];
+  for (const f of msg.files) {
+    const left = ends - Date.now();
+    if (typeof f?.url === 'string' && left <= 0) throw new Error(`this call ran out of time before Cloud Bridge could fetch ${f.url}, so nothing was uploaded. Run upload again in a new call; the user is asked again.`);
+    files.push(typeof f?.url === 'string' ? await cloudDownload(link, f.url, Math.ceil(left / 1000) * 1000) : f);
+  }
+  msg.files = files;
 }
 
 // fetch --out / net --har over the cloud: there is no disk here, so the hub
@@ -843,44 +862,46 @@ function policyRefusal(link, name) {
   const where = link.policy?.settingsUrl ? ` (${link.policy.settingsUrl})` : '';
   return `${name} is turned off for this Chrome profile in the user's Cloud Bridge settings, so nothing ran. Do the task without it, or ask the user to allow it there${where}.`;
 }
-// The AI app's name as a question shows it: one line, with no control
-// characters or direction marks (they reorder or reword the sentence around
-// it), and in quotes, so the app's own words can't pass for the window's. Cut
-// by character, so the cut never leaves half of one.
-function appName(raw) {
-  const line = typeof raw === 'string' ? raw.replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/[“”]/g, '"').trim() : '';
-  const name = [...line].slice(0, 60).join('').trim();
-  return name ? `“${name}”` : 'An AI app';
+// Who a question says is asking: the name the AI app gave itself, in quotes
+// (askQuote), or "An AI app" for one that gave none. lookalike: the hub saw
+// that name claim Claude or ChatGPT while access went somewhere else (its
+// approval page warned once; the question says so every time).
+function appName(raw, lookalike) {
+  const name = askQuote(raw);
+  return !name ? 'An AI app' : lookalike ? `An app calling itself ${name}` : name;
 }
-// What the question says under its line: what that line hides or can't say.
-// The line is the Activity page's, so typed text, file names and header values
-// are "***" and a target is its @ref.
-function askNote(msg, line) {
-  const code = msg.type === 'eval' || (msg.type === 'wait' && msg.js != null);
-  const refs = code ? [] : [...new Set(line.match(/(?<![^\s"])@e\d+\b/g))];
-  return [
-    code && 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.',
-    (['fill', 'type', 'paste'].includes(msg.type) || (msg.type === 'dialog' && msg.text)) && "The text it will type is hidden here (***). If you don't know what it is, click Deny and ask in your chat.",
-    msg.type === 'upload' && "The file's name is hidden here (***). The file comes from the AI app, not from your computer.",
-    msg.type === 'fetch' && line.includes(': ***') && 'The value of each header it sends is hidden here (***).',
-    refs.length === 1 && `${refs[0]} points at one button, link or field on that page. Its name isn't shown here.`,
-    refs.length > 1 && `${refs.join(', ')} each point at one button, link or field on that page. Their names aren't shown here.`,
-  ].filter(Boolean).join(' ');
+// What the question says under its line, by the step: what the line can't say.
+function askNote(msg) {
+  if (msg.type === 'eval' || (msg.type === 'wait' && msg.js != null)) return 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.';
+  if (msg.type === 'upload') return 'The file comes from the AI app, not from your computer.';
+  return '';
+}
+// The @refs a step points at (askGate reads their names from the page), from
+// the message's own fields: text it types or code it runs is never searched.
+function askRefs(msg) {
+  return [...new Set([msg.target, msg.from, msg.to, msg.scope, msg.selector].filter((v) => typeof v === 'string' && /^@e\d+$/.test(v)))];
 }
 // The question for a command set to Ask (askUser shows it): the AI app asking,
-// what the command does in people's words, the line it would run — typed
-// values "***" as on the Activity page, page code as written, a mark when it is
-// cut — one note on what the line hides (askNote), and where the rules change.
-// askGate adds the website once the tab is known. It belongs to its call: the connection the call came on (closed: nobody to tell, so no
+// what the command does in people's words, the line it would run, one note
+// (askNote), its refs, and where the rules change. The line is the whole of it
+// — the text it types, the file it uploads, header values — unlike the line the
+// hub gets ("***"): this window never leaves the computer. Page code is shown
+// as written, and a line that is cut says by how much. askGate adds the website
+// and what each ref is once the tab is known. after: what a yes still has to
+// fetch (an upload's links). It belongs to its call: the connection the call came on (closed: nobody to tell, so no
 // question), and one budget of ASK_MS from the call's start for all its
 // questions — a batch's later step can't be allowed after its AI app gave up.
 const ASK_LINE_MAX = 2000;
 function askFor(link, report, name, msg) {
   const C = globalThis.BridgeCommands;
-  const line = String(C.replayLine(msg, { ok: true })?.replace(/^# secret · /, '') ?? msg.code ?? msg.js ?? '');
+  // Characters that show as nothing, reorder the text around them or break the
+  // line (a file named report<U+202E>fdp.exe reads "reportexe.pdf") show as their code.
+  const line = String(C.replayLine(msg, { raw: true }) ?? msg.code ?? msg.js ?? '').replace(/[\p{Cf}\p{Zl}\p{Zp}]|(?![\n\t])\p{Cc}/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
   const more = line.length - ASK_LINE_MAX;
   const shown = more > 0 ? `${line.slice(0, ASK_LINE_MAX)}\n… ${more} more character${more === 1 ? '' : 's'}` : line;
-  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg, line), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS, ends: report.started + CLOUD_CALL_MS };
+  const ends = report.started + CLOUD_CALL_MS;
+  const after = msg.type === 'upload' ? (sent) => askFiles(link, sent, ends) : null;
+  return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg), refs: askRefs(msg), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS, ends, after };
 }
 // The hub's rules for this profile (decision d3-design): per-command 'off' (or
 // 'ask'), websites the user blocked (each with its subdomains), and the page
@@ -959,8 +980,9 @@ async function cloudMessage(link, s, data) {
   if (msg.method === 'tools/list') return reply({ result: { tools: CLOUD_TOOLS() } });
   if (msg.method === 'tools/call') {
     const { name, arguments: args, _meta: meta } = msg.params || {};
-    // app: who a question in Chrome says is asking (the name the user allowed the AI app under).
-    const app = appName(meta?.clientName);
+    // app: who a question in Chrome says is asking (the name the user allowed the AI app under,
+    // and the hub's flag for a name that looks like another app's).
+    const app = appName(meta?.clientName, meta?.clientLookalike === true);
     // socket + started: a question belongs to this call — the connection it came
     // on, and the time it has left (askUser).
     const report = { command: null, site: null, steps: [], batch: false, app, socket: s, started: Date.now() };
@@ -1148,11 +1170,12 @@ async function cloudArgv(link, argv, report) {
     if (entry.scope !== 'browser') return cloudText(`${entry.name} manages the user's local chrome-bridge install; it isn't available through Cloud Bridge.`, true);
     // shot's <out> is a file on the CLI's disk; the cloud returns the image, so the name is optional.
     if (entry.name === 'shot' && argv[1] && (argv[2] === undefined || argv[2].startsWith('-'))) argv = [argv[0], argv[1], 'shot.png', ...argv.slice(2)];
-    // Policy before parse: parse downloads upload files, and an Off command must not fetch anything.
+    // Policy before parse: parse downloads upload files, and an Off command must not fetch anything
+    // (one set to Ask fetches after the yes: cloudIo).
     const early = policyRefusal(link, entry.name);
     if (early) return cloudText(early, true);
     // No stdin or clipboard here: parse names the alternative. A wait gets what is left of its call.
-    parsed = await C.parse(argv, { ...cloudIo(link), waitMax: Math.max(1000, CLOUD_CALL_MS - (Date.now() - report.started)) });
+    parsed = await C.parse(argv, { ...cloudIo(link, policyRule(link, entry.name) === 'ask'), waitMax: Math.max(1000, CLOUD_CALL_MS - (Date.now() - report.started)) });
     // wait --js runs page code like eval, so eval's rule covers it too.
     const ruled = parsed.name === 'wait' && parsed.msg.js ? 'eval' : parsed.name;
     const refused = ruled !== parsed.name ? policyRefusal(link, ruled) : null;
@@ -5810,6 +5833,7 @@ const askQueue = [];
 // q: { app, command, title, site, line, note, settingsUrl, socket, deadline } — site
 // null when the step acts on no single website; socket: the hub connection its
 // call came on; deadline: when the call's time for questions runs out (askFor).
+// askGate's own (refs, after) never reach the window.
 // Answers 'once' | 'deny' | 'timeout' | 'closed' | 'busy' | 'failed' | 'gone' | 'late'.
 function askUser(q) {
   // Closed: the hub already told the AI app the call failed — a yes would run unseen.
@@ -5901,13 +5925,57 @@ chrome.tabs
   })
   .catch(() => {});
 
+// A name that isn't this window's own words — the AI app's, a button's from
+// the page — as a question shows it: one line, with no control characters or
+// direction marks (they reorder or reword the sentence around it), and in
+// quotes — its own, of any shape, made plain — so it can't pass for the
+// window's words. Cut by character, so the cut never leaves half of one. ''
+// when nothing visible is left.
+function askQuote(raw) {
+  const line = typeof raw === 'string' ? raw.replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').replace(/[“”„‟″‶〝〞〟＂«»]/g, '"').trim() : '';
+  const name = [...line].slice(0, 60).join('').trim();
+  return name ? `“${name}”` : '';
+}
+// Runs in the page, in the world where snap keeps its refs; self-contained.
+// What snap called each ref ("button Send"), or null for one that is gone.
+function askRefKeys(refs) {
+  return refs.map((r) => {
+    const el = window.__bridgeRefs?.[r.slice(1)];
+    return el?.isConnected && typeof el.__bridgeRefKey === 'string' ? el.__bridgeRefKey.slice(0, 300) : null;
+  });
+}
+// What a question says about the refs in its line: each one's own words on the
+// page, as the last snap gave them to the AI app. The page chose those words,
+// so they show in quotes after the window's own; what kind of thing it is shows
+// only when it is one of ASK_ROLES (a page's role="safe" is not the window's
+// word). A ref the page can't name — gone, nameless, or a page that doesn't
+// answer in ASK_REF_MS — keeps the sentence that says so.
+const ASK_REF_MS = 1500;
+const ASK_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'switch', 'combobox', 'option', 'slider', 'file', 'tab', 'menuitem', 'heading', 'img', 'list', 'listitem', 'table', 'form', 'dialog', 'frame', 'label', 'container']);
+async function askRefNote(tabId, refs) {
+  if (!refs?.length) return '';
+  const read = (async () => (await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: askRefKeys, args: [refs] }))?.[0]?.result)().catch(() => null);
+  const keys = (await Promise.race([read, new Promise((r) => setTimeout(r, ASK_REF_MS))])) || [];
+  const said = refs.map((ref, i) => {
+    const [role, ...words] = typeof keys[i] === 'string' ? keys[i].split(' ') : [];
+    const name = askQuote(words.join(' '));
+    return name ? `${ref} is ${name}${ASK_ROLES.has(role) ? ` (${role})` : ''}.` : null;
+  });
+  const rest = refs.filter((_, i) => !said[i]);
+  return [
+    ...said.filter(Boolean),
+    rest.length === 1 && `${rest[0]} points at one button, link or field on that page. Its name isn't shown here.`,
+    rest.length > 1 && `${rest.join(', ')} each point at one button, link or field on that page. Their names aren't shown here.`,
+  ].filter(Boolean).join(' ');
+}
+
 // What the AI app is told when the answer isn't yes.
 function askRefusal(q, answer) {
   const what = q.command + (q.site ? ' on ' + q.site : '');
   const set = `${q.command} is set to Ask in the user's Cloud Bridge settings`;
   if (answer === 'deny') return `The user said no when Chrome asked them to allow ${what}, so nothing ran. Don't run it again; do the task another way, or ask the user in the chat.`;
   if (answer === 'timeout') return `${set}: Chrome asked the user to allow ${what}, and no answer came in time (Chrome waits up to 45 seconds), so nothing ran. Ask the user in the chat to watch for the chrome-bridge window in Chrome and answer it, then try again.`;
-  if (answer === 'late') return `${set}, and this call already spent its time waiting for the user's answers in Chrome, so ${what} didn't run. Run it, and anything after it, in a new call.`;
+  if (answer === 'late') return `${set}, and this call has too little time left for Chrome to ask the user, so ${what} didn't run. Run it, and anything after it, in a new call.`;
   if (answer === 'closed') return `The user closed Chrome's question about ${what} without answering, so nothing ran. Ask the user in the chat before trying again.`;
   if (answer === 'busy') return `${ASK_WAITING_MAX} questions are already waiting for the user's answer in Chrome, so nothing ran. Wait for those answers, call one step at a time, then try again.`;
   if (answer === 'gone') return `Cloud Bridge disconnected while Chrome asked the user to allow ${what}, so nothing ran.`;
@@ -6047,6 +6115,7 @@ function pickTab(msg, tabs) {
 async function askGate(msg) {
   if (!msg._ask) return;
   let site = ['open', 'navigate', 'fetch'].includes(msg.type) ? hostOf(msg.url) : null;
+  let refNote = '';
   if (msg.type === 'close' && msg.all) {
     const mine = (await chrome.tabs.query({})).filter((t) => tabMatches(t, msg.urlMatch, msg._link) && [null, msg._link].includes(ownerOf(t.id)));
     msg._askTabs = mine.map((t) => t.id);
@@ -6061,10 +6130,13 @@ async function askGate(msg) {
     refuseOffLimitsTab(tab, msg);
     msg._askAt = { tabId: tab.id, host: hostOf(tab.url) };
     if (!['navigate', 'fetch'].includes(msg.type)) site = msg._askAt.host;
+    refNote = await askRefNote(tab.id, msg._ask.refs);
   }
-  const q = { ...msg._ask, site };
+  const q = { ...msg._ask, site, note: [msg._ask.note, refNote].filter(Boolean).join(' ') };
   const answer = await askUser(q);
   if (answer !== 'once') throw new Error(askRefusal(q, answer));
+  // What the yes still has to fetch (an upload's links: askFor).
+  await q.after?.(msg);
   // The answer took part of the call's time, and a wait's was set before the
   // question: it gets what is left now (ends: when the AI app stops waiting).
   if (msg.type === 'wait' && Number.isFinite(q.ends)) msg.timeout = Math.max(1000, Math.min(Number(msg.timeout) || Infinity, q.ends - Date.now()));
