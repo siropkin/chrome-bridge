@@ -755,6 +755,12 @@ s_refs() {
   # "no observable page effect … retry with --trusted", the advice doubled the
   # action (found on Cloud Bridge's Activity page: Details opened, then closed).
   "${CLI[@]}" open "$FX/rerender.html?x=refs" --profile "$P1" >/dev/null 2>&1
+  # A key handler that hides the panel its target sits in (Escape): the only
+  # mutation is `hidden` on an ancestor, and a non-focusable target never had
+  # the focus. First on the fresh page: a later step's focus move would count
+  # as the effect and hide the miss.
+  "${CLI[@]}" press "fixtures/rerender.html?x=refs" Escape '#esc' >"$OUT/refs-panel-press.log" 2>&1
+  assert_grep "press that hides its own panel is an effect" "$OUT/refs-panel-press.log" '^pressed Escape on <p>$'
   "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#toggle' >"$OUT/refs-rerender.log" 2>&1
   assert_grep "click that re-renders its own button is an effect" "$OUT/refs-rerender.log" '^clicked #toggle$'
   "${CLI[@]}" press "fixtures/rerender.html?x=refs" Enter '#row' >"$OUT/refs-rerender-press.log" 2>&1
@@ -767,6 +773,13 @@ s_refs() {
   # on the popup: the click opened Settings and answered "retry with --trusted").
   "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#go' >"$OUT/refs-viewswap.log" 2>&1
   assert_grep "click that hides its own view is an effect" "$OUT/refs-viewswap.log" '^clicked #go$'
+  # But a menu that closes on the press, with an item that ignores the click,
+  # still warns: the item was already hidden when the click event went out.
+  # It also comes right after a click that hid its own (focused) button: on a
+  # background tab Chrome leaves the focus on that hidden button until the
+  # next frame, and its late move to <body> must not read as this click's effect.
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#dead' >"$OUT/refs-deadmenu.log" 2>&1
+  assert_grep "menu closed by the press, dead item: still warns" "$OUT/refs-deadmenu.log" 'no observable page effect.*--trusted'
   "${CLI[@]}" close "fixtures/rerender.html?x=refs" >/dev/null 2>&1
   # #51: a click whose real result is a blocking modal must say so — the app
   # can clear its composer (looking sent) while the message sits behind the

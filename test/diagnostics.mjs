@@ -344,7 +344,7 @@ test('popup setup restarts fetched code and reloads stale extensions', () => {
   assert.match(prompt, /Preserve existing diagnostic logs and settings/);
 });
 
-function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }, healthDown = false, manifestVersion, clipboard, management } = {}) {
+function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }, healthDown = false, manifestVersion, clipboard, management, abortSignal = AbortSignal } = {}) {
   const elements = new Map();
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, { value: '', checked: false, hidden: true, handlers: {}, addEventListener(type, handler) { this.handlers[type] = handler; } });
@@ -354,7 +354,7 @@ function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }
     document: { getElementById: element },
     URL, // a real popup has it; the Cloud section reads the hub's host with it
     fetch: async () => { if (healthDown) throw new Error('connection refused'); return { json: async () => health }; },
-    AbortSignal,
+    AbortSignal: abortSignal,
     ...(clipboard ? { navigator: { clipboard } } : {}),
     chrome: { tabs: { query: async () => tab ? [tab] : [] }, runtime: { sendMessage, ...(manifestVersion ? { getManifest: () => ({ version: manifestVersion }) } : {}) }, ...(management ? { management } : {}) },
   });
@@ -819,8 +819,22 @@ test('popup: "Checking…" stays until this profile\'s own worker answers — /h
     await settle();
     assert.equal(element('status-text').textContent, status, name);
     assert.equal(element('profile-name').textContent, 'poplar', name);
+    if (!tab) assert.equal(element('idle').hidden, true, name + ': no dead "Copy tab ID" button');
   }
   assert.match(fs.readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8'), /<span id="status-text">Checking…<\/span>/);
+  // A worker that never answers (a wedged storage read) doesn't leave it there for good.
+  for (const [healthDown, status, setupHidden] of [[false, 'Reloading — reopen this in a moment', true], [true, 'Not connected to an AI agent', false]]) {
+    const limits = [];
+    const { element, settle } = popupHarness((m) => (m.type === 'bridge-state' ? new Promise(() => {}) : Promise.resolve({})), { tab: { id: 7 }, healthDown, abortSignal: { timeout: (ms) => ({ addEventListener: (_, fire) => limits.push([ms, fire]) }) } });
+    await settle();
+    assert.equal(element('status-text').textContent, undefined);
+    const limit = limits.find(([ms]) => ms === 8000);
+    assert.ok(limit, 'the worker\'s answer has a time limit');
+    limit[1]();
+    await settle();
+    assert.equal(element('status-text').textContent, status);
+    assert.equal(element('setup-card').hidden, setupHidden);
+  }
 });
 
 // P19: the popup's two doors. Someone whose AI is Claude.ai can't run a setup
@@ -831,6 +845,7 @@ test('popup: the setup card has a second door, to Cloud AI apps with Connect one
   const { element, settle } = popupHarness(async (m) => { sent.push(m); return m.type === 'bridge-state' ? { count: 0, active: false, connected: false, profile: 'poplar', cloud } : { ok: true, result: { enabled: false, limitMiB: 10, bytes: 0, directory: '', error: null } }; }, { tab: { id: 7 }, healthDown: true });
   await settle();
   assert.equal(element('setup-card').hidden, false);
+  assert.equal(element('cloud-door').hidden, false);
   assert.equal(element('cloud-wait').hidden, true);
   element('main').hidden = false;
   element('cloud-door').handlers.click();
@@ -845,22 +860,24 @@ test('popup: the setup card has a second door, to Cloud AI apps with Connect one
   assert.match(card, /id="setup"[\s\S]*<button id="cloud-door" class="quiet">Using Claude\.ai in your browser\? Connect it here<\/button>/, 'under Copy setup prompt');
 });
 
-test('popup: a cloud connection on its way shows on the first screen — the waiting code, or the link dialing — not "Not connected" and a setup prompt', async () => {
+test('popup: a cloud connection on its way shows on the first screen — a waiting code replaces the cards; a link that can\'t connect says so and keeps the local side\'s card (it may stay down)', async () => {
   const pairing = { code: 'ABCD-EFGH', verificationUri: 'https://cb.example/pair?code=ABCD-EFGH' };
-  for (const [name, cloud, healthDown, local, status, wait] of [
-    ['code waits, no helper', { paired: false, enabled: false, connected: false, pairing }, true, true, 'Waiting for you to confirm on Cloud Bridge…', true],
-    ['code waits, local agents off', { paired: false, enabled: false, connected: false, pairing }, false, false, 'Waiting for you to confirm on Cloud Bridge…', true],
-    ['code waits, a local agent connected', { paired: false, enabled: false, connected: false, pairing }, false, true, 'Ready for your AI agent', true],
-    ['link dialing, no helper', { paired: true, enabled: true, connected: false, pairing: null }, true, true, 'Connecting to Cloud Bridge…', false],
-    ['link dialing, local agents off', { paired: true, enabled: true, connected: false, pairing: null }, false, false, 'Connecting to Cloud Bridge…', false],
+  const waits = { paired: false, enabled: false, connected: false, pairing };
+  const dials = { paired: true, enabled: true, connected: false, pairing: null };
+  for (const [name, cloud, healthDown, local, status, card] of [
+    ['code waits, no helper', waits, true, true, 'Waiting for you to confirm on Cloud Bridge…', null],
+    ['code waits, local agents off', waits, false, false, 'Waiting for you to confirm on Cloud Bridge…', null],
+    ['code waits, a local agent connected', waits, false, true, 'Ready for your AI agent', null],
+    ['link dialing, no helper', dials, true, true, 'Connecting to Cloud Bridge…', 'setup-card'],
+    ['link dialing, local agents off', dials, false, false, 'Connecting to Cloud Bridge…', 'off-card'],
   ]) {
     const { element, settle } = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: local && !healthDown, local, profile: 'poplar', cloud: { hub: 'https://cb.example', profile: 'poplar', notice: '', ...cloud } } : {}), { tab: { id: 7 }, healthDown });
     await settle();
     assert.equal(element('status-text').textContent, status, name);
-    assert.equal(element('setup-card').hidden, true, name + ': no setup prompt');
-    assert.equal(element('off-card').hidden, true, name);
-    assert.equal(element('cloud-wait').hidden, !wait, name);
-    if (wait) {
+    for (const id of ['setup-card', 'off-card']) assert.equal(element(id).hidden, id !== card, `${name}: #${id}`);
+    if (card) assert.equal(element('cloud-door').hidden, true, name + ': already paired, so no door');
+    assert.equal(element('cloud-wait').hidden, !cloud.pairing, name);
+    if (cloud.pairing) {
       assert.equal(element('cloud-wait-text').textContent, 'Your code: ABCD-EFGH. Check it matches, then click Connect on that page.', name);
       assert.equal(element('cloud-wait-open').href, 'https://cb.example/pair?code=ABCD-EFGH', name);
     }

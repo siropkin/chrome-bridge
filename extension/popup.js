@@ -40,6 +40,12 @@ function setStatus(text, kind) {
   $('status-text').textContent = text;
 }
 
+// The tab ID card needs a tab to point at (false once the popup knows it has none).
+let hasTab = true;
+const showIdle = () => {
+  $('idle').hidden = !hasTab;
+};
+
 function render() {
   // Release first, whatever the status says: the worker's driven tabs don't
   // depend on the local helper (the cloud link drives tabs without it, and a
@@ -64,8 +70,6 @@ function render() {
   // sign-out in Settings answers with it, before the next bridge-state).
   const c = cloudState;
   const cloudUp = !!(c?.paired && c.enabled && c.connected);
-  // On its way: a code waits on Cloud Bridge's page, or the link is dialing.
-  const cloudWait = c?.pairing ? 'Waiting for you to confirm on Cloud Bridge…' : c?.paired && c.enabled && !c.connected ? 'Connecting to Cloud Bridge…' : '';
   $('cloud-wait').hidden = !c?.pairing;
   // The rating ask waits until it has worked: this profile's own local link, or the cloud link.
   $('rate').hidden = !(bridgeState?.connected === true || cloudUp);
@@ -82,20 +86,21 @@ function render() {
     // Cloud-only is a complete setup: cloud AI apps reach this browser without
     // the local helper, so don't call it "not connected" or push the local setup.
     if (cloudUp) {
-      $('idle').hidden = false;
+      showIdle();
       if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
       else setStatus('Ready for cloud AI apps', 'ok');
       return;
     }
-    // Nor while the cloud link is on its way: someone who came for Claude.ai
-    // clicked Connect, and reads "Not connected" plus a setup prompt as "it failed".
-    if (cloudWait) return setStatus(cloudWait, '');
-    if (!localOn) {
-      $('off-card').hidden = false;
-      return setStatus('AI agents are off for this profile', 'down');
-    }
-    $('setup-card').hidden = false;
-    return setStatus('Not connected to an AI agent', 'down');
+    // Nor while a code waits: someone who came for Claude.ai clicked Connect,
+    // and reads "Not connected" plus a setup prompt as "it failed".
+    if (c?.pairing) return setStatus('Waiting for you to confirm on Cloud Bridge…', '');
+    // The local side's card stays from here on: a paired link that can't
+    // connect may stay so (a hub that is gone), and the card is the way out.
+    if (localOn) $('setup-card').hidden = false;
+    else $('off-card').hidden = false;
+    $('cloud-door').hidden = !!c?.paired; // already through that door: Settings has its state
+    if (c?.paired && c.enabled) return setStatus('Connecting to Cloud Bridge…', '');
+    return setStatus(localOn ? 'Not connected to an AI agent' : 'AI agents are off for this profile', 'down');
   }
   if (!bridgeHealth) return; // health hasn't answered yet: "Checking…" stays
   $('setup-card').hidden = true;
@@ -114,7 +119,7 @@ function render() {
   // own socket.
   if (bridgeState === null) return setStatus('Reloading — reopen this in a moment', '');
   if (bridgeState && bridgeState.connected === false) {
-    $('idle').hidden = false; // a blip: the tab ID stays valid
+    showIdle(); // a blip: the tab ID stays valid
     return setStatus('Reconnecting to your AI agent…', '');
   }
   $('local-status').textContent = 'Connected: agents on this computer can use this browser';
@@ -125,7 +130,7 @@ function render() {
     setStatus('Update needed', 'warn');
   } else if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
   else setStatus('Ready for your AI agent', 'ok');
-  if (bridgeState) $('idle').hidden = false; // the tab ID stays copyable while the agent works
+  if (bridgeState) showIdle(); // the tab ID stays copyable while the agent works
 }
 
 // ⏏ Release this tab — the pill's own control, for the tab the popup was
@@ -250,7 +255,7 @@ $('setup-again').addEventListener('click', () => copySetup('setup-again-status')
 chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   // No tab to point at: nothing to copy or release, but the state still comes
   // from the worker (the status must not be read from /health alone).
-  if (!tab) $('copy').disabled = true;
+  if (!tab) hasTab = false;
   // The reference names the profile once the worker says which it is: with
   // several profiles connected an agent otherwise has to ask, and the human
   // only knows their profiles by Chrome's names, never the bridge's.
@@ -258,7 +263,13 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   $('copy').title = ref;
   $('copy').addEventListener('click', () => copyTo(ref, 'status', `Copied ${ref} ✓ — paste it to your agent`));
   const refreshState = async () => {
-    const state = await chrome.runtime.sendMessage({ type: 'bridge-state', tabId: tab?.id });
+    // The worker answers once its stored state is read. A read that wedges
+    // would leave "Checking…" for good, so its answer has a time limit; past
+    // it the popup shows what it does for a worker that didn't answer.
+    const state = await Promise.race([
+      chrome.runtime.sendMessage({ type: 'bridge-state', tabId: tab?.id }),
+      new Promise((_, reject) => AbortSignal.timeout(8000).addEventListener('abort', () => reject(new Error('no answer from the extension')))),
+    ]);
     if (state?.error || !Number.isInteger(state?.count) || state.count < 0 || typeof state.active !== 'boolean') throw new Error(state?.error || 'Tab state unavailable');
     bridgeState = state;
     renderCloud(state.cloud);
@@ -294,6 +305,10 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
     bridgeState = null;
     render();
   });
+}).catch(() => {
+  // chrome.tabs.query itself failed: still no "Checking…" for good.
+  bridgeState = null;
+  render();
 });
 
 // Local AI agents switch (Settings, plus the main card's "Turn on" while it's

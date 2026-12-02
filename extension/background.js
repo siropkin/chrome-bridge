@@ -3720,9 +3720,14 @@ const clickSrc = (target, dbl) => `(async () => {
   // the target (or a body-level portal), focus, value/checked, the URL.
   // Watch briefly and say when nothing did, naming the --trusted remedy.
   // Bridge UI traffic (cursor ripple teardown, pill ticker) is excluded.
-  const f0 = document.activeElement, u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
+  // Focus left on an element that is no longer shown (the last click hid it)
+  // is Chrome's to move back to <body>, at the next frame — which a
+  // background tab may not get for minutes. Read it as <body> already, or
+  // that late move counts as THIS action's effect and a dead control reads clean.
+  const focusNow = () => { const a = document.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
-  const shown0 = shown();
+  let shownAtClick = false;
   let mutated = false, navigating = false;
   const mo = new MutationObserver((ms) => {
     for (const m of ms) {
@@ -3762,6 +3767,7 @@ const clickSrc = (target, dbl) => `(async () => {
     el.focus?.();
     el.dispatchEvent(new PointerEvent('pointerup', o));
     el.dispatchEvent(new MouseEvent('mouseup', o));
+    if (detail === 1) shownAtClick = shown();
     el.dispatchEvent(new MouseEvent('click', { ...o, detail })); // detail 2 = the second half of a double-click
   };
   pair(1);
@@ -3775,13 +3781,15 @@ const clickSrc = (target, dbl) => `(async () => {
   // button read as clean 'clicked' purely because focus moved onto it (#50,
   // Gmail's Search button). Focus still counts when it lands ELSEWHERE (an
   // app handler ran) or when el takes text: there focus IS the click's job.
-  const ae = document.activeElement;
+  const ae = focusNow();
   const focusEffect = ae !== f0 && (ae !== el || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   // A handler that swaps views hides the one el sits in: the mutations are
   // attributes on an ancestor and a sibling, which the filter above skips,
   // and focus falls back to <body>, where it was. The target no longer being
-  // shown is the effect.
-  const hid = shown0 && !shown();
+  // shown is the effect. Read right before the click event, not before the
+  // whole dispatch: a menu that closes on the press or on the focus move
+  // (and whose item then ignores the synthetic click) must keep its warning.
+  const hid = shownAtClick && !shown();
   const effect = mutated || hid || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
   return 'clicked ' + sel + dblNote + (effect ? '' : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted') + bridgeModalNote(m0);
 })()`;
@@ -4765,7 +4773,16 @@ const pressSrc = (keyIn, target) => `(async () => {
   // (text insertion, form submit), so a noop is common. Watch briefly and
   // name the --trusted remedy when nothing moved. Scroll counts: ArrowDown /
   // PageDown on a scroller is a real effect with no DOM mutation.
-  const f0 = document.activeElement, u0 = location.href, v0 = el.value, s0 = window.scrollY;
+  // Focus left on an element that is no longer shown (the last click hid it)
+  // is Chrome's to move back to <body>, at the next frame — which a
+  // background tab may not get for minutes. Read it as <body> already, or
+  // that late move counts as THIS action's effect and a dead control reads clean.
+  const focusNow = () => { const a = document.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  const f0 = focusNow(), u0 = location.href, v0 = el.value, s0 = window.scrollY;
+  // Same as click: a key handler that hides the panel el sits in (Escape)
+  // mutates only an ancestor, and focus was never on a non-focusable el.
+  const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
+  const shown0 = shown();
   let mutated = false;
   const mo = new MutationObserver((ms) => {
     for (const m of ms) {
@@ -4798,7 +4815,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   await navSeen;
   mo.disconnect();
   if (navigating) return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '> — page navigating';
-  const effect = mutated || document.activeElement !== f0 || location.href !== u0 || el.value !== v0 || window.scrollY !== s0;
+  const effect = mutated || (shown0 && !shown()) || focusNow() !== f0 || location.href !== u0 || el.value !== v0 || window.scrollY !== s0;
   return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '>' + (effect ? '' : ' — no observable page effect: the app may ignore synthetic keys — retry with --trusted');
 })()`;
 
