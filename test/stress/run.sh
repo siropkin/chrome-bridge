@@ -590,6 +590,105 @@ s_focus() {
   "${CLI[@]}" close "$F" --profile "$P1" >/dev/null 2>&1
 }
 
+# ---------------------------------------------------------------- boxes (P56)
+# shot --box: numbered red boxes drawn on the saved picture. The fixture puts
+# everything at a fixed place on white and holds no red, so png.mjs can ask for
+# red exactly where a box must be (6 px outside the element's edge) and for
+# none where no box was asked. The page itself is never changed: its node
+# count is the same after every shot, the refused ones included.
+s_boxes() {
+  SECTION=boxes
+  local U="boxes.html?x=boxes" L="$OUT/boxes.log" W H WF n0 n1 ref r y
+  bget() { "${CLI[@]}" eval "$U" "$1" --profile "$P1" 2>/dev/null; }
+  # px <file> <cssWidth> <check…>: one line, "ok" or what was found where
+  px() { node "$S/png.mjs" "$@" 2>&1; }
+  pxok() { local name=$1; shift; r=$(px "$@"); [ "$r" = ok ] && ok "$name" || bad "$name ($r)"; }
+  "${CLI[@]}" open "$FX/$U" --profile "$P1" >/dev/null 2>&1
+  ci_vis "$U"
+  W=$(bget 'innerWidth'); H=$(bget 'innerHeight'); WF=$(bget 'Math.max(document.documentElement.scrollWidth, document.documentElement.clientWidth)')
+  n0=$(bget 'nodes()')
+  # the control: with no box asked the picture holds no red at all (the first
+  # shot is thrown away: it attaches the debugger, whose bar can still be
+  # resizing the page, and the heights of the next two are compared)
+  "${CLI[@]}" shot "$U" "$OUT/box-warm.png" --max 0 --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" shot "$U" "$OUT/box-plain.png" --max 0 --profile "$P1" >"$L" 2>&1
+  pxok "a plain shot of the fixture holds no red" "$OUT/box-plain.png" "$W" nored
+  # one box: the four edges 6 px outside the element (100,80 140x40), its
+  # number on the top-left corner, nothing on the element or elsewhere, no legend
+  "${CLI[@]}" shot "$U" "$OUT/box-one.png" --max 0 --box '#save' --profile "$P1" >"$L" 2>&1
+  assert_grep "one box: the answer names what was boxed" "$L" '^boxed: 1 button "Save changes"$'
+  pxok "one box: red on its four edges and its number, none on the element or beside it" "$OUT/box-one.png" "$W" red@94,100 red@170,74 red@246,100 red@170,126 red@87,74 clear@170,100 clear@600,500 clear@94,215
+  [ "$(node -e "console.log(require('fs').readFileSync('$OUT/box-one.png').readUInt32BE(20))")" = "$(node -e "console.log(require('fs').readFileSync('$OUT/box-plain.png').readUInt32BE(20))")" ] && ok "one box with no label and no title adds no legend" || bad "one box with no label and no title changed the picture's height"
+  # several, with labels and a title: each where it belongs, an 8 px icon
+  # boxed as 16 px, a selector with three matches boxes the first and says so,
+  # and the legend under the picture carries a numbered line
+  "${CLI[@]}" shot "$U" "$OUT/box-many.png" --max 0 --title "Checkout: what changed" --box '#save' --label "The new Save button" --box '#icon' --box '#total' --label "The sum" --box .row --profile "$P1" >"$L" 2>&1
+  assert_grep "several boxes: the answer names each, and the first of several matches" "$L" '^boxed: 1 button "Save changes" · 2 img "Status dot" · 3 heading "Total: 42" · 4 <div> "Row one" \(the first of 3 matches\)$'
+  pxok "several boxes: each drawn where its element is, a small icon as 16 px, the second and third rows not boxed" "$OUT/box-many.png" "$W" red@94,100 red@390,100 red@418,100 clear@404,100 red@94,215 red@94,312 clear@94,352 clear@94,392
+  pxok "labels and a title add a legend under the picture, with its numbers" "$OUT/box-many.png" "$W" "taller@$H" red@14,-15
+  # an @ref from snap is a target too
+  ref=$("${CLI[@]}" snap "$U" --profile "$P1" 2>/dev/null | grep -m1 'Save changes' | grep -o '@e[0-9]*')
+  "${CLI[@]}" shot "$U" "$OUT/box-ref.png" --max 0 --box "$ref" --profile "$P1" >"$L" 2>&1
+  assert_grep "a box takes an @ref" "$L" '^boxed: 1 button "Save changes"$'
+  pxok "a box on an @ref is drawn on that element" "$OUT/box-ref.png" "$W" red@94,100 red@246,100 clear@170,100
+  # a picture scaled down keeps its boxes in place and wide enough to see
+  "${CLI[@]}" shot "$U" "$OUT/box-small.png" --max 640 --box '#save' --profile "$P1" >"$L" 2>&1
+  pxok "a scaled-down shot (--max 640) keeps the box on the element" "$OUT/box-small.png" "$W" red@94,100 red@246,100 clear@170,100
+  # --crop: the same boxes, measured from the crop's corner (80,60)
+  "${CLI[@]}" shot "$U" "$OUT/box-crop.png" --max 0 --crop 80,60,400,200 --box '#save' --box '#total' --profile "$P1" >"$L" 2>&1
+  assert_grep "--crop with boxes answers" "$L" '^boxed: 1 button "Save changes" · 2 heading "Total: 42"$'
+  pxok "--crop: the boxes sit where the elements are inside the crop" "$OUT/box-crop.png" 400 red@14,40 red@166,40 red@14,155 clear@90,40
+  # --full: an element 2600 px down the page is in the picture, and boxed there
+  "${CLI[@]}" shot "$U" "$OUT/box-full.png" --max 0 --full --box '#far' --label "Far below" --profile "$P1" >"$L" 2>&1
+  assert_grep "--full boxes an element far below the screen" "$L" '^boxed: 1 <p> "Far below"$'
+  pxok "--full: the box is at the element's place on the page" "$OUT/box-full.png" "$WF" red@94,2615 red@306,2615 clear@200,2615 red@14,-15
+  # jpeg: one encode, with the boxes
+  "${CLI[@]}" shot "$U" "$OUT/box.jpg" --format jpeg --max 0 --box '#save' --profile "$P1" >"$L" 2>&1
+  [ "$(node -e "console.log(require('fs').readFileSync('$OUT/box.jpg').subarray(0,2).toString('hex'))" 2>/dev/null)" = ffd8 ] && grep -q '^boxed: 1 button' "$L" && ok "--format jpeg with a box saves a JPEG" || bad "--format jpeg with a box ($(head -1 "$L" | cut -c1-120))"
+  # refusals name the box and the next step, and no picture is saved
+  rm -f "$OUT/box-no.png"
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box '#far' --profile "$P1" >"$L" 2>&1 && bad "a box off screen must fail" || true
+  assert_grep "an element off screen is refused by name, with scroll and --full as the next step" "$L" '^ERROR: --box #far \(<p> "Far below"\) is outside the capture — it is not on screen: scroll it into view first \(scroll <match> #far\), or take the whole page with --full$'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --crop 80,60,400,100 --box '#total' --profile "$P1" >"$L" 2>&1 && bad "a box outside the crop must fail" || true
+  assert_grep "an element outside the --crop is refused with where it is" "$L" '^ERROR: --box #total \(heading "Total: 42"\) is outside the capture — the --crop rect 80,60,400,100 does not reach it: the element is at x=100, y=200, 200×30'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box '#nope' --profile "$P1" >"$L" 2>&1 && bad "a selector that matches nothing must fail" || true
+  assert_grep "a selector that matches nothing is refused by name" "$L" '^ERROR: --box: element not found: #nope — check the selector against a fresh snap$'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box '#gone' --profile "$P1" >"$L" 2>&1 && bad "a hidden element must fail" || true
+  assert_grep "a hidden element is refused by name" "$L" '^ERROR: --box #gone \(<div> "Not shown"\) does not show on the page: it is hidden or empty — box an element that shows$'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box '#ghost' --profile "$P1" >"$L" 2>&1 && bad "an element with visibility:hidden must fail" || true
+  assert_grep "an element that keeps its size while hidden is refused too" "$L" '^ERROR: --box #ghost .* does not show on the page'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box '@e999' --profile "$P1" >"$L" 2>&1 && bad "a ref that is gone must fail" || true
+  assert_grep "a ref that is gone says to snap again (never a fallback picture without boxes)" "$L" '^ERROR: --box: element not found: @e999 — .*snap again'
+  [ ! -e "$OUT/box-no.png" ] && ok "a refused boxed shot saves no picture" || bad "a refused boxed shot left a picture"
+  # a selector whose first match is hidden boxes the first that shows, and says so
+  "${CLI[@]}" shot "$U" "$OUT/box-copy.png" --max 0 --box .copy --profile "$P1" >"$L" 2>&1
+  assert_grep "a hidden first match is passed over, and the answer says so" "$L" '^boxed: 1 <div> "Shown copy" \(the first of 2 matches that shows\)$'
+  pxok "the box is on the match that shows" "$OUT/box-copy.png" "$W" red@394,312 red@526,312 clear@460,312
+  # a scrolled page: a plain shot counts from the screen's corner, --full from the page's
+  "${CLI[@]}" scroll "$U" '#far' --profile "$P1" >/dev/null 2>&1
+  y=$(bget 'Math.round(document.querySelector("#far").getBoundingClientRect().top) + 15')
+  "${CLI[@]}" shot "$U" "$OUT/box-scrolled.png" --max 0 --box '#far' --profile "$P1" >"$L" 2>&1
+  pxok "scrolled down, a plain shot boxes the element where it is on screen (y=$y)" "$OUT/box-scrolled.png" "$W" "red@94,$y" "red@306,$y" "clear@200,$y"
+  "${CLI[@]}" shot "$U" "$OUT/box-full2.png" --max 0 --full --box '#save' --profile "$P1" >"$L" 2>&1
+  pxok "scrolled down, --full boxes an element at the top of the page where it is on the page" "$OUT/box-full2.png" "$WF" red@94,100 red@246,100 clear@170,100
+  "${CLI[@]}" scroll "$U" top --profile "$P1" >/dev/null 2>&1
+  # the page was never touched: the same nodes, and a plain shot still holds no red
+  n1=$(bget 'nodes()')
+  [ -n "$n0" ] && [ "$n0" = "$n1" ] && ok "the page has the same $n0 nodes after every boxed shot, the refused ones included" || bad "the page changed under the boxed shots (nodes: ${n0:-?} before, ${n1:-?} after)"
+  "${CLI[@]}" shot "$U" "$OUT/box-after.png" --max 0 --profile "$P1" >"$L" 2>&1
+  pxok "a plain shot after them holds no red: nothing was left on the page" "$OUT/box-after.png" "$W" nored
+  "${CLI[@]}" close "$U" --profile "$P1" >/dev/null 2>&1
+  # a strict CSP refuses injected code; a boxed shot there needs nothing more
+  # than the debugger shot already holds, and leaves none attached
+  "${CLI[@]}" open "$FX/csp.html?x=boxes" --profile "$P1" >/dev/null 2>&1
+  ci_vis "csp.html?x=boxes"
+  "${CLI[@]}" shot "csp.html?x=boxes" "$OUT/box-csp.png" --max 0 --box h1 --profile "$P1" >"$L" 2>&1
+  assert_grep "a boxed shot works on a strict-CSP page" "$L" '^boxed: 1 heading "Strict CSP page"$'
+  "${CLI[@]}" doctor --profile "$P1" >"$L" 2>&1
+  assert_ngrep "and leaves no debugger attached to it" "$L" 'csp.html'
+  "${CLI[@]}" close "csp.html?x=boxes" --profile "$P1" >/dev/null 2>&1
+}
+
 s_perf() {
   SECTION=perf
   "${CLI[@]}" open "$FX/anim.html" --profile "$P1" >/dev/null
@@ -1514,7 +1613,7 @@ cleanup() {
 # The steps that need a tab in front are last (perf, trusted), so in CI and
 # with STRESS_ACTIVATE=1 the window is taken once. doctor stays late: the
 # first commands after its extension reload can fail on a cold worker.
-ALL="profiles churn interact dialog pixel waits net focus marks misc edges ids refs type issues safety perf trusted doctor cleanup"
+ALL="profiles churn interact dialog pixel boxes waits net focus marks misc edges ids refs type issues safety perf trusted doctor cleanup"
 SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
@@ -1618,7 +1717,7 @@ if needs_window; then
     echo "FAIL [preflight] profile 1 ($P1): its Chrome window is not on screen (visibilityState: $vis) — the trusted-input checks would fail for that alone. Unlock the screen and bring $P1's window back (not minimized), or pin a visible profile: STRESS_P1=<name>"
     exit 1
   fi
-elif case " $SECTIONS " in *" pixel "*|*" focus "*|*" issues "*|*" safety "*) true ;; *) false ;; esac; then
+elif case " $SECTIONS " in *" pixel "*|*" boxes "*|*" focus "*|*" issues "*|*" safety "*) true ;; *) false ;; esac; then
   # A local run brings nothing to the front, so its probe does not either: one
   # screenshot of a background tab, the thing these sections need. A covered
   # window passes it (measured 2026-12-02). When Chrome cannot draw at all the
@@ -1638,7 +1737,7 @@ for sec in $SECTIONS; do
   case $sec in perf|trusted) [ -n "$FRONT_REAL" ] && take_window "about a minute" ;; *) give_back ;; esac
   case $sec in
     profiles) s_profiles ;; churn) s_churn ;; interact) s_interact ;; dialog) s_dialog ;;
-    pixel) s_pixel ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
+    pixel) s_pixel ;; boxes) s_boxes ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
     edges) s_edges ;; ids) s_ids ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
     *) echo "unknown section: $sec" ;;
   esac

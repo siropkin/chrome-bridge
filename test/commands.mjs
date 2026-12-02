@@ -76,7 +76,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
   await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms\)$/);
   await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har\)$/);
-  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff)';
+  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
@@ -201,6 +201,61 @@ test('shot: parses flags into the wire msg, keeps <out> and the effective --max 
   assert.equal(json(p.msg), json({ type: 'shot', urlMatch: 'm', max: 0, diff: true }));
   assert.equal(json(p.view), json({ out: 'out.png', max: 0 }));
   await assert.rejects(() => parse('shot m out.png --full --crop 1,2,3,4'), /mutually exclusive/);
+});
+
+// P56: numbered red boxes. --box once per element, --label names the box
+// before it, one --title; each wrong spelling is refused with the form.
+test('shot --box: each element with its optional label, one title; every wrong form is refused with the right one', async () => {
+  const FORM = '--box <css|@ref> [--label text], once per element, then one --title text';
+  const boxed = async (line) => (await parse(line)).msg;
+  assert.equal(json(await boxed('shot m o.png --box @e7')), json({ type: 'shot', urlMatch: 'm', boxes: [{ target: '@e7' }] }));
+  assert.equal(
+    json(await boxed('shot m o.png --max 0 --title "Checkout: what changed" --box @e7 --label "New button" --box "#total li:nth-child(2)" --box input[type=submit] --label Send --full')),
+    json({ type: 'shot', urlMatch: 'm', max: 0, title: 'Checkout: what changed', boxes: [{ target: '@e7', label: 'New button' }, { target: '#total li:nth-child(2)' }, { target: 'input[type=submit]', label: 'Send' }], full: true }),
+    'boxes keep their order, a label goes to the box before it, a selector with = or : is one target',
+  );
+  assert.equal(json((await boxed('shot m o.png --crop 0,0,10,10 --box .a --format jpeg --quality 90')).boxes), json([{ target: '.a' }]), 'with --crop and --format jpeg');
+  await assert.rejects(() => parse('shot m o.png --label Save'), { message: `--label names the box before it, and no --box came first — the form is: ${FORM}` });
+  await assert.rejects(() => parse('shot m o.png --box @e1 --label a --label b'), { message: `--box @e1 has two labels — one --label after each --box: ${FORM}` });
+  await assert.rejects(() => parse('shot m o.png --title Checkout'), { message: `--title heads the legend of a boxed shot, and this one has no --box — the form is: ${FORM}` });
+  await assert.rejects(() => parse('shot m o.png --box @e1 --title a --title b'), { message: `one --title a shot — the form is: ${FORM}` });
+  await assert.rejects(() => parse('shot m o.png --box @e1 --diff'), { message: '--box is exclusive with --diff (--diff compares two captures; take the boxed shot without it)' });
+  await assert.rejects(() => parse('shot m o.png --box'), /^Error: flag --box needs a value \(flags: .*--box <css\|@ref>, --label text, --title text\)$/);
+  await assert.rejects(() => parse('shot m o.png --box @e1 --label --full'), /^Error: flag --label needs a value/);
+  await assert.rejects(() => parse('shot m o.png --highlight @e1'), /^Error: unknown flag --highlight \(flags: .*--box <css\|@ref>/, 'a guess at another name is told the flags');
+  // a label or a title is free text; only a flag's own name there is a missing value, and empty is none
+  assert.equal(json(await boxed('shot m o.png --box @e1 --label "--force is new" --title --help')), json({ type: 'shot', urlMatch: 'm', boxes: [{ target: '@e1', label: '--force is new' }], title: '--help' }));
+  for (const line of ['shot m o.png --box @e1 --label ""', 'shot m o.png --box @e1 --title " "', 'shot m o.png --box ""', 'shot m o.png --box @e1 --title --box', 'shot m o.png --box --label'])
+    await assert.rejects(() => parse(line), /^Error: flag --(box|label|title) needs a value \(flags: /, line);
+  // two forms a model tries for several elements
+  await assert.rejects(() => parse('shot m o.png --box @e1 @e2'), { message: `@e2 comes after a --box that has its element — one --box per element: ${FORM}` });
+  await assert.rejects(() => parse('shot m o.png --box @e1,@e2'), { message: `--box takes one element, and @e1,@e2 names several — one --box per element: ${FORM}` });
+  assert.equal(json((await boxed('shot m o.png --box "h1, h2"')).boxes), json([{ target: 'h1, h2' }]), 'a selector list is one target');
+  // the history line: boxes, labels and title as written (a caption, not typed input), and it parses back
+  const msg = { type: 'shot', urlMatch: 'm', boxes: [{ target: '#a b', label: 'It\'s "new"' }, { target: '@e2' }], title: 'Two things' };
+  const line = C.replayLine(msg);
+  assert.equal(line, String.raw`shot m shot-replay.png --box "#a b" --label "It's \"new\"" --box @e2 --title "Two things"`);
+  assert.equal(json(await boxed(line)), json(msg));
+  const dashed = { type: 'shot', urlMatch: 'm', boxes: [{ target: '@e2', label: '--force' }] };
+  assert.equal(json(await boxed(C.replayLine(dashed))), json(dashed), 'a one-word label that starts with -- comes back from the history line');
+  assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', boxes: 'x', title: 7 }), 'shot m shot-replay.png', 'total over any /cmd body');
+  assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', boxes: [null, { target: 5 }, { target: '@e1', label: 9 }] }), 'shot m shot-replay.png --box @e1');
+});
+
+test('chrome_shot: boxes and title become --box, --label and --title; a box with no target is refused by its place', async () => {
+  const argv = (args) => json(C.toolArgv('chrome_shot', args));
+  assert.equal(argv({ tab: 'gh', max: 0, boxes: [{ target: '@e7', label: 'New button' }, { target: '#total' }], title: 'Checkout' }), json(['shot', 'gh', 'shot.png', '--max', '0', '--box', '@e7', '--label', 'New button', '--box', '#total', '--title', 'Checkout']));
+  assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '.row', label: 'First row' }] }))).msg), json({ type: 'shot', urlMatch: 'gh', boxes: [{ target: '.row', label: 'First row' }] }));
+  assert.equal(argv({ tab: 'gh', boxes: [] }), json(['shot', 'gh', 'shot.png']));
+  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1' }, { label: 'x' }] }), { message: "chrome_shot's boxes[1] needs target: an @eN ref from chrome_snap, or a CSS selector" });
+  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: '@e1' }), /chrome_shot's boxes must be/);
+  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', text: 'New' }] }), { message: 'chrome_shot\'s boxes[0] has no "text" field; its fields are: target, label' });
+  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', label: 5 }] }), { message: "chrome_shot's boxes[0].label must be a string" });
+  assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', label: '--force flag' }], title: '--help' }))).msg), json({ type: 'shot', urlMatch: 'gh', boxes: [{ target: '@e1', label: '--force flag' }], title: '--help' }), 'free text that starts with -- is a label');
+  await assert.rejects(async () => C.parse(C.toolArgv('chrome_shot', { tab: 'gh', title: 'Checkout' })), /--title heads the legend of a boxed shot/);
+  const props = C.TOOLS.find((t) => t.name === 'chrome_shot').inputSchema.properties;
+  assert.deepEqual(json(props.boxes.items.required), json(['target']));
+  assert.equal(props.title.type, 'string');
 });
 
 test('net: --har rides only in view (the wire msg just sets har:true)', async () => {
@@ -354,7 +409,7 @@ test('MCP tools: an argument the tool does not have, or of the wrong type, is re
   const refused = (name, args, message) => assert.throws(() => C.toolArgv(name, args), { message }, name + ' ' + json(args));
   const none = (tool, key, own) => `${tool} has no "${key}" argument; its arguments are: ${own}. For anything else use the chrome tool, which takes a whole command line`;
   refused('chrome_close', { tab: 'x', all: true }, none('chrome_close', 'all', 'tab'));
-  refused('chrome_shot', { tab: 'x', quality: 50 }, none('chrome_shot', 'quality', 'tab, max, format, crop, full'));
+  refused('chrome_shot', { tab: 'x', quality: 50 }, none('chrome_shot', 'quality', 'tab, max, format, crop, full, boxes, title'));
   refused('chrome_press', { tab: 'x', key: 'Enter', double: true }, none('chrome_press', 'double', 'tab, key, target, trusted'));
   refused('chrome_tabs', { __proto__: null, toString: 'x' }, none('chrome_tabs', 'toString', 'match'));
   refused('chrome_shot', { tab: 'x', crop: [0, 0, 100, 100] }, "chrome_shot's crop must be a string");
@@ -418,7 +473,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'dialog gh accept', 'dialog gh dismiss --text hunter2', 'fill gh @e1 --diff -- hunter2', 'clear gh @e1 --diff', 'type gh @e1 --diff --trusted -- hunter2',
     'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff',
     'upload gh @e1 a.txt b.txt --chooser --diff', 'ask gh "what now?"', 'wait gh .done', 'wait gh --text Saved --timeout 5000', 'wait gh --js "a === 1" --world main', 'wait gh --human', 'wait gh --pixel-change',
-    'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff',
+    'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
     'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'unemulate gh', 'resize gh 1200 800',

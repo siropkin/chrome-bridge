@@ -340,7 +340,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     caps at 50K chars — return less (slice in-page), or fetch --out;
                                     top-level const/let are scoped to each call — re-running
                                     the same snippet never collides (set globals via window.x)
-  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff]
+  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]
                                     --max caps the long edge (default 1280, sized for agent
                                     reading; 0 = native res — use it for any screenshot a
                                     human will see: PRs, issues, chat, docs);
@@ -349,7 +349,18 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     the tree can't see); --crop takes a measure rect (CSS px,
                                     viewport-relative) and renders beyond the viewport — an
                                     off-screen or taller-than-viewport element captures whole;
-                                    --full = whole page (16384px cap), exclusive with --crop
+                                    --full = whole page (16384px cap), exclusive with --crop;
+                                    --box draws a numbered red box around an element (repeat
+                                    it: boxes are numbered in the order given), --label names
+                                    the box before it in a legend under the picture, --title
+                                    heads the legend — a screenshot that points at things,
+                                    for a PR or docs (with --max 0):
+                                      shot <match> pr.png --max 0 --title "Checkout"
+                                        --box @e7 --label "New button"
+                                        --box "#total" --label "Updated sum"
+                                    The page is not touched (the boxes are drawn on the
+                                    saved picture); an element outside the capture is an
+                                    error that names it; not with --diff
   net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                     capture network for N ms, capped at 30s (CDP, one line per
                                     request, each naming its initiator: ⟵ script:line);

@@ -108,6 +108,7 @@ node cli.mjs click localhost:8082 @e4    # 按引用点击
 node cli.mjs fill localhost:8082 @e2 "hello@example.com"
 node cli.mjs shot localhost:8082 out.png # 截图,只在需要像素时用
 node cli.mjs shot localhost:8082 pr.png --max 0  # 原始分辨率截图,用于 PR 或聊天
+node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # 同上,并用带编号的红框标出改动的元素
 ```
 
 `snap` 把页面变成一棵简短的文本树。智能体可以只看页面的某一部分,或只取上次快照之后的变化,并直接操作其中的 `@e` 引用,不用猜像素坐标。树里只有控件和标题,没有段落:`snap <match> --text` 输出人在页面上(或页面某一部分)看到的文字,每次 20,000 个字符。挡住页面的对话框(例如 Cookie 同意横幅)总会出现在树里,即使页面大到无法完整列出:

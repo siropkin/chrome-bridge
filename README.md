@@ -110,6 +110,7 @@ node cli.mjs click localhost:8082 @e4    # click by ref
 node cli.mjs fill localhost:8082 @e2 "hello@example.com"
 node cli.mjs shot localhost:8082 out.png # screenshot, only when pixels matter
 node cli.mjs shot localhost:8082 pr.png --max 0  # full-res screenshot for a PR or chat
+node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # the same, with a numbered red box around what changed
 ```
 
 A `snap` shows the page as a short text tree. The agent can limit it to one part of the page or get only what changed since the last snap, and it acts on the `@e` refs instead of guessing pixel coordinates. The tree holds controls and headings, not paragraphs: `snap <match> --text` prints the text a person sees on the page (or on one part of it), 20,000 characters at a time. A dialog that blocks the page, such as a cookie-consent banner, always shows up in it, even when the page is too big to list in full:

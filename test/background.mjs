@@ -2633,7 +2633,7 @@ test('cloud: shot needs no file name, and its typed tool returns the image', asy
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
   // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
   const dash = await call('chrome', { command: 'shot github -x' });
-  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff)']);
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {
@@ -3754,4 +3754,108 @@ test('a driven tab is grouped in its own window: a new group names the window, a
   };
   assert.deepEqual(await group([]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"createProperties":{"windowId":5}}', 'update 9 🟣 Bridge']);
   assert.deepEqual(await group([{ id: 3 }]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"groupId":3}']);
+});
+
+// P56: shot --box. The page's half (where an element is) and the pixels need a
+// real Chrome: the stress suite's boxes section. Here: the arithmetic on a
+// canvas that records its calls, the refusals, and the answer's words.
+const json = JSON.stringify; // objects made in a vm are another realm's: deepEqual would refuse them
+function boxDrawer({ width = 200, height = 100 } = {}) {
+  const calls = [];
+  class OffscreenCanvas {
+    constructor(w, h) { calls.push(`canvas ${w}x${h}`); }
+    getContext() {
+      return new Proxy({ measureText: (t) => ({ width: t.length * 6 }) }, {
+        get: (own, k) => own[k] ?? ((...a) => { if (['strokeRect', 'arc', 'fillText'].includes(k)) calls.push(`${k} ${a.map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(' ')}`); }),
+        set: () => true,
+      });
+    }
+  }
+  const context = vm.createContext({
+    OffscreenCanvas, DEEPQ: '', FRAME_SRC: '', errText: (e) => String(e?.message || e),
+    pngBitmap: async () => ({ width, height, close() {} }),
+    runEval: async () => { throw new Error('runEval is set per test'); },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function canvasB64('), source.indexOf('async function captureScreenshot(')) + '\ncanvasB64 = async () => "B64";', context);
+  return { context, calls };
+}
+const SAVE = { x: 100, y: 80, w: 140, h: 40, n: 1, name: 'button "Save changes"', target: '#save' };
+
+test('shot --box draws 6 px outside the element, an icon as 16 px, numbers on the corners, and a legend only when there are words for it (P56)', async () => {
+  // a 2x capture of a 100 CSS px wide area: 2 picture px per CSS px
+  const { context, calls } = boxDrawer();
+  const icon = { x: 20, y: 10, w: 8, h: 8, n: 3, name: 'img "Status dot"', target: '.dot', label: 'Status' };
+  const out = await context.drawBoxes('PNG', { max: 0, title: 'What changed' }, [{ ...SAVE, x: 30, y: 20, w: 40, h: 20 }, icon], { x: 0, y: 0, w: 100, h: 50 }, () => 'unused');
+  assert.equal(out.data, 'data:image/png;base64,B64');
+  assert.equal(out.note, 'boxed: 1 button "Save changes" · 2 img "Status dot" (the first of 3 matches)');
+  assert.deepEqual(calls.filter((c) => /^(canvas|strokeRect)/.test(c)), [
+    'canvas 200x218', // 100 + (37 for the title + 22 for the one labelled row) × 2
+    'strokeRect 48 28 104 64', // (30-6, 20-6, 40+12, 20+12) × 2
+    'strokeRect 20 0 56 56', // an 8 px icon is boxed as 16 px around its centre: (24-8-6, 14-8-6, 16+12, 16+12) × 2
+  ]);
+  assert.deepEqual(calls.filter((c) => c.startsWith('arc')).map((c) => c.split(' ').slice(1, 4).join(' ')), ['48 28 20', '20 20 20', '38 188 14'], 'a disc on each top-left corner, kept inside the picture (y 0 → 20), then the legend row');
+  assert.deepEqual(calls.filter((c) => c.startsWith('fillText')).map((c) => c.split(' ').slice(1).join(' ')), ['1 48 28', '2 20 20', 'What changed 24 138', '2 38 188', 'Status 68 188'], 'the unlabelled box has no legend line, and the labelled one keeps its number');
+  // no label, no title: the picture keeps its size
+  const plain = boxDrawer();
+  await plain.context.drawBoxes('PNG', { format: 'jpeg', quality: 70 }, [SAVE], { x: 0, y: 0, w: 400, h: 200 }, () => 'unused');
+  assert.equal(plain.calls[0], 'canvas 200x100');
+  // scaled down hard (0.5 px per CSS px): places follow the scale, the marks keep a size that shows
+  assert.deepEqual(plain.calls.filter((c) => /^(strokeRect|arc)/.test(c)), ['strokeRect 47 37 76 26', 'arc 47 37 10 0 6.28']);
+});
+
+test('shot --box says when the default cap made the picture small, refuses a box outside the capture by name, and a picture too tall for a legend', async () => {
+  const capped = boxDrawer({ width: 1280, height: 800 });
+  assert.equal((await capped.context.drawBoxes('PNG', {}, [SAVE], { x: 0, y: 0, w: 1456, h: 910 }, () => '', true)).note, 'boxed: 1 button "Save changes" — long edge capped at the 1280px default (sized for agent reading): for a PR, an issue or docs re-run with --max 0');
+  assert.equal((await capped.context.drawBoxes('PNG', {}, [{ ...SAVE, n: 3, past: 0 }, { ...SAVE, n: 2, past: 1 }], { x: 0, y: 0, w: 1456, h: 910 }, () => '', false)).note, 'boxed: 1 button "Save changes" (the first of 3 matches) · 2 button "Save changes" (the first of 2 matches that shows)', 'a 1280 px window that was not scaled gets no reminder; a hidden match that was passed over is said');
+  const { context, calls } = boxDrawer();
+  for (const area of [{ x: 0, y: 0, w: 100, h: 500 }, { x: 0, y: 0, w: 500, h: 80 }, { x: 240, y: 0, w: 500, h: 500 }, { x: 0, y: 120, w: 500, h: 500 }]) {
+    await assert.rejects(context.drawBoxes('PNG', {}, [SAVE], area, (r) => `go to ${r.target}`), (e) => e.noFallback === true && e.message === '--box #save (button "Save changes") is outside the capture — go to #save', json(area));
+  }
+  assert.deepEqual(calls, [], 'refused before anything is decoded or drawn');
+  await context.drawBoxes('PNG', {}, [SAVE], { x: 239, y: 119, w: 500, h: 500 }, () => ''); // one px inside: drawn, cut by the edge
+  const tall = boxDrawer({ width: 100, height: 32760 });
+  await assert.rejects(tall.context.drawBoxes('PNG', {}, [{ ...SAVE, label: 'x' }], { x: 0, y: 0, w: 500, h: 163800 }, () => ''), (e) => e.noFallback === true && /^this picture is 32760 px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop$/.test(e.message));
+});
+
+test('shot --box: an element that is not there, or has no size, is the caller\'s to fix, named, and never read as a failed capture (P56)', async () => {
+  const { context } = boxDrawer();
+  const rects = (result) => { context.runEval = async (_id, src) => { assert.match(src, /const targets = \["#save","@e7"\];/, 'the targets go to the page as data'); if (result instanceof Error) throw result; return JSON.stringify({ w: 1280, h: 800, rects: result }); }; return context.boxRects(7, [{ target: '#save', label: 'Save' }, { target: '@e7' }]); };
+  const SHOWN = { ...SAVE, shows: true, past: 0 };
+  assert.equal(json(await rects([SHOWN, { ...SHOWN, name: 'link "Docs"' }])), json({ rects: [{ ...SHOWN, target: '#save', label: 'Save' }, { ...SHOWN, name: 'link "Docs"', target: '@e7' }], view: { w: 1280, h: 800 } }));
+  await assert.rejects(rects(new Error('async: element not found: @e7 — the page re-rendered since the snap')), (e) => e.noFallback === true && e.message === '--box: element not found: @e7 — the page re-rendered since the snap');
+  await assert.rejects(rects([SHOWN, { ...SHOWN, shows: false, name: '<div> "Not shown"' }]), (e) => e.noFallback === true && e.message === '--box @e7 (<div> "Not shown") does not show on the page: it is hidden or empty — box an element that shows');
+  await assert.rejects(rects([{ ...SHOWN, shows: false, n: 3 }, SHOWN]), { message: '--box #save (button "Save changes") does not show on the page: it is hidden or empty, and so are the other 2 that match — box an element that shows' });
+  // cmdShot: with the tab in front, a failed CDP capture falls back to captureVisibleTab. A box error must not.
+  let fallbacks = 0;
+  const shot = vm.createContext({
+    shotBaselines: new Map(), navSeq: new Map(), drivenTabs: new Set(), emulatedDsf: new Map(), errText: (e) => String(e?.message || e),
+    awaitMark: async () => {}, withDbg: (_id, fn) => fn(), removeBannerForCapture: async () => false, restoreBanner: async () => {}, maxOf: () => 1280,
+    boxRects: async () => { throw Object.assign(new Error('--box: element not found: #nope — check the selector against a fresh snap'), { noFallback: true }); },
+    captureViewport: async () => { throw new Error('the capture must not start'); },
+    chrome: { tabs: { query: async () => [{ id: 7 }], captureVisibleTab: async () => { fallbacks++; return 'data:image/png;base64,AAAA'; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('const shotFallbackQ = new Map();'), source.indexOf('// Cloud links stay on the public web')), shot);
+  await assert.rejects(shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: '#nope' }] }), { message: '--box: element not found: #nope — check the selector against a fresh snap' });
+  assert.equal(fallbacks, 0, 'no picture without its boxes');
+  // A capture that fails with boxes asked saves nothing: the fallback's picture could not carry them.
+  shot.boxRects = async () => ({ rects: [SAVE], view: { w: 1280, h: 800 } });
+  shot.captureViewport = async () => { throw new Error('Cannot find context'); };
+  await assert.rejects(shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: '#save' }] }), { message: 'CDP screenshot failed: Cannot find context — the boxes are drawn on that capture, so no picture was saved. Retry, or take the shot without --box' });
+  assert.equal(fallbacks, 0);
+  assert.equal(json(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot' })), json({ note: 'fallback shot — CDP unavailable; viewport only, crop/max/scale ignored', data: 'data:image/png;base64,AAAA' }), 'a plain shot still falls back');
+  // The boxes are drawn from where the elements are AFTER the capture (the
+  // debugging bar and a capture beyond the viewport both move a page), on a
+  // picture as wide as the viewport with its scrollbar.
+  const order = [];
+  let at = 100;
+  shot.boxRects = async () => { order.push('measure'); return { rects: [{ ...SAVE, y: at }], view: { w: 1280, h: 800 } }; };
+  shot.captureViewport = async () => { order.push('capture'); at = 60; return { b64: 'PNG', s: 0.5, dpr: 2, format: 'png' }; };
+  shot.drawBoxes = async (b64, msg, rects, area, how, capped) => json({ y: rects[0].y, area, capped, how: how(rects[0]) });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: '#save' }] }), json({ y: 60, area: { x: 0, y: 0, w: 1280, h: 800 }, capped: true, how: 'it is not on screen: scroll it into view first (scroll <match> #save), or take the whole page with --full' }));
+  assert.deepEqual(order, ['measure', 'capture', 'measure']);
+  // --full: "past the cap" only for an element that is; otherwise the page's own scroll area does not hold it
+  Object.assign(shot, { settleFrames: async () => {}, dprOf: () => 1, captureScreenshot: async () => ({ data: 'PNG' }) });
+  shot.chrome.debugger = { sendCommand: async () => ({ cssContentSize: { width: 1280, height: 20000 }, cssVisualViewport: { clientWidth: 1265, clientHeight: 800, pageX: 0, pageY: 300 } }) };
+  shot.drawBoxes = async (b64, msg, rects, area, how, capped) => json({ area, capped, low: how({ y: 16200, target: '#low' }), panel: how({ y: 900, target: '#in-panel' }) });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', full: true, max: 0, boxes: [{ target: '#save' }] }), json({ area: { x: -0, y: -300, w: 1280, h: 16384 }, capped: false, low: 'it is past the 16384 px of height a --full shot holds: take that part with --crop', panel: "it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> #in-panel) and take the shot without --full" }));
 });

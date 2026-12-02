@@ -4495,15 +4495,161 @@ async function scaleCapture(b64, s, format, quality) {
   try {
     const oc = new OffscreenCanvas(Math.max(1, Math.round(bmp.width * s)), Math.max(1, Math.round(bmp.height * s)));
     oc.getContext('2d').drawImage(bmp, 0, 0, oc.width, oc.height);
-    const blob = await oc.convertToBlob({ type: format === 'jpeg' ? 'image/jpeg' : 'image/png', ...(quality != null ? { quality: quality / 100 } : {}) });
-    const buf = new Uint8Array(await blob.arrayBuffer());
-    let bin = '';
-    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    return btoa(bin);
+    return await canvasB64(oc, format, quality);
   } finally {
     bmp.close();
   }
 }
+async function canvasB64(oc, format, quality) {
+  const blob = await oc.convertToBlob({ type: format === 'jpeg' ? 'image/jpeg' : 'image/png', ...(quality != null ? { quality: quality / 100 } : {}) });
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// --- shot --box: numbered red boxes on the saved picture (P56) -----------------
+// The boxes are drawn on the capture, in the worker: the page is measured and
+// never changed, so there is no overlay to leave behind, no page style or
+// stacking order to fight, and a strict CSP has nothing to refuse. The look is
+// the one people's own box scripts settled on: a red outline with 6 px of air
+// around the element (an icon under 16 px still gets a 16 px box), a number
+// in a red disc on the box's top-left corner, and under the picture, on
+// white, the title and one numbered line per label.
+// A shot error that is the caller's to fix: cmdShot's catch must not read it
+// as "the CDP capture failed" and fall back to a picture without boxes.
+const shotErr = (text) => Object.assign(new Error(text), { noFallback: true });
+// Where each box's element is, in CSS px of the top window's viewport, and
+// that viewport's size: the first match of a selector that shows (how many
+// matched, and whether a hidden one came before it), the node behind an @ref.
+// Shows = has a size and is not display:none or visibility:hidden. An element
+// that is covered, clipped by a scrolling parent or fully transparent still
+// counts: the box is then drawn around where it is.
+const boxRectsSrc = (targets) => `JSON.stringify((() => {
+  ${DEEPQ}
+  ${FRAME_SRC}
+  const targets = ${JSON.stringify(targets)};
+  const shows = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (!el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true })); };
+  return { w: innerWidth, h: innerHeight, rects: targets.map((sel) => {
+    const all = sel.startsWith('@') ? [mustQuery(sel)] : deepAll(sel, document);
+    if (!all.length) throw new Error(queryErr(sel));
+    const el = all.find(shows) || all[0];
+    const r = el.getBoundingClientRect();
+    const [x, y] = toTop(el, r.left, r.top);
+    const role = roleOf(el);
+    const name = nameOf(el, role);
+    return { x, y, w: r.width, h: r.height, shows: shows(el), n: all.length, past: all.indexOf(el), name: (role || '<' + el.tagName.toLowerCase() + '>') + (name ? ' ' + JSON.stringify(name) : '') };
+  }) };
+})())`;
+// → { rects, view }: view is the viewport, { w, h } in CSS px, scrollbars included.
+async function boxRects(tabId, boxes) {
+  let page;
+  try {
+    page = JSON.parse(await runEval(tabId, boxRectsSrc(boxes.map((b) => b.target))));
+  } catch (e) {
+    throw shotErr('--box: ' + errText(e).replace(/^(Error: )?(async: )?/, ''));
+  }
+  const rects = page.rects.map((r, i) => {
+    if (!r.shows) throw shotErr(`--box ${boxes[i].target} (${r.name}) does not show on the page: it is hidden or empty${r.n > 1 ? `, and so are the other ${r.n - 1} that match` : ''} — box an element that shows`);
+    return { ...r, target: boxes[i].target, label: boxes[i].label };
+  });
+  return { rects, view: { w: page.w, h: page.h } };
+}
+// area: the part of the page the picture holds, in the rects' coordinates
+// (CSS px of the viewport); the picture's width over the area's is its scale.
+// how: what to do about a box that is not in it. capped: the default --max
+// made this picture smaller.
+async function drawBoxes(b64, msg, rects, area, how, capped) {
+  for (const r of rects) {
+    if (r.x >= area.x + area.w || r.x + r.w <= area.x || r.y >= area.y + area.h || r.y + r.h <= area.y)
+      throw shotErr(`--box ${r.target} (${r.name}) is outside the capture — ${how(r)}`);
+  }
+  const format = msg.format === 'jpeg' ? 'jpeg' : 'png';
+  const title = msg.title;
+  const bmp = await pngBitmap(b64);
+  try {
+    const k = bmp.width / area.w;
+    // Sizes of the marks never go below 1 picture px per CSS px: on a picture
+    // scaled down hard (a tall --full under the default --max) a 2.5 px line
+    // and a 13 px number would vanish; positions follow the picture's scale.
+    const u = Math.max(k, 1);
+    const rows = rects.map((r, i) => [i + 1, r.label]).filter(([, label]) => label);
+    const legend = title || rows.length ? Math.round(((title ? 37 : 12) + 22 * rows.length) * u) : 0;
+    const W = bmp.width, H = bmp.height;
+    if (H + legend > 32767) throw shotErr(`this picture is ${H} px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop`);
+    const oc = new OffscreenCanvas(W, H + legend);
+    const c = oc.getContext('2d');
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, W, H + legend);
+    c.drawImage(bmp, 0, 0);
+    const RED = 'rgb(220, 38, 38)';
+    const font = (px, bold) => (bold ? 'bold ' : '') + Math.round(px * u) + 'px Arial, Helvetica, sans-serif';
+    const disc = (cx, cy, r, n, px) => {
+      c.fillStyle = RED;
+      c.beginPath();
+      c.arc(cx, cy, r, 0, 2 * Math.PI);
+      c.fill();
+      c.fillStyle = '#fff';
+      c.font = font(px, true);
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(String(n), cx, cy);
+    };
+    const corners = rects.map((r) => {
+      const w = Math.max(r.w, 16), h = Math.max(r.h, 16);
+      return [(r.x + r.w / 2 - w / 2 - 6 - area.x) * k, (r.y + r.h / 2 - h / 2 - 6 - area.y) * k, (w + 12) * k, (h + 12) * k];
+    });
+    c.save();
+    c.beginPath();
+    c.rect(0, 0, W, H); // a box that runs past the picture's edge stays out of the legend
+    c.clip();
+    c.strokeStyle = RED;
+    c.lineWidth = 2.5 * u;
+    for (const [x, y, w, h] of corners) c.strokeRect(x, y, w, h);
+    // numbers after every outline, so no line crosses one; kept inside the picture
+    const R = 10 * u;
+    const clamp = (v, max) => Math.min(Math.max(v, Math.min(R, max / 2)), Math.max(max - R, max / 2));
+    corners.forEach(([x, y], i) => disc(clamp(x, W), clamp(y, H), R, i + 1, 13));
+    c.restore();
+    if (legend) {
+      const left = 12 * u;
+      // one line each: text that is wider than the picture ends in an ellipsis
+      const fit = (text, room) => {
+        let t = String(text).replace(/\s+/g, ' ').trim();
+        if (c.measureText(t).width <= room) return t;
+        while (t.length > 1 && c.measureText(t + '…').width > room) t = t.slice(0, -1);
+        return t + '…';
+      };
+      let y = H + 12 * u;
+      c.textBaseline = 'middle';
+      if (title) {
+        c.fillStyle = 'rgb(17, 24, 39)';
+        c.font = font(13, true);
+        c.textAlign = 'left';
+        c.fillText(fit(title, W - 2 * left), left, y + 7 * u);
+        y += 25 * u;
+      }
+      for (const [n, label] of rows) {
+        const r = 7 * u;
+        disc(left + r, y + r, r, n, 10);
+        c.fillStyle = 'rgb(17, 24, 39)';
+        c.font = font(12, false);
+        c.textAlign = 'left';
+        c.fillText(fit(label, W - (2 * left + 2 * r + 8 * u)), left + 2 * r + 8 * u, y + r);
+        y += 22 * u;
+      }
+    }
+    return { note: boxNote(rects, capped), data: `data:image/${format};base64,` + (await canvasB64(oc, format, format === 'jpeg' ? msg.quality ?? 80 : undefined)) };
+  } finally {
+    bmp.close();
+  }
+}
+// What the answer says about a boxed shot: which element each number is on,
+// so the agent checks it boxed what it meant. capped: the reminder the CLI
+// gives a plain capped shot, which a note hides.
+const boxNote = (rects, capped) =>
+  'boxed: ' + rects.map((r, i) => `${i + 1} ${r.name}${r.n > 1 ? ` (the first of ${r.n} matches${r.past ? ' that shows' : ''})` : ''}`).join(' · ') +
+  (capped ? ' — long edge capped at the 1280px default (sized for agent reading): for a PR, an issue or docs re-run with --max 0' : '');
 
 // Page.captureScreenshot answers with the tab's next frame, and a background
 // tab whose page is not changing never draws one on Linux: the call hung to the
@@ -6623,8 +6769,20 @@ async function cmdShot(tab, msg) {
       // artifact, the self-triggering pill — see removeBannerForCapture).
       const bannered = await removeBannerForCapture(tab.id);
       try {
-        const params = { format };
-        if (format === 'jpeg') params.quality = msg.quality ?? 80;
+        // --box: measured now, so an element that is not there is refused
+        // before any capture, and again right after the capture, which is what
+        // the boxes are drawn from: attaching the debugger and a capture
+        // beyond the viewport can both resize the page (the debugging bar, the
+        // spurious resize in cropDataUrl's note), and a transition may still
+        // run. The capture itself is a png then, so a jpeg is encoded once,
+        // with the boxes on it.
+        const boxed = Array.isArray(msg.boxes) && msg.boxes.length > 0;
+        if (boxed) await boxRects(tab.id, msg.boxes);
+        // Did the default --max make the picture smaller (the CLI's reminder)?
+        const capped = (s) => msg.max == null && s < (msg.scale || 1);
+        const params = { format: boxed ? 'png' : format };
+        if (params.format === 'jpeg') params.quality = msg.quality ?? 80;
+        let area, how;
         // Downscale to a long edge of `max` px (0 = native). Claude resizes
         // anything past ~1568px on read anyway, so a native-res capture of a big
         // window buys file size, never detail — smaller capture, same answer.
@@ -6646,6 +6804,13 @@ async function cmdShot(tab, msg) {
           const w = Math.max(Math.ceil(c.width), Math.ceil(m.cssVisualViewport.clientWidth));
           const h = Math.min(Math.max(Math.ceil(c.height), Math.ceil(m.cssVisualViewport.clientHeight)), 16384);
           params.clip = { x: 0, y: 0, width: w, height: h, scale: cap(w, h) };
+          area = { x: -m.cssVisualViewport.pageX, y: -m.cssVisualViewport.pageY, w, h };
+          // Past the cap is one cause. The other: the page's own scroll area
+          // does not hold it (an app shell that scrolls a panel, a drawer
+          // parked off the left edge), and --crop would not reach it either.
+          how = (r) => r.y - area.y >= 16384
+            ? 'it is past the 16384 px of height a --full shot holds: take that part with --crop'
+            : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> ${r.target}) and take the shot without --full`;
         } else if (msg.crop) {
           // --crop x,y are viewport-relative (measure output); clip is page-absolute.
           // Same whole-px rounding as captureViewport — fractional viewport
@@ -6656,6 +6821,8 @@ async function cmdShot(tab, msg) {
           dpr = emulatedDsf.get(tab.id) || dprOf(m);
           params.captureBeyondViewport = true;
           params.clip = { x: Math.round(msg.crop[0] + v.pageX), y: Math.round(msg.crop[1] + v.pageY), width: msg.crop[2], height: msg.crop[3], scale: cap(msg.crop[2], msg.crop[3]) };
+          area = { x: msg.crop[0], y: msg.crop[1], w: msg.crop[2], h: msg.crop[3] };
+          how = (r) => `the --crop rect ${msg.crop.join(',')} does not reach it: the element is at x=${Math.round(r.x)}, y=${Math.round(r.y)}, ${Math.round(r.w)}×${Math.round(r.h)} — widen the crop to hold it`;
         } else {
           // Viewport: cssVisualViewport fields are pageX/pageY/clientWidth/
           // clientHeight (no x/y/width/height — that's what broke --scale).
@@ -6714,7 +6881,12 @@ async function cmdShot(tab, msg) {
               data,
             };
           }
-          const cap = await captureViewport(tab.id, msg);
+          const cap = await captureViewport(tab.id, boxed ? { ...msg, format: 'png' } : msg);
+          if (boxed) {
+            // The picture is the whole viewport, scrollbars included: innerWidth wide.
+            const { rects, view } = await boxRects(tab.id, msg.boxes);
+            return await drawBoxes(cap.b64, msg, rects, { x: 0, y: 0, w: view.w, h: view.h }, (r) => `it is not on screen: scroll it into view first (scroll <match> ${r.target}), or take the whole page with --full`, capped(cap.s));
+          }
           return `data:image/${cap.format};base64,${cap.b64}`;
         }
         // Raw path (full/crop): captureViewport re-removes at its own capture;
@@ -6722,13 +6894,16 @@ async function cmdShot(tab, msg) {
         await settleFrames(tab.id);
         await removeBannerForCapture(tab.id);
         const res = await captureScreenshot(tab.id, params);
+        if (boxed) return await drawBoxes(res.data, msg, (await boxRects(tab.id, msg.boxes)).rects, area, how, capped(params.clip.scale));
         return `data:image/${format};base64,${res.data}`;
       } finally {
         await restoreBanner(tab.id, bannered);
       }
     });
   } catch (e) {
-    if (/another debugger holds|Cannot access a chrome|Cannot attach|extensions gallery/i.test(errText(e))) throw e;
+    if (e?.noFallback || /another debugger holds|Cannot access a chrome|Cannot attach|extensions gallery/i.test(errText(e))) throw e;
+    // The fallback's picture could not carry the boxes: none is saved without them.
+    if (msg.boxes?.length) throw new Error('CDP screenshot failed: ' + errText(e) + ' — the boxes are drawn on that capture, so no picture was saved. Retry, or take the shot without --box');
     const run = (shotFallbackQ.get(tab.windowId) || Promise.resolve()).then(async () => {
       const active = () => chrome.tabs.query({ active: true, windowId: tab.windowId }).then(([current]) => current?.id === tab.id);
       if (!await active()) throw new Error('CDP screenshot failed: ' + errText(e) + ' — fallback needs the target tab active; no focus changed. Use activate <match> explicitly, then retry shot');

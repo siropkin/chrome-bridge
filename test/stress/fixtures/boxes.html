@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress boxes</title>
+<style>
+  body { margin: 0; background: #fff; font: 14px/1.4 Arial, Helvetica, sans-serif; color: #223; }
+  .at { position: absolute; }
+  #save { left: 100px; top: 80px; width: 140px; height: 40px; }
+  #icon { left: 400px; top: 96px; width: 8px; height: 8px; background: #06c; }
+  #total { left: 100px; top: 200px; width: 200px; height: 30px; margin: 0; font-size: 20px; }
+  .row { left: 100px; width: 160px; height: 24px; background: #eef; }
+  #far { left: 100px; top: 2600px; width: 200px; height: 30px; margin: 0; }
+  .copy { left: 400px; top: 300px; width: 120px; height: 24px; }
+  #ghost { left: 400px; top: 380px; width: 120px; height: 24px; visibility: hidden; }
+</style>
+</head>
+<body>
+  <!-- P56: shot --box. Everything sits at a fixed place on white, so a check
+       can ask for red exactly where a box must be: 6 px outside the element's
+       edge (an element under 16 px is boxed as 16 px), and for no red where
+       none was asked. Nothing here is red, and nothing moves. -->
+  <button id="save" class="at">Save changes</button>
+  <span id="icon" class="at" role="img" aria-label="Status dot"></span>
+  <h2 id="total" class="at">Total: 42</h2>
+  <div class="row at" style="top: 300px">Row one</div>
+  <div class="row at" style="top: 340px">Row two</div>
+  <div class="row at" style="top: 380px">Row three</div>
+  <div id="gone" style="display: none">Not shown</div>
+  <!-- a hidden copy before the one that shows (a mobile and a desktop button),
+       and an element that keeps its size while it is not shown -->
+  <div class="copy at" style="display: none">Hidden copy</div>
+  <div class="copy at">Shown copy</div>
+  <div id="ghost" class="at">Ghost</div>
+  <div style="height: 3000px"></div>
+  <p id="far" class="at">Far below</p>
+  <script>
+    // what a check reads to say the page was not touched: its nodes, counted
+    window.nodes = () => document.querySelectorAll('*').length;
+  </script>
+</body>
+</html>
