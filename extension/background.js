@@ -2527,6 +2527,22 @@ async function detachDbg(tabId) {
   }
 }
 
+// A worker that died mid-command (a crash: a sleeping worker can't hold a
+// session, the attach keeps it awake) leaves its debugger attached. cdpRefs
+// died with it, so the "debugging this browser" bar stayed up, unseen by
+// doctor, until a command happened to touch that tab. Called at the END of
+// hydration and nowhere else: emulatedTabs is restored by then (an emulation
+// owns its session across restarts) and no command has run (handle() awaits
+// `ready`), so nothing this worker attached can be in the list. A blind
+// detach is safe: it reaches this extension's own session only, and DevTools
+// or another extension's answers "Debugger is not attached" (review EE-F6).
+async function sweepOrphanDebuggers() {
+  for (const t of await chrome.debugger.getTargets()) {
+    if (!t.attached || !Number.isInteger(t.tabId) || emulatedTabs.has(t.tabId) || cdpRefs.has(t.tabId)) continue;
+    await chrome.debugger.detach({ tabId: t.tabId }).then(() => logLine('dbg -' + t.tabId + ' (boot: left attached by a worker that died)'), () => {});
+  }
+}
+
 // External detach (user cancels the "debugging" infobar, DevTools opens on the
 // tab, extension reload) invalidates the refcount silently — without this, a
 // stale count makes every later unemulate's detach a no-op and the session
@@ -2782,6 +2798,7 @@ const ready = (async () => {
       }
     }
   } catch {}
+  await sweepOrphanDebuggers().catch(() => {});
   journal('boot', null, `v${chrome.runtime.getManifest().version} driven=${drivenTabs.size}`);
 })();
 

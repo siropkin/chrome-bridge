@@ -1011,7 +1011,9 @@ try {
     // concurrent commands on one tab (stress-measured: 13% failures, 70s
     // lost-callback hangs, debugger sessions leaked onto later commands).
     assert(bg.split('chrome.debugger.attach(').length === 2, 'ext: one debugger-attach site (the refcount helper)');
-    assert(bg.split('chrome.debugger.detach(').length === 2, 'ext: one debugger-detach site (the refcount helper)');
+    // The second detach is the boot sweep: it runs at the end of hydration, before any
+    // command exists to race with (test/background.mjs pins where it is called).
+    assert(bg.split('chrome.debugger.detach(').length === 3 && bg.slice(bg.indexOf('async function sweepOrphanDebuggers('), bg.indexOf('// External detach (user cancels')).includes('chrome.debugger.detach('), 'ext: two debugger-detach sites (the refcount helper, the boot sweep)');
     // Every full-body attach site rides withDbg (queue + attach + try/finally
     // detach) — the hand-copied attach/try/finally detached even after a
     // FAILED attach, re-entering the refcount at 0 as a phantom doctor row.

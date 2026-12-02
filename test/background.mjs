@@ -73,6 +73,38 @@ test('snap --text: no text, a scope that is not there, a stuck tab and an emoji 
   assert.ok(part.startsWith('x'.repeat(19999) + '\n… cut at 19999 of 20005 chars — next part: snap <match> --text --from 19999'), 'the cut never splits a two-unit character');
 });
 
+// The boot sweep (P24, review G4 and EE-F6): a worker that died mid-command leaves its debugger
+// attached, and nothing in the new worker knew. loadWorker() can't show it (its chrome never answers).
+test('boot: a debugger a dead worker left attached is detached at the end of hydration; an emulation\'s, a live command\'s and anyone else\'s stay', async () => {
+  const detached = [];
+  const logged = [];
+  const context = vm.createContext({
+    emulatedTabs: new Set([2]),
+    cdpRefs: new Map([[3, 1]]),
+    logLine: (line) => logged.push(line),
+    chrome: { debugger: {
+      getTargets: async () => [
+        { type: 'page', tabId: 1, attached: true }, // ours, orphaned
+        { type: 'page', tabId: 2, attached: true }, // an emulation owns it
+        { type: 'page', tabId: 3, attached: true }, // a command of this worker
+        { type: 'page', tabId: 4, attached: true }, // DevTools: Chrome refuses the detach
+        { type: 'page', tabId: 5, attached: false },
+        { type: 'worker', attached: true }, // no tab
+      ],
+      detach: async ({ tabId }) => { detached.push(tabId); if (tabId === 4) throw new Error('Debugger is not attached to the tab with id: 4.'); },
+    } },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function sweepOrphanDebuggers('), source.indexOf('// External detach (user cancels')), context);
+  await context.sweepOrphanDebuggers();
+  assert.deepEqual(detached, [1, 4]);
+  assert.deepEqual(logged, ['dbg -1 (boot: left attached by a worker that died)'], 'only a detach that happened is logged');
+  // Where it runs matters as much: after the stored emulations are back and before any command (handle() awaits ready).
+  const boot = source.slice(source.indexOf('const ready = (async () => {'), source.indexOf('async function setEmulation('));
+  const at = boot.indexOf('await sweepOrphanDebuggers().catch(() => {});');
+  assert.ok(at > boot.indexOf('for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);') && at > boot.indexOf('hydrated = true;') && at < boot.indexOf("journal('boot'"), 'the sweep is the last step of hydration');
+  assert.equal(source.split('sweepOrphanDebuggers(').length - 1, 2, 'defined once, called once: a sweep outside hydration could detach a session a command just opened');
+});
+
 const listenerSource = source.slice(source.indexOf('chrome.runtime.onMessage.addListener('), source.indexOf('// --- CDP debugger refcount'));
 
 function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map() } = {}) {
