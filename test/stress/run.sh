@@ -676,7 +676,8 @@ s_edges() {
   assert_grep "long text: the cut line is on stderr too (a pipe to grep drops the last line)" "$OUT/09-textlong.err" '^… cut at 20000 of 81010 chars'
   if [ "$(head -c 20000 "$OUT/09-textlong.log" | wc -c | tr -d ' ')" = 20000 ] && [ "$(wc -l <"$OUT/09-textlong.log" | tr -d ' ')" -gt 700 ]; then ok "long text: the first part is 20,000 characters"; else bad "long text: the first part is not 20,000 characters (see out/09-textlong.log)"; fi
   "${CLI[@]}" snap "$tl" '#rows' --text --from 80973 --profile "$P1" >"$OUT/09-textlong-end.log" 2>&1
-  if [ "$(cat "$OUT/09-textlong-end.log")" = "row 3000 of the long text." ]; then ok "long text: --from reads on from that character, and the last part has no cut line"; else bad "long text: --from 80973 of #rows (see out/09-textlong-end.log)"; fi
+  # stderr is in the log on purpose (no cut line there either); a stale server's or extension's own "⚠ " line is not this check's
+  if [ "$(grep -v '^⚠ ' "$OUT/09-textlong-end.log")" = "row 3000 of the long text." ]; then ok "long text: --from reads on from that character, and the last part has no cut line"; else bad "long text: --from 80973 of #rows (see out/09-textlong-end.log)"; fi
   "${CLI[@]}" snap "$tl" --text --from 90000 --profile "$P1" >>"$OUT/09-textlong-end.log" 2>&1
   assert_grep "long text: a --from past the end says how long the text is" "$OUT/09-textlong-end.log" 'ERROR: --from 90000 is past the end: this text has 81010 chars now'
   "${CLI[@]}" close "$tl" --profile "$P1" >/dev/null 2>&1
