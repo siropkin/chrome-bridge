@@ -2714,7 +2714,20 @@ test('cloud: a command line runs through the CLI grammar, tagged with the cloud 
 test('cloud: refusals name the next step and run nothing', async () => {
   const { call, handled, text, ws, flush } = await cloudArm();
   assert.match(text(await call('chrome', { command: 'start' })), /^start manages the user's local chrome-bridge install; it isn't available through Cloud Bridge\.$/);
-  assert.match(text(await call('chrome', { command: 'frobnicate x' })), /^Unknown command: frobnicate\. Commands: tabs, /);
+  assert.match(text(await call('chrome', { command: 'frobnicate x' })), /^Unknown command: frobnicate\. Commands: tabs, .*, resize\. One command's form: help <command>$/);
+  // P51: `help snap` was an unknown word and `snap --help` looked for a tab named --help.
+  const snapHelp = 'usage: snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]\nOr call chrome_snap / chrome_text: a typed tool takes named arguments and describes each.';
+  for (const command of ['help snap', 'snap --help', 'help snap github']) assert.deepEqual([text(await call('chrome', { command })), (await call('chrome', { command })).isError], [snapHelp, false], command);
+  assert.equal(text(await call('chrome', { command: 'help eval' })), 'usage: eval <match> <js|->', 'a command with no typed tool and no file: its usage line alone');
+  assert.match(text(await call('chrome', { command: 'help shot' })), /^usage: shot <match> <out> .*\nThrough Cloud Bridge the part that is a file or the clipboard on the CLI's computer differs: the chrome tool's description says how\.\nOr call chrome_shot: /);
+  assert.match(text(await call('chrome', { command: 'help' })), /^Commands: tabs, .*\. One command's form: help <command>$/);
+  assert.match(text(await call('chrome', { command: 'help frobnicate' })), /^Unknown command: frobnicate\. Commands: tabs, /);
+  assert.match(text(await call('chrome', { command: 'help start' })), /^start manages the user's local chrome-bridge install/);
+  assert.match(text(await call('chrome_batch', { lines: ['help press', 'frobnicate'] })), /^\$ help press\nusage: press <match> .*\n\$ frobnicate\nUnknown command: frobnicate\. /s);
+  assert.equal(handled.length, 0, 'help and a wrong word run nothing');
+  await call('chrome', { command: 'note github --help' });
+  assert.deepEqual([handled.length, handled[0]?.type, handled[0]?.text], [1, 'note', '--help'], '--help is help only as the first word after the command');
+  handled.length = 0;
   assert.match(text(await call('chrome', { command: '--profile elm tabs' })), /--profile elm is not this Chrome \("oak"\)/);
   assert.match(text(await call('chrome', { command: '--profile --x tabs' })), /^--profile needs an id or name: pick the Chrome with the tool's profile argument instead$/, 'no cli.mjs in cloud errors');
   await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { click: 'off', eval: 'off' }, settingsUrl: 'https://hub.example/app/settings?profile=a1' } });

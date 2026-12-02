@@ -45,7 +45,7 @@ No checkout, or no extension ever connected? Have the user install the extension
 
 ## Commands at a glance
 
-Flags and edge cases: [reference/commands.md](reference/commands.md); one command's usage alone, from the CLI: `node <repo>/cli.mjs help <command>` (or `<command> --help`).
+Flags and edge cases: [reference/commands.md](reference/commands.md); one command's usage alone: `node <repo>/cli.mjs help <command>` (or `<command> --help`; through Cloud Bridge, `help <command>` on the `chrome` tool).
 
 - **Tabs:** `tabs [match]` · `open <url>` · `nav <match> <url>` · `close <match> [--all]` (only tabs YOU opened) · `release <match>` · `mark <match>` · `activate <match>` (deliberately focuses the tab and its window).
 - **Read:** `snap` (`--text` for the page's text) · `measure <match> <css|@ref>` (rect + computed styles of every match — layout truth without pixels) · `eval <match> <js|->` (runs in the page world — page globals visible) · `console <match> [--ask]` · `ask <match> <question>` (local Nano) · `fetch <match> <url> [--out f] [--header "k: v"] [--csrf]` (in-page, rides the login) · `net <match> [--filter s] [--body s] [--ws] [--har f]` · `perf <match>` (CPU; visible tab).

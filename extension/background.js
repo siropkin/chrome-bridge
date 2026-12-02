@@ -1120,8 +1120,24 @@ async function cloudArgv(link, argv, report) {
   let ask = null;
   try {
     if (!argv[0]) return cloudText('Empty command. Start with: tabs', true);
+    // help <command> and <command> --help, as the CLI answers them: here `help`
+    // was an unknown word, `snap --help` looked for a tab named --help, and a
+    // wrong word got the names with no way to one command's form (P51). --help
+    // counts only as the first word after the command (`note m --help` is text).
+    const names = `Commands: ${C.REGISTRY.filter((c) => c.scope === 'browser').map((c) => c.name).join(', ')}. One command's form: help <command>`;
+    const asked = argv[0] === 'help' || argv[1] === '--help';
+    if (argv[0] === 'help') argv = argv.slice(1);
+    if (!argv[0]) return cloudText(names);
     const entry = C.lookup(argv[0]);
-    if (!entry) return cloudText(`Unknown command: ${argv[0]}. Commands: ${C.REGISTRY.filter((c) => c.scope === 'browser').map((c) => c.name).join(', ')}.`, true);
+    if (!entry) return cloudText(`Unknown command: ${argv[0]}. ${names}`, true);
+    if (asked && entry.scope === 'browser') {
+      const typed = C.TOOLS.filter((t) => t.command === entry.name).map((t) => t.name);
+      return cloudText([
+        `usage: ${entry.usage}`,
+        ...(entry.diskBound ? ["Through Cloud Bridge the part that is a file or the clipboard on the CLI's computer differs: the chrome tool's description says how."] : []),
+        ...(typed.length ? [`Or call ${typed.join(' / ')}: a typed tool takes named arguments and describes each.`] : []),
+      ].join('\n'));
+    }
     report.command = entry.name;
     if (entry.scope !== 'browser') return cloudText(`${entry.name} manages the user's local chrome-bridge install; it isn't available through Cloud Bridge.`, true);
     // shot's <out> is a file on the CLI's disk; the cloud returns the image, so the name is optional.

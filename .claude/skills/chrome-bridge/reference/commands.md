@@ -1,6 +1,6 @@
 # chrome-bridge — command reference
 
-Every command runs as `node <repo>/cli.mjs <command> …`. `<match>` is a URL/title substring that must identify exactly one tab in the selected profile (ambiguous matches are refused before anything runs — re-run with a longer match), or `id:<tabId>` for one exact tab. `--profile <id or name>` routes to one Chrome profile when several are connected. From the CLI (not through Cloud Bridge, whose tools describe themselves), `help <command>` (or `<command> --help`, as the first word after the command) prints that command's usage alone; a word that is no command answers in one line with the command names and, for a typo, the nearest one.
+Every command runs as `node <repo>/cli.mjs <command> …`. `<match>` is a URL/title substring that must identify exactly one tab in the selected profile (ambiguous matches are refused before anything runs — re-run with a longer match), or `id:<tabId>` for one exact tab. `--profile <id or name>` routes to one Chrome profile when several are connected. `help <command>` (or `<command> --help`, as the first word after the command) prints that command's usage alone; a word that is no command answers in one line with the command names and, for a typo, the nearest one. Through Cloud Bridge's `chrome` tool the same two forms answer with the command's one usage line and its typed tool, if it has one.
 
 ## Commands
 
