@@ -5,10 +5,15 @@
 # Preconditions:
 #   - two Chrome profiles connected (multi-profile sections; else they SKIP);
 #     profile 1 = first connected, or pin it by name: STRESS_P1=<name>
-#   - the profile-1 Chrome window must be VISIBLE (pixel/shot/dialog/trusted
-#     sections need a rendering window — occluded windows suspend rendering);
-#     a preflight probe refuses the run up front when it is hidden
 #   - node test/stress/server.mjs running on :9334 (run.sh starts it if down)
+# What a local run does to the person's screen (P70): one check, in `trusted`,
+# brings a test tab to the front for a few seconds (it is the check of
+# `activate` itself); the suite says "hands off Chrome" before it and gives the
+# front tab and the front app back after it. Every other step that needs a page
+# in front runs under `emulate <match> focus`: no tab is selected, Chrome is
+# not raised, and the window may sit under other apps. CI and STRESS_ACTIVATE=1
+# use a real `activate` for all of them, as one block at the end.
+# `misc` resizes the real window only in CI or with STRESS_RESIZE=1.
 # Every test tab this suite opens, it closes (the `cleanup` section; fixture
 # tabs a partial or aborted earlier run left behind are swept at startup).
 # Expected failures assert their error text; a summary with PASS/FAIL counts
@@ -51,15 +56,27 @@ need2() { [ -n "$P2" ]; } # multi-profile sections skip silently via the caller
 # the hidden-tab path stays covered by local runs). The diff MECHANICS under
 # test are visibility-independent; GitHub sets CI=true.
 ci_vis() { [ -n "${CI:-}" ] && "${CLI[@]}" activate "$1" --profile "$P1" >/dev/null 2>&1 || true; }
-# front <match> [--profile p]: activate a tab, and say so when the WINDOW is
-# off screen (activate replies "tab is still hidden"). Every trusted/pixel
-# check after that fails for this reason alone, in messages that read like a
-# product regression — the human switching apps mid-run did exactly that. The
-# same activate call as before, only observed; the summary names the sections.
-OFFSCREEN=""
+# front <match> [--profile p]: make a tab count as in front for trusted (CDP)
+# input and perf. Locally that is `emulate <match> focus`: no tab is selected
+# and Chrome is not raised (measured 2026-12-02 on Chrome 158, the `focus`
+# section: trusted input, the chooser, perf and shots all work under it, in a
+# background tab and in a covered window). CI, where nobody sits at the screen,
+# and STRESS_ACTIVATE=1 keep the real `activate`.
+FRONT_REAL=""; [ -n "${CI:-}${STRESS_ACTIVATE:-}" ] && FRONT_REAL=1
 front() {
+  if [ -n "$FRONT_REAL" ]; then front_real "$@"; return 0; fi
+  local m=$1; shift
+  "${CLI[@]}" emulate "$m" focus "$@" >/dev/null 2>&1
+  return 0
+}
+# front_real: a real activate, and say so when the WINDOW is off screen
+# (activate replies "tab is still hidden": a locked screen, a sleeping display).
+# Every trusted check after that fails for this reason alone, in messages that
+# read like a product regression. The summary names the sections.
+OFFSCREEN=""
+front_real() {
   if "${CLI[@]}" activate "$@" 2>&1 | grep -q 'still hidden'; then
-    echo "WARN [$SECTION] profile 1's window is off screen (activate: tab is still hidden) — the trusted/pixel checks that follow fail for that alone"
+    echo "WARN [$SECTION] profile 1's window is off screen (activate: tab is still hidden) — the trusted checks that follow fail for that alone"
     case " $OFFSCREEN " in *" $SECTION "*) ;; *) OFFSCREEN="$OFFSCREEN $SECTION" ;; esac
   fi
   return 0
@@ -68,10 +85,47 @@ front() {
 # The front tab of every window of profile 1 (sorted ids), and the app that
 # has the keyboard (macOS; empty elsewhere). `lsappinfo` and `open -b` need no
 # Accessibility or Screen Recording permission.
-active_ids() {
-  "${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).filter(t=>t.active).map(t=>t.id).sort((a,b)=>a-b).join(" "))}catch{console.log("")}})'
+p1_ids() { # p1_ids active|all
+  "${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).filter(t=>process.argv[1]==="all"||t.active).map(t=>t.id).sort((a,b)=>a-b).join(" "))}catch{console.log("")}})' "$1"
 }
+active_ids() { p1_ids active; }
 front_app() { command -v lsappinfo >/dev/null 2>&1 && lsappinfo info -only bundleid "$(lsappinfo front 2>/dev/null)" 2>/dev/null | cut -d'"' -f4; }
+# restore_front <ids> <app>: select each saved front tab that is no longer in
+# front, then bring the saved app back. `activate` raises Chrome each time (it
+# is the only command that selects a tab), so the app comes last.
+restore_front() {
+  local id now; now=" $(active_ids) "
+  for id in $1; do case "$now" in *" $id "*) ;; *) "${CLI[@]}" activate "id:$id" --profile "$P1" >/dev/null 2>&1 || true ;; esac; done
+  if [ -n "$2" ] && [ "$(front_app)" != "$2" ]; then open -b "$2" 2>/dev/null; sleep 1; fi
+  return 0
+}
+# take_window <how long> / give_back: around the steps that really bring a
+# test tab to the front. Said before, undone after, and the undo is checked.
+# ponytail: when Chrome itself was the front app, the window of profile 1 ends
+# on top of Chrome's other windows; nothing here can read their order.
+TAKEN=""; SAVED_TABS=""; SAVED_APP=""
+take_window() {
+  [ -n "$TAKEN" ] && return 0
+  TAKEN=1; SAVED_TABS=$(active_ids); SAVED_APP=$(front_app)
+  echo "⚠ hands off Chrome for $1: the next checks bring test tabs to the front of profile 1 ($P1)'s window, and a key, a click or a tab switch there fails them"
+}
+give_back() {
+  [ -z "$TAKEN" ] && return 0
+  local sec=$SECTION id all want="" now app
+  TAKEN=""; SECTION=window
+  restore_front "$SAVED_TABS" "$SAVED_APP"
+  # a saved tab the person closed meanwhile cannot come back: not this check's
+  all=" $(p1_ids all) "
+  for id in $SAVED_TABS; do case "$all" in *" $id "*) want="$want $id" ;; esac; done
+  now=$(active_ids); app=$(front_app)
+  if [ "$now" = "${want# }" ] && [ "$app" = "$SAVED_APP" ]; then
+    ok "given back: the front tab of each window of profile 1 and the front app are what they were"
+  else
+    bad "not given back: the front tabs were ${want# } and are $now; the front app was ${SAVED_APP:-unknown} and is ${app:-unknown} (someone switching tabs or apps in these seconds reads the same)"
+  fi
+  echo "done: Chrome is yours again"
+  SECTION=$sec
+}
 
 # ---------------------------------------------------------------- section 1
 s_profiles() {
@@ -190,12 +244,6 @@ s_interact() {
   "${CLI[@]}" click rich.html '#pad' --diff >/dev/null 2>&1
   "${CLI[@]}" eval rich.html "document.getElementById('pad-status').textContent" >>"$OUT/03-rich.log"
   assert_grep "untrusted canvas click recorded" "$OUT/03-rich.log" 'canvas click isTrusted=false'
-  # trusted input needs the tab in front (#33) — opens land active:false, so
-  # without activate this click is at the mercy of the window's active tab
-  front rich.html --profile "$P1"
-  "${CLI[@]}" click rich.html '#pad' --trusted --diff >/dev/null 2>&1
-  "${CLI[@]}" eval rich.html "document.getElementById('pad-status').textContent" >>"$OUT/03-rich.log"
-  assert_grep "trusted canvas click: isTrusted=true" "$OUT/03-rich.log" 'canvas click isTrusted=true'
   # native select: miss must list labels
   "${CLI[@]}" fill rich.html '#sel' 'Delta' >"$OUT/03-selmiss.log" 2>&1 && bad "select miss must fail" || true
   assert_grep "select miss lists labels+values" "$OUT/03-selmiss.log" 'Alpha.*Beta.*Gamma'
@@ -502,7 +550,7 @@ s_focus() {
 s_perf() {
   SECTION=perf
   "${CLI[@]}" open "$FX/anim.html" --profile "$P1" >/dev/null
-  front anim.html
+  front anim.html --profile "$P1"
   "${CLI[@]}" perf anim.html --dur 2000 >"$OUT/perf.log" 2>&1
   assert_grep "perf reports renderer CPU" "$OUT/perf.log" '^cpu +renderer [0-9]+%'
   assert_grep "perf splits main-thread busy" "$OUT/perf.log" '^main +busy [0-9]+% — script'
@@ -532,20 +580,8 @@ s_marks() {
   "${CLI[@]}" snap "static.html?x=marks" >/dev/null
   "${CLI[@]}" eval "static.html?x=marks" "document.getElementById('bridge-banner').shadowRoot.getElementById('bridge-disconnect').click(); 'clicked'" >/dev/null 2>&1
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && ok "synthetic ⏏ click ignored (isTrusted guard)" || bad "synthetic click released the tab"
-  # pill ⏏: a trusted (CDP Input) click releases — the human's escape hatch
-  # (activate first: trusted input refuses hidden tabs now, #33)
-  front "static.html?x=marks" --profile "$P1"
-  "${CLI[@]}" click "static.html?x=marks" "#bridge-disconnect" --trusted >"$OUT/07-eject.log" 2>&1
-  sleep 1
-  "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && bad "trusted ⏏ click did not release (click output: out/07-eject.log)" || ok "trusted ⏏ click releases the tab"
-  # The reclaim is ENFORCED (v1.24): the next plain command on a ⏏-released
-  # tab must REFUSE — otherwise an agent in a command loop re-marks the tab
-  # within seconds and, from the human's seat, nobody noticed.
-  "${CLI[@]}" snap "static.html?x=marks" >"$OUT/07-gate.log" 2>&1 || true
-  assert_grep "post-⏏ command refused — the reclaim is enforced" "$OUT/07-gate.log" 'the human released this tab via ⏏'
-  # mark is the deliberate re-claim — this suite wants the tab back for section 8.
-  "${CLI[@]}" mark "static.html?x=marks" >/dev/null 2>&1
-  "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && ok "mark re-claims a ⏏-released tab deliberately" || bad "mark did not re-claim"
+  # (the trusted ⏏ click, the refusal after it and the re-claim by `mark` are
+  # in `trusted`: they need a tab in front. This tab stays driven for `misc`.)
 
   # Status favicon on release. A plain post-release eval can't see the truth
   # (the eval itself re-marks and re-stamps first) — an observer installed
@@ -634,20 +670,26 @@ s_misc() {
   "${CLI[@]}" nav "$M" "$FX/static.html?x=marks" >/dev/null 2>&1
   "${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" >>"$OUT/08.log" 2>&1
   if grep -q '375x667' <(tail -1 "$OUT/08.log") ; then bad "release did not clear emulation"; else ok "release clears emulation"; fi
-  # resize + back: assert on the command's own echo — window.outerWidth reads
-  # 0 in a hidden/minimized window, so an eval readback can't verify it
-  local w0 h0
-  w0=$("${CLI[@]}" eval "$M" "outerWidth" 2>/dev/null)
-  h0=$("${CLI[@]}" eval "$M" "outerHeight" 2>/dev/null)
-  "${CLI[@]}" resize "$M" 900 700 >>"$OUT/08.log" 2>&1
-  assert_grep "resize applied" "$OUT/08.log" '"width":900,"height":700'
-  if [ "$w0" -gt 100 ] 2>/dev/null; then
-    "${CLI[@]}" resize "$M" "$w0" "$h0" >/dev/null 2>&1
-    ok "resized back to ${w0}x${h0}"
+  # resize + back: it changes the person's real window (and a maximized or
+  # fullscreen one comes back as a normal one), so locally it is skipped.
+  if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then
+    echo "SKIP [misc] resize (it changes the real window's size): runs in CI, or here with STRESS_RESIZE=1"
   else
-    # the original size is unknowable (hidden window) — a sane restore
-    "${CLI[@]}" resize "$M" 1280 900 >/dev/null 2>&1
-    ok "resized back to a sane 1280x900 (original read 0 — hidden window)"
+    # assert on the command's own echo — window.outerWidth reads 0 in a
+    # hidden/minimized window, so an eval readback can't verify it
+    local w0 h0
+    w0=$("${CLI[@]}" eval "$M" "outerWidth" 2>/dev/null)
+    h0=$("${CLI[@]}" eval "$M" "outerHeight" 2>/dev/null)
+    "${CLI[@]}" resize "$M" 900 700 >>"$OUT/08.log" 2>&1
+    assert_grep "resize applied" "$OUT/08.log" '"width":900,"height":700'
+    if [ "$w0" -gt 100 ] 2>/dev/null; then
+      "${CLI[@]}" resize "$M" "$w0" "$h0" >/dev/null 2>&1
+      ok "resized back to ${w0}x${h0}"
+    else
+      # the original size is unknowable (hidden window) — a sane restore
+      "${CLI[@]}" resize "$M" 1280 900 >/dev/null 2>&1
+      ok "resized back to a sane 1280x900 (original read 0 — hidden window)"
+    fi
   fi
   # batch error-stop semantics
   printf 'eval "%s" "window.__stop=1; String(window.__stop)"\nnosuchcommand\neval "%s" "window.__stop=2; String(window.__stop)"\n' "$M" "$M" \
@@ -993,12 +1035,41 @@ s_trusted() {
   "${CLI[@]}" open "$FX/static.html?x=trusted" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-hidden.log" 2>&1 && bad "trusted click on a hidden tab must fail" || true
   assert_grep "hidden-tab trusted refusal names the remedy" "$OUT/trusted-hidden.log" 'tab is hidden.*activate'
-  front "x=trusted" --profile "$P1"
+  # The one real `activate` of a local run: this is the check of that command.
+  # Announced, and the front tab and the front app are given back right after.
+  take_window "a few seconds"
+  front_real "x=trusted" --profile "$P1"
   "${CLI[@]}" eval "x=trusted" 'document.visibilityState' --profile "$P1" >"$OUT/trusted-vis.log" 2>&1
   assert_grep "activate makes the tab visible" "$OUT/trusted-vis.log" '^visible$'
   "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-front.log" 2>&1
   assert_grep "trusted click works once the tab is in front" "$OUT/trusted-front.log" 'clicked button \(trusted\)'
   "${CLI[@]}" close "x=trusted" --profile "$P1" >/dev/null 2>&1
+  [ -z "$FRONT_REAL" ] && give_back
+  # From `interact`: a canvas takes the click only when it is trusted.
+  local R="rich.html?x=trusted"
+  "${CLI[@]}" open "$FX/$R" --profile "$P1" >/dev/null 2>&1
+  front "$R" --profile "$P1"
+  "${CLI[@]}" click "$R" '#pad' --trusted --diff --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" eval "$R" "document.getElementById('pad-status').textContent" --profile "$P1" >"$OUT/trusted-canvas.log" 2>&1
+  assert_grep "trusted canvas click: isTrusted=true" "$OUT/trusted-canvas.log" 'canvas click isTrusted=true'
+  "${CLI[@]}" close "$R" --profile "$P1" >/dev/null 2>&1
+  # From `marks`: the pill's ⏏ takes a trusted click only (the human's escape
+  # hatch), the next plain command is then refused, and `mark` re-claims.
+  local E="static.html?x=eject"
+  "${CLI[@]}" open "$FX/$E" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" snap "$E" --profile "$P1" >/dev/null 2>&1 # the mark puts the pill on
+  front "$E" --profile "$P1"
+  "${CLI[@]}" click "$E" "#bridge-disconnect" --trusted --profile "$P1" >"$OUT/07-eject.log" 2>&1
+  sleep 1
+  "${CLI[@]}" tabs "$E" --profile "$P1" | grep -q '"driven":true' && bad "trusted ⏏ click did not release (click output: out/07-eject.log)" || ok "trusted ⏏ click releases the tab"
+  # The reclaim is ENFORCED (v1.24): the next plain command on a ⏏-released
+  # tab must REFUSE — otherwise an agent in a command loop re-marks the tab
+  # within seconds and, from the human's seat, nobody noticed.
+  "${CLI[@]}" snap "$E" --profile "$P1" >"$OUT/07-gate.log" 2>&1 || true
+  assert_grep "post-⏏ command refused — the reclaim is enforced" "$OUT/07-gate.log" 'the human released this tab via ⏏'
+  "${CLI[@]}" mark "$E" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" tabs "$E" --profile "$P1" | grep -q '"driven":true' && ok "mark re-claims a ⏏-released tab deliberately" || bad "mark did not re-claim"
+  "${CLI[@]}" close "$E" --profile "$P1" >/dev/null 2>&1
   # #51: the trusted path names a modal the click opened, same as synthetic.
   "${CLI[@]}" open "$FX/modal.html?x=trusted" --profile "$P1" >/dev/null 2>&1
   front "modal.html?x=trusted" --profile "$P1"
@@ -1067,6 +1138,44 @@ s_trusted() {
   "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >/dev/null 2>&1
   [ "$(aim_st)" = late ] && ok "the same trusted click lands on the second try" || bad "the same trusted click lands on the second try (status: $(aim_st))"
   "${CLI[@]}" close "$A" --profile "$P1" >/dev/null 2>&1
+  # From `issues`: the two blocks that need a tab in front.
+  # #53: trusted type/press + targetless paste descend same-origin iframes —
+  # Slides/Docs keep the caret in an editor iframe while the top frame's
+  # activeElement is the <iframe> itself.
+  # #54: trusted type maps punctuation to real Windows VKs ('.' = 190 Period,
+  # not 46 Delete) — a keyCode-filtering numeric input keeps 1.5-2,3 intact.
+  # loaded over HTTP: file: origins are opaque, the srcdoc iframe's
+  # contentDocument is unreachable there, and the descent must same-origin in
+  "${CLI[@]}" open "$HTTP/framefocus.html" --profile "$P1" >/dev/null 2>&1
+  front framefocus --profile "$P1"
+  "${CLI[@]}" type framefocus '#num' '1.5-2,3' --trusted --profile "$P1" >"$OUT/issue54.log" 2>&1
+  "${CLI[@]}" eval framefocus "document.getElementById('num').value" --profile "$P1" >>"$OUT/issue54.log" 2>&1
+  assert_grep "trusted type: punctuation survives a keyCode filter" "$OUT/issue54.log" '^1.5-2,3$'
+  "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').focus(); 'f'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" type framefocus '#ed' --trusted --profile "$P1" -- 'hello frame' >"$OUT/issue53.log" 2>&1
+  assert_grep "trusted type descends into a same-origin iframe" "$OUT/issue53.log" 'typed 11 chars into <div contenteditable>'
+  "${CLI[@]}" paste framefocus --profile "$P1" -- ' + pasted' >>"$OUT/issue53.log" 2>&1
+  "${CLI[@]}" press framefocus Backspace --trusted --profile "$P1" >>"$OUT/issue53.log" 2>&1
+  "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').innerText" --profile "$P1" >>"$OUT/issue53.log" 2>&1
+  assert_grep "targetless paste + trusted press work inside the iframe" "$OUT/issue53.log" '^hello frame \+ paste$'
+  "${CLI[@]}" close framefocus --profile "$P1" >/dev/null 2>&1
+  # #56: upload --chooser intercepts the pick-time file input (the Slides
+  # detached-input pattern) — no OS dialog, files land on the input the app
+  # created at click time. Trusted trigger click → hidden tab refuses first.
+  echo 'chooser one' >"$OUT/chooser1.txt"; echo 'chooser two' >"$OUT/chooser2.txt"
+  "${CLI[@]}" open "$FX/chooser.html" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1 && bad "chooser upload on a hidden tab must refuse" || true
+  assert_grep "hidden-tab chooser refusal names activate" "$OUT/issue56.log" 'tab is hidden.*activate'
+  front chooser --profile "$P1"
+  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1
+  assert_grep "chooser upload reports the file" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'
+  "${CLI[@]}" eval chooser "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/issue56.log" 2>&1
+  assert_grep "the pick-time input received the file" "$OUT/issue56.log" '^got: chooser1.txt:'
+  "${CLI[@]}" upload chooser '#pickmulti' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1
+  assert_grep "multi-file chooser takes both files" "$OUT/issue56.log" 'uploaded 2 file\(s\)'
+  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1 && bad "single-file chooser must refuse two files" || true
+  assert_grep "single-file chooser refuses two files" "$OUT/issue56.log" 'takes a single file'
+  "${CLI[@]}" close chooser --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 12
@@ -1091,26 +1200,6 @@ s_issues() {
     assert_ngrep "shot fires no resize/visibility/focus on a hidden tab" "$OUT/issue52.log" 'resize|REMOUNT|visibilitychange'
     "${CLI[@]}" close shotreset --profile "$P1" >/dev/null 2>&1
   fi
-  # #53: trusted type/press + targetless paste descend same-origin iframes —
-  # Slides/Docs keep the caret in an editor iframe while the top frame's
-  # activeElement is the <iframe> itself.
-  # #54: trusted type maps punctuation to real Windows VKs ('.' = 190 Period,
-  # not 46 Delete) — a keyCode-filtering numeric input keeps 1.5-2,3 intact.
-  # loaded over HTTP: file: origins are opaque, the srcdoc iframe's
-  # contentDocument is unreachable there, and the descent must same-origin in
-  "${CLI[@]}" open "$HTTP/framefocus.html" --profile "$P1" >/dev/null 2>&1
-  front framefocus --profile "$P1"
-  "${CLI[@]}" type framefocus '#num' '1.5-2,3' --trusted --profile "$P1" >"$OUT/issue54.log" 2>&1
-  "${CLI[@]}" eval framefocus "document.getElementById('num').value" --profile "$P1" >>"$OUT/issue54.log" 2>&1
-  assert_grep "trusted type: punctuation survives a keyCode filter" "$OUT/issue54.log" '^1.5-2,3$'
-  "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').focus(); 'f'" --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" type framefocus '#ed' --trusted --profile "$P1" -- 'hello frame' >"$OUT/issue53.log" 2>&1
-  assert_grep "trusted type descends into a same-origin iframe" "$OUT/issue53.log" 'typed 11 chars into <div contenteditable>'
-  "${CLI[@]}" paste framefocus --profile "$P1" -- ' + pasted' >>"$OUT/issue53.log" 2>&1
-  "${CLI[@]}" press framefocus Backspace --trusted --profile "$P1" >>"$OUT/issue53.log" 2>&1
-  "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').innerText" --profile "$P1" >>"$OUT/issue53.log" 2>&1
-  assert_grep "targetless paste + trusted press work inside the iframe" "$OUT/issue53.log" '^hello frame \+ paste$'
-  "${CLI[@]}" close framefocus --profile "$P1" >/dev/null 2>&1
   # #55: click --diff on a slow-navigating link — the commit outruns the
   # page-side observer's window, so its noop warning is stale by the time the
   # nav verdict lands; the verdict must not carry both.
@@ -1166,23 +1255,6 @@ s_issues() {
   echo "elapsed:$((SECONDS - t0))" >>"$OUT/slowcommit4.log"
   assert_grep "same-URL plain click on a slow-parsing page answers within 5s" "$OUT/slowcommit4.log" '^elapsed:[0-5]$'
   "${CLI[@]}" close "id:$scid" --profile "$P1" >/dev/null 2>&1
-  # #56: upload --chooser intercepts the pick-time file input (the Slides
-  # detached-input pattern) — no OS dialog, files land on the input the app
-  # created at click time. Trusted trigger click → hidden tab refuses first.
-  echo 'chooser one' >"$OUT/chooser1.txt"; echo 'chooser two' >"$OUT/chooser2.txt"
-  "${CLI[@]}" open "$FX/chooser.html" --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1 && bad "chooser upload on a hidden tab must refuse" || true
-  assert_grep "hidden-tab chooser refusal names activate" "$OUT/issue56.log" 'tab is hidden.*activate'
-  front chooser --profile "$P1"
-  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1
-  assert_grep "chooser upload reports the file" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'
-  "${CLI[@]}" eval chooser "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/issue56.log" 2>&1
-  assert_grep "the pick-time input received the file" "$OUT/issue56.log" '^got: chooser1.txt:'
-  "${CLI[@]}" upload chooser '#pickmulti' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1
-  assert_grep "multi-file chooser takes both files" "$OUT/issue56.log" 'uploaded 2 file\(s\)'
-  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1 && bad "single-file chooser must refuse two files" || true
-  assert_grep "single-file chooser refuses two files" "$OUT/issue56.log" 'takes a single file'
-  "${CLI[@]}" close chooser --profile "$P1" >/dev/null 2>&1
   # #57: the pill was light DOM in <body> — a body.innerText eval scraped the
   # bridge's own narration ('🟣 running a script…' was the ONLY text on an
   # unrendered SPA and came back as the eval result). The pill lives in a
@@ -1347,7 +1419,10 @@ cleanup() {
 }
 
 # ---------------------------------------------------------------- main
-ALL="profiles churn interact dialog pixel waits net focus perf marks misc edges ids refs type trusted issues safety doctor cleanup"
+# The steps that need a tab in front are last (perf, trusted), so in CI and
+# with STRESS_ACTIVATE=1 the window is taken once. doctor stays late: the
+# first commands after its extension reload can fail on a cold worker.
+ALL="profiles churn interact dialog pixel waits net focus marks misc edges ids refs type issues safety perf trusted doctor cleanup"
 SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
@@ -1397,25 +1472,31 @@ file://$REPO/test/upload.html" SWEEP_PROFILES="$P1 $P2" node -e '
   });' | while read -r id prof; do
   "${CLI[@]}" close "id:$id" ${prof:+--profile "$prof"} >/dev/null 2>&1 && echo "swept a leftover fixture tab from an earlier run: id:$id${prof:+ ($prof)}"
 done
-# Window preflight: trusted input, pixels and dialogs need profile 1's window
-# really on screen. Hidden, those sections fail one by one with product-
-# shaped messages ("trusted ⏏ click did not release") that read like a
-# regression in whatever was just changed — stop up front and name the fix.
-needs_window() { for s in $SECTIONS; do case $s in interact|dialog|pixel|perf|marks|trusted|issues) return 0 ;; esac; done; return 1; }
+# Window preflight, only where the run will really bring tabs to the front
+# (CI, STRESS_ACTIVATE=1): with profile 1's window off screen those checks
+# fail one by one with product-shaped messages ("trusted ⏏ click did not
+# release") that read like a regression in whatever was just changed — stop
+# up front and name the fix. The probe gives the front tab and app back. A
+# local run fronts nothing here: its steps run under focus emulation.
+needs_window() { [ -n "$FRONT_REAL" ] || return 1; for s in $SECTIONS; do case $s in pixel|perf|trusted) return 0 ;; esac; done; return 1; }
 if needs_window; then
+  tabs0=$(active_ids); app0=$(front_app)
   "${CLI[@]}" open "$FX/static.html?x=visprobe" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" activate "static.html?x=visprobe" --profile "$P1" >/dev/null 2>&1
   vis=$("${CLI[@]}" eval "static.html?x=visprobe" 'document.visibilityState' --profile "$P1" 2>/dev/null)
   "${CLI[@]}" close "static.html?x=visprobe" --all --profile "$P1" >/dev/null 2>&1
+  restore_front "$tabs0" "$app0"
   if [ -z "$vis" ]; then
     echo "FAIL [preflight] profile 1 ($P1): the window probe got no answer (open/activate/eval of $FX/static.html?x=visprobe failed) — check \`node cli.mjs health\` and that the extension can read $FX"
     exit 1
   elif [ "$vis" != visible ]; then
-    echo "FAIL [preflight] profile 1 ($P1): its Chrome window is not on screen (visibilityState: $vis) — the trusted-input/pixel/dialog checks would fail for that alone. Bring $P1's window to the front (not minimized, not covered by another app) and keep it there, or pin a visible profile: STRESS_P1=<name>"
+    echo "FAIL [preflight] profile 1 ($P1): its Chrome window is not on screen (visibilityState: $vis) — the trusted-input checks would fail for that alone. Unlock the screen and bring $P1's window back (not minimized), or pin a visible profile: STRESS_P1=<name>"
     exit 1
   fi
 fi
 for sec in $SECTIONS; do
+  # where tabs really come to the front, those sections are one announced block
+  case $sec in perf|trusted) [ -n "$FRONT_REAL" ] && take_window "about a minute" ;; *) give_back ;; esac
   case $sec in
     profiles) s_profiles ;; churn) s_churn ;; interact) s_interact ;; dialog) s_dialog ;;
     pixel) s_pixel ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
@@ -1423,7 +1504,8 @@ for sec in $SECTIONS; do
     *) echo "unknown section: $sec" ;;
   esac
 done
+give_back
 echo
-[ -n "$OFFSCREEN" ] && echo "⚠ profile 1 ($P1)'s window was off screen during:$OFFSCREEN — those failures are the environment, not the product. Bring the window to the front, keep it there, and re-run: test/stress/run.sh$OFFSCREEN"
+[ -n "$OFFSCREEN" ] && echo "⚠ profile 1 ($P1)'s window was off screen during:$OFFSCREEN (a locked screen or a sleeping display) — those failures are the environment, not the product. Unlock, and re-run: test/stress/run.sh$OFFSCREEN"
 echo "=== stress suite: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
