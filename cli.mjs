@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, WINDOWS_QUOTES } = globalThis.BridgeCommands;
+const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, filePath, WINDOWS_QUOTES } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -94,7 +94,7 @@ const imgDims = (b) => {
 
 // The CLI's own path in every "run this next": `node cli.mjs start` only
 // works from the checkout, and an agent's shell is rarely there.
-const SELF = fileURLToPath(import.meta.url);
+const SELF = ((p) => (/\s/.test(p) ? JSON.stringify(p) : p))(fileURLToPath(import.meta.url)); // quoted when it holds a space: the line is pasted into a shell
 const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`;
 
 // soft: return { error } instead of exiting — for callers that translate a
@@ -113,7 +113,7 @@ async function cmd(msg, soft) {
     // undici abort) = it DROPPED an in-flight command — different advice: the
     // command may have partially run, so check history before retrying.
     if (e?.cause?.code === 'ECONNREFUSED') fail(NOT_RUNNING);
-    fail('bridge server dropped the connection mid-command (stopped or restarted) — the command may have partially run; after `node cli.mjs start`, check `history` before retrying');
+    fail('bridge server dropped the connection mid-command (stopped or restarted) — the command may have partially run; after `node ' + SELF + ' start`, check `history` before retrying');
   }
   const out = await res.json().catch(() => null);
   // Two real causes, one message: the server died mid-reply (restart/stop with
@@ -196,6 +196,7 @@ const io = {
   // so a relative path would mean nothing on the other side of the WS.
   resolveFile: (f) => {
     let p;
+    filePath(f); // a control character: a Windows path that lost its backslashes, said before the disk is asked
     try {
       p = fs.realpathSync(f);
     } catch {
@@ -614,7 +615,7 @@ async function runCommand(cmdName, args) {
         try {
           await bridgeFetch(BASE, '/health');
         } catch (e) {
-          if (e instanceof LocalAuthError) fail(`port ${PORT} is taken by a program that can't prove it is this OS user's chrome-bridge server — see who holds it (lsof -i :${PORT}), quit it, then run node cli.mjs start`);
+          if (e instanceof LocalAuthError) fail(`port ${PORT} is taken by a program that can't prove it is this OS user's chrome-bridge server — see who holds it (lsof -i :${PORT}), quit it, then run node ${SELF} start`);
         }
         // A bare 'already running' reads as fully ready while the extension
         // is disconnected — the fresh-start path below says it, this one too.
@@ -681,7 +682,7 @@ async function runCommand(cmdName, args) {
         runCli('start');
         h = await getHealth();
       }
-      if (!h) fail("bridge server not running — update reads the connected extension's version from it: node cli.mjs start");
+      if (!h) fail(`bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
       const plan = updateTarget((h.profiles || []).map((p) => ({ pid: p.id, name: p.name, v: p.v, install: p.install })));
       if (plan.error) fail(plan.error);
       const target = plan.target === 'tag' ? plan.tag : 'the branch';
@@ -756,7 +757,7 @@ async function runCommand(cmdName, args) {
       const after = check ? before : pkgVersion();
       const serverDrift = (h.warn || []).some((w) => /^this server runs|^server code on disk/.test(w));
       const restart = serverHere && (changed || h.v !== after || serverDrift);
-      const elsewhere = h.repo ? `it runs from ${h.repo}; run that checkout's cli.mjs update` : "it isn't this OS user's bridge server — run node cli.mjs start to see what holds the port";
+      const elsewhere = h.repo ? `it runs from ${h.repo}; run that checkout's cli.mjs update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
       if (check) {
         print({ repo, target, via: isGit ? 'git' : 'download', steps, restart: serverHere ? 'when anything changed or the server runs older code' : `no — ${elsewhere}`, ...(plan.note ? { note: plan.note } : {}) });
         break;
@@ -1037,7 +1038,7 @@ async function runCommand(cmdName, args) {
         // stay visible as comments — a silent drop would read as "that
         // command never ran".
         fs.writeFileSync(outFile, lines.map((a) => a.cmd || '# ' + a.line).join('\n') + '\n');
-        console.log(`saved ${outFile} (${lines.length} lines — replay with: node cli.mjs batch < ${outFile})`);
+        console.log(`saved ${outFile} (${lines.length} lines — replay with: node ${SELF} batch < ${outFile})`);
       } else {
         print(lines.map((a) => a.line).join('\n') || '(no history — the ring holds the last 300 commands, and it is empty)');
       }

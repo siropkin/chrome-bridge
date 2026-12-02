@@ -632,7 +632,7 @@ try {
   assert(upMissing.status !== 0 && upMissing.stderr.includes('file not found'), 'cli upload rejects missing file before round trip', upMissing.stdout + upMissing.stderr);
   // A double-quoted Windows path in a batch line: its backslashes are the line's escapes (P24).
   const upWin = await cliStdin('upload example.com #file "C:\\Users\\me\\pic.png"\nupload example.com #file "C:\\Users\\me\\new.png"\n', 'batch');
-  assert(upWin.status !== 0 && upWin.stderr.includes('file not found: C:Usersmepic.png — in a batch line a backslash inside double quotes starts an escape') && upWin.stderr.includes('single quotes'), 'cli upload: a Windows path that lost its backslashes says how to quote it', upWin.stdout + upWin.stderr);
+  assert(upWin.status !== 0 && upWin.stderr.includes('file not found: C:Usersmepic.png — a backslash is an escape inside double quotes in a batch line') && upWin.stderr.includes('single quotes'), 'cli upload: a Windows path that lost its backslashes says how to quote it', upWin.stdout + upWin.stderr);
   const upCtl = await cliStdin('upload example.com #file "C:\\Users\\me\\new.png"\n', 'batch');
   assert(upCtl.status !== 0 && upCtl.stderr.includes('file path "C:Usersme\\new.png" has a control character in it') && !upCtl.stderr.includes('file not found'), 'cli upload: a path with a control character is refused before the disk is asked', upCtl.stdout + upCtl.stderr);
   const upTypo = await cli('upload', 'example.com', '@e5', '--dfif');
@@ -1281,7 +1281,7 @@ try {
     assert(bg.includes('seat-taken') && serverSrc.includes('seat-taken'), 'ext+server: WS seat loss is announced, not churned');
     // The agent's primary failure diagnostics — pin the exact strings.
     assert(serverSrc.includes('extension not connected — load extension/ at chrome://extensions'), 'server: disconnected-extension error text');
-    assert(cliSrc.includes('node cli.mjs start') && !cliSrc.includes('node server.mjs'), 'cli: server-down advice spawns detached (cli start), never foreground server.mjs');
+    assert(cliSrc.includes('start it: node ${SELF} start') && !/node cli\.mjs (start|stop|batch|update)/.test(cliSrc.replace(/^\s*\/\/.*$/gm, '')) && !cliSrc.includes('node server.mjs'), 'cli: server-down advice spawns detached (cli start) by the CLI\'s own path, never foreground server.mjs, and no message says a bare `node cli.mjs …` (it runs only from the checkout)');
     // watch's boot-reset: actSeq resets on restart — without this check every
     // new line is filtered out after a server restart.
     assert(cliSrc.includes('res.boot !== boot'), 'cli: watch resets its cursor on server restart');

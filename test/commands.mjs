@@ -236,18 +236,20 @@ test('a file name that starts with a dash is refused with the right form (shot, 
   assert.equal(C.fileName('a-b.png', 'x'), 'a-b.png', 'a dash inside a name is fine');
   assert.throws(() => C.fileName('-n', 'history [match] [-n N] --batch <out>'), /^Error: '-n' is where the file name goes.*history \[match\] \[-n N\] --batch <out>/);
   // A double-quoted Windows path loses its backslashes to the line's escapes (review EE-F6): the
-  // path that arrives has a new line or a tab in it, and the answer was "file not found: <a path nobody wrote>".
-  const io = { resolveFile: async (f) => f };
-  const lost = (line, path) => assert.rejects(() => parse(line, io), { message: `file path ${JSON.stringify(path)} has a control character in it (a new line, a tab), which no file path has — ${C.WINDOWS_QUOTES}` }, line);
-  await lost('upload m @e1 "C:\\Users\\me\\new file.png"', 'C:Usersme\new file.png');
-  await lost('upload m @e1 ok.png "C:\\tmp\\t.png"', 'C:\tmp\t.png');
+  // path that arrives has a new line or a tab in it, or is a drive letter with no slash after it.
+  const lost = (line, path) => assert.rejects(() => parse(line), { message: `file path ${JSON.stringify(path)} has a control character in it (a new line, a tab), which no file path has — ${C.WINDOWS_QUOTES}` }, line);
   await lost('shot m "C:\\tmp\\n.png"', 'C:\tmp\n.png');
   await lost('net m --har "C:\\tmp\\n.har"', 'C:\tmp\n.har');
   await lost('fetch m https://a.test/x --out "C:\\tmp\\n.bin"', 'C:\tmp\n.bin');
+  assert.throws(() => C.filePath('C:Usersme\new file.png'), /^Error: file path "C:Usersme\\new file\.png" has a control character in it/);
+  assert.equal(C.filePath('C:/Users/me/new file.png'), 'C:/Users/me/new file.png');
+  await assert.rejects(() => parse('shot m "C:\\Users\\me\\pic.png"'), { message: `'C:Usersmepic.png' is a drive letter with no slash after it: a Windows path that lost its backslashes — ${C.WINDOWS_QUOTES} (for a file really named that, write ./C:Usersmepic.png)` });
   assert.match(C.WINDOWS_QUOTES, /single quotes, or write it with forward slashes \(C:\/Users\/me\/file\.png\)$/);
-  // Single quotes and forward slashes both keep the path; a data: URL (the cloud's upload form) is no path.
-  assert.deepEqual((await parse("upload m @e1 'C:\\Users\\me\\new file.png' C:/tmp/n.png", io)).msg.files, ['C:\\Users\\me\\new file.png', 'C:/tmp/n.png']);
-  assert.deepEqual((await parse('upload m @e1 "data:text/plain,a\\nb"', io)).msg.files, ['data:text/plain,a\nb']);
+  // Single quotes and forward slashes keep the path. upload's files are checked by the CLI's own
+  // resolveFile (selftest), not here: over Cloud Bridge they are URLs, and the advice would be wrong (review).
+  for (const line of ["shot m 'C:\\Users\\me\\pic.png'", 'shot m C:/Users/me/pic.png', 'shot m ./C:pic.png']) await parse(line);
+  const io = { resolveFile: async (f) => f };
+  assert.deepEqual((await parse('upload m @e1 "C:\\tmp\\t.png" "data:text/plain,a\\nb"', io)).msg.files, ['C:\tmp\t.png', 'data:text/plain,a\nb']);
 });
 
 // --- MCP tools (Cloud Bridge) ---

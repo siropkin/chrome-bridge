@@ -221,6 +221,7 @@
         rest = rest.slice(prof[0].length);
       }
       rest = rest.replace(/^eval/, '').trimStart();
+      if (rest === '--help') return { profile, argv: ['eval', '--help'] }; // help, as for every other command: no match and no code to split
       const unq = (t) => {
         if (t[0] !== '"' && t[0] !== "'") return t;
         if (t[0] === '"') {
@@ -265,7 +266,7 @@
   // tokenizer's escapes: "C:\Users\me\new file.png" arrived as C:Usersme, a
   // new line, ew file.png, and "file not found" named a path nobody wrote.
   // WINDOWS_QUOTES is the fix, for this refusal and the CLI's file-not-found.
-  const WINDOWS_QUOTES = 'in a batch line a backslash inside double quotes starts an escape (\\n, \\t), so a Windows path loses its backslashes: put it in single quotes, or write it with forward slashes (C:/Users/me/file.png)';
+  const WINDOWS_QUOTES = 'a backslash is an escape inside double quotes in a batch line (\\n, \\t), and unquoted in a shell, so a Windows path loses its backslashes: put it in single quotes, or write it with forward slashes (C:/Users/me/file.png)';
   const filePath = (path) => {
     if (/[\x00-\x1f\x7f]/.test(path)) fail(`file path ${JSON.stringify(path)} has a control character in it (a new line, a tab), which no file path has — ${WINDOWS_QUOTES}`);
     return path;
@@ -279,6 +280,8 @@
   // and the CLI's history --batch); `form` is the right form to show.
   const fileName = (name, form) => {
     filePath(name);
+    // "C:\Users\me\pic.png" → C:Usersmepic.png: no control character, and the file was written under that name (review).
+    if (/^[A-Za-z]:[^\\/]/.test(name)) fail(`'${name}' is a drive letter with no slash after it: a Windows path that lost its backslashes — ${WINDOWS_QUOTES} (for a file really named that, write ./${name})`);
     if (name.startsWith('-')) fail(`'${name}' is where the file name goes, but it starts with '-' like a flag — the form is: ${form} (for a file really named that, write ./${name})`);
     return name;
   };
@@ -611,7 +614,7 @@
         // Resolve to absolute paths here — Chrome (not this process) opens them,
         // so a relative path would mean nothing on the other side of the WS.
         const files = [];
-        for (const f of rest.slice(2)) files.push(await io.resolveFile(/^data:/i.test(f) ? f : filePath(f))); // a data: URL is no path (the cloud's form)
+        for (const f of rest.slice(2)) files.push(await io.resolveFile(f));
         return out({ type: 'upload', urlMatch: rest[0], target: rest[1], files, ...(args.includes('--chooser') ? { chooser: true } : {}), ...(args.includes('--diff') ? { diff: true } : {}) });
       }
 
@@ -1219,5 +1222,5 @@ Reading with chrome_tabs / chrome_snap / chrome_text / chrome_shot / chrome_meas
     return build(a);
   }
 
-  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, WINDOWS_QUOTES, TOOLS, toolArgv });
+  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, filePath, WINDOWS_QUOTES, TOOLS, toolArgv });
 })();

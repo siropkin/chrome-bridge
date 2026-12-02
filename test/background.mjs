@@ -75,7 +75,7 @@ test('snap --text: no text, a scope that is not there, a stuck tab and an emoji 
 
 test('Gemini Nano not ready: the error says what Chrome asks of the computer, with the page (P50: most computers get "unavailable" and nothing said why)', () => {
   const guard = source.slice(source.indexOf('const NANO_GUARD = `'), source.indexOf('const askSrc = '));
-  assert.match(guard, /Gemini Nano not ready \(availability: ' \+ avail \+ '\) — the first LanguageModel\.create\(\) downloads it \(several GB\), then ask works\. .*22 GB free.*more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores.*developer\.chrome\.com\/docs\/ai\/prompt-api'\);`;/);
+  assert.match(guard, /Gemini Nano not ready \(availability: ' \+ avail \+ '\) — the first LanguageModel\.create\(\) downloads it \(several GB\), then ask works\. No bridge command starts that download: the user runs await LanguageModel\.create\(\) once in the DevTools console of any page\. .*22 GB free.*more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores.*developer\.chrome\.com\/docs\/ai\/prompt-api'\);`;/);
 });
 
 // The boot sweep (P24, review G4 and EE-F6): a worker that died mid-command leaves its debugger
@@ -105,8 +105,10 @@ test('boot: a debugger a dead worker left attached is detached at the end of hyd
   assert.deepEqual(logged, ['dbg -1 (boot: left attached by a worker that died)'], 'only a detach that happened is logged');
   // Where it runs matters as much: after the stored emulations are back and before any command (handle() awaits ready).
   const boot = source.slice(source.indexOf('const ready = (async () => {'), source.indexOf('async function setEmulation('));
-  const at = boot.indexOf('await sweepOrphanDebuggers().catch(() => {});');
-  assert.ok(at > boot.indexOf('for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);') && at > boot.indexOf('hydrated = true;') && at < boot.indexOf("journal('boot'"), 'the sweep is the last step of hydration');
+  const at = boot.indexOf('await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);'); // a watchdog: every command awaits ready
+  const [restored, hydratedAt, journalAt] = ['for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);', 'hydrated = true;', "journal('boot'"].map((needle) => boot.indexOf(needle));
+  assert.ok(Math.min(restored, hydratedAt, journalAt, at) >= 0, 'each landmark is still in the hydration source (a -1 would pass the order check below)');
+  assert.ok(at > restored && at > hydratedAt && at < journalAt, 'the sweep is the last step of hydration');
   assert.equal(source.split('sweepOrphanDebuggers(').length - 1, 2, 'defined once, called once: a sweep outside hydration could detach a session a command just opened');
 });
 
@@ -2719,7 +2721,10 @@ test('cloud: refusals name the next step and run nothing', async () => {
   const snapHelp = 'usage: snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]\nOr call chrome_snap / chrome_text: a typed tool takes named arguments and describes each.';
   for (const command of ['help snap', 'snap --help', 'help snap github']) assert.deepEqual([text(await call('chrome', { command })), (await call('chrome', { command })).isError], [snapHelp, false], command);
   assert.equal(text(await call('chrome', { command: 'help eval' })), 'usage: eval <match> <js|->', 'a command with no typed tool and no file: its usage line alone');
-  assert.match(text(await call('chrome', { command: 'help shot' })), /^usage: shot <match> <out> .*\nThrough Cloud Bridge the part that is a file or the clipboard on the CLI's computer differs: the chrome tool's description says how\.\nOr call chrome_shot: /);
+  assert.match(text(await call('chrome', { command: 'help shot' })), /^usage: shot <match> <out> .*\nThrough Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how\.\nOr call chrome_shot: /);
+  assert.equal(text(await call('chrome', { command: 'paste --help' })), 'usage: paste <match> [@ref|css] [--diff] [--html] [-- <text>]\nThrough Cloud Bridge there is no clipboard to read: give the text after --.');
+  const evalHelp = await call('chrome', { command: 'eval --help' }); // eval's line is split by hand, before any of this (review)
+  assert.deepEqual([text(evalHelp), evalHelp.isError], ['usage: eval <match> <js|->', false]);
   assert.match(text(await call('chrome', { command: 'help' })), /^Commands: tabs, .*\. One command's form: help <command>$/);
   assert.match(text(await call('chrome', { command: 'help frobnicate' })), /^Unknown command: frobnicate\. Commands: tabs, /);
   assert.match(text(await call('chrome', { command: 'help start' })), /^start manages the user's local chrome-bridge install/);

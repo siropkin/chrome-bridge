@@ -1134,7 +1134,7 @@ async function cloudArgv(link, argv, report) {
       const typed = C.TOOLS.filter((t) => t.command === entry.name).map((t) => t.name);
       return cloudText([
         `usage: ${entry.usage}`,
-        ...(entry.diskBound ? ["Through Cloud Bridge the part that is a file or the clipboard on the CLI's computer differs: the chrome tool's description says how."] : []),
+        ...(entry.diskBound === 'clipboard' ? ['Through Cloud Bridge there is no clipboard to read: give the text after --.'] : entry.diskBound ? ["Through Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how."] : []),
         ...(typed.length ? [`Or call ${typed.join(' / ')}: a typed tool takes named arguments and describes each.`] : []),
       ].join('\n'));
     }
@@ -2814,7 +2814,9 @@ const ready = (async () => {
       }
     }
   } catch {}
-  await sweepOrphanDebuggers().catch(() => {});
+  // Two seconds at most: every command awaits `ready`, and a Chrome call that
+  // never answers here would hang them all (the storage read above has seen it).
+  await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
   journal('boot', null, `v${chrome.runtime.getManifest().version} driven=${drivenTabs.size}`);
 })();
 
@@ -4980,7 +4982,7 @@ const waitSrc = ({ selector, text, timeout }) => `(async () => {
   });
   const r = check();
   if (r) return r;
-  throw new Error('timeout after ' + timeout + 'ms waiting for ' + (sel || JSON.stringify(text)) + ' — a slow page: wait again with a longer timeout; otherwise snap the tab to see what it shows instead');
+  throw new Error('timeout after ' + timeout + 'ms waiting for ' + (sel || JSON.stringify(text)) + ' — if the page is still loading, wait again; otherwise snap the tab to see what it shows instead');
 })()`;
 
 // wait --js: poll a page expression until truthy and return its value — the
@@ -5054,7 +5056,7 @@ const SETTLE_SRC = `(async () => {
 // use needs whole-page Q&A, chunk + map-reduce is the upgrade path.
 const NANO_GUARD = `if (typeof LanguageModel === 'undefined') throw new Error('no Prompt API in this Chrome (needs 148+) — developer.chrome.com/docs/ai/get-started');
   const avail = await LanguageModel.availability();
-  if (avail !== 'available') throw new Error('Gemini Nano not ready (availability: ' + avail + ') — the first LanguageModel.create() downloads it (several GB), then ask works. Chrome offers the model only on a desktop computer with at least 22 GB free on the disk that holds the Chrome profile, and more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores; "unavailable" means this computer is not one: developer.chrome.com/docs/ai/prompt-api');`;
+  if (avail !== 'available') throw new Error('Gemini Nano not ready (availability: ' + avail + ') — the first LanguageModel.create() downloads it (several GB), then ask works. No bridge command starts that download: the user runs await LanguageModel.create() once in the DevTools console of any page. Chrome offers the model only on a desktop computer with at least 22 GB free on the disk that holds the Chrome profile, and more than 4 GB of video memory or 16 GB of RAM with 4 CPU cores; "unavailable" means this computer is not one: developer.chrome.com/docs/ai/prompt-api');`;
 
 const askSrc = (question) => `(async () => {
   ${NANO_GUARD}
