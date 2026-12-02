@@ -2061,7 +2061,12 @@ async function groupTabNow(tabId) {
       return;
     }
   } catch {} // fall through to create
-  const gid = await chrome.tabs.group({ tabIds: tabId });
+  // The new group is made in the tab's own window. Without a window Chrome
+  // makes it in the "current" one, the profile's last-used window: with a
+  // second normal window as that one the tab was MOVED into it (seen live
+  // 2026-12-02, Chrome 158), and with a site's popup as that one nothing was
+  // grouped at all (P72).
+  const gid = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId } });
   await chrome.tabGroups.update(gid, {
     title: '🟣 Bridge',
     color: 'purple',

@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress popup</title>
+</head>
+<body>
+  <!-- P72: a site's own popup window (a sign-in window, a player). Once it is
+       open it is the profile's last-used window, which is where Chrome made a
+       new tab group when the extension named no window. window.open needs a
+       real click, so the suite presses the button with trusted input. -->
+  <h1>Popup fixture</h1>
+  <button id="pop">Open a popup window</button>
+  <script>
+    document.getElementById('pop').onclick = () => {
+      window.open('static.html?x=popwin', 'stress-popup', 'popup,width=360,height=260,left=40,top=60');
+    };
+  </script>
+</body>
+</html>

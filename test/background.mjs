@@ -3738,3 +3738,20 @@ test('a ref renamed in place stops answering to its old number once a snap has g
   assert.equal(page.click('@e3'), 'Unfollow');
   assert.equal(page.click('@e2'), 'Mute');
 });
+
+test('a driven tab is grouped in its own window: a new group names the window, an existing one is looked up there (P72: with no window Chrome made it in the last-used one, and moved the tab)', async () => {
+  const group = async (existing) => {
+    const calls = [];
+    const context = vm.createContext({
+      chrome: {
+        tabs: { get: async () => ({ windowId: 5 }), group: async (o) => { calls.push('group ' + JSON.stringify(o)); return 9; } },
+        tabGroups: { query: async (q) => { calls.push('query ' + JSON.stringify(q)); return existing; }, update: async (id, o) => { calls.push('update ' + id + ' ' + o.title); } },
+      },
+    });
+    vm.runInContext(source.slice(source.indexOf('async function groupTabNow('), source.indexOf('// --- Status favicon')), context);
+    await context.groupTabNow(7);
+    return calls;
+  };
+  assert.deepEqual(await group([]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"createProperties":{"windowId":5}}', 'update 9 🟣 Bridge']);
+  assert.deepEqual(await group([{ id: 3 }]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"groupId":3}']);
+});

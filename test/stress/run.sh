@@ -618,6 +618,37 @@ s_marks() {
   "${CLI[@]}" release "static.html?x=marks" >/dev/null
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && bad "final release failed" || ok "release clears again"
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group"' && bad "release did not ungroup" || ok "release ungroups from the Bridge group"
+  # P72: a driven tab is grouped in its OWN window, whatever window the profile
+  # used last. Here that one is a site's popup, opened by the page itself
+  # (window.open wants a real click: front + --trusted). A new window of an
+  # app that is not in front goes on top of that app's windows only, so
+  # nothing is raised over the person's other apps; it is closed right after.
+  # Before v1.36.41 the group was made in the last-used window: with a popup
+  # there nothing was grouped, and with a second normal window the tab was
+  # MOVED into it (seen live 2026-12-02).
+  local app0 app1 n; app0=$(front_app)
+  "${CLI[@]}" open "$FX/popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
+  front "popup.html?x=marks" --profile "$P1"
+  "${CLI[@]}" click "popup.html?x=marks" '#pop' --trusted --profile "$P1" >"$OUT/07-popup.log" 2>&1
+  for _ in 1 2 3 4 5 6; do "${CLI[@]}" tabs "static.html?x=popwin" --profile "$P1" 2>/dev/null | grep -q popwin && break; sleep 0.5; done
+  # the popup page's own group would be found and reused: the check is the MAKING of one
+  "${CLI[@]}" release "popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
+  n=$("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | grep -o '"group":"🟣 Bridge"' | wc -l | tr -d ' ')
+  if ! "${CLI[@]}" tabs "static.html?x=popwin" --profile "$P1" 2>/dev/null | grep -q popwin; then
+    bad "the fixture's popup window did not open ($(head -1 "$OUT/07-popup.log" | cut -c1-120))"
+  elif [ "$n" != 0 ]; then
+    bad "a driven tab is grouped in its own window: not checked, $n other tab(s) of profile 1 ($P1) sit in a Bridge group already, so no group would be made — another session is driving this profile: pin a quiet one (STRESS_P1=<name>)"
+  else
+    "${CLI[@]}" snap "static.html?x=marks" >/dev/null
+    "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "with a popup window as the profile's last-used one, a driven tab is grouped in its own window" || bad "with a popup window as the profile's last-used one, the driven tab is not grouped"
+    "${CLI[@]}" release "static.html?x=marks" >/dev/null
+  fi
+  "${CLI[@]}" close "static.html?x=popwin" --all --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" close "popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
+  if [ -n "$app0" ]; then
+    app1=$(front_app)
+    if [ "$app1" = "$app0" ]; then ok "the popup did not change the front app ($app0)"; else ok "the front app went from $app0 to $app1 while the popup was open: a person switching apps, or Chrome raised by its new window (not seen in a run with another app in front)"; fi
+  fi
   # pill ⏏: a synthetic click must NOT release (a hostile page must not be
   # able to strip its own driven markers) — only trusted input counts
   "${CLI[@]}" snap "static.html?x=marks" >/dev/null
