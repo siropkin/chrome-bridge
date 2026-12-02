@@ -39,9 +39,11 @@ jobs:
           # xvfb headful, NOT --headless=new: the extension lives on
           # chrome.debugger, and chrome.debugger does not work in headless
           # (every attach fails → 100% captureVisibleTab fallback, verified
-          # round 5). Under xvfb, hidden-tab captures still flake (no
-          # BeginFrames on Linux background tabs) — the suite activates tabs
-          # for mechanics tests in CI and skips macOS-only purity asserts.
+          # round 5). Under xvfb a background tab whose page is not changing
+          # draws no frame, so its capture hung to the 65 s timeout; since
+          # 1.36.39 shot starts a screencast on a stalled capture (about 2 s
+          # each). The suite still activates tabs for mechanics tests in CI
+          # and skips macOS-only purity asserts.
           xvfb-run --server-args="-screen 0 1280x900x24" "${{ steps.chrome.outputs.chrome-path }}" \
             --user-data-dir="$(mktemp -d)" --no-first-run --no-default-browser-check \
             --window-size=1280,900 \

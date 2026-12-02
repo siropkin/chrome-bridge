@@ -377,7 +377,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     animations grouped by property — '⚠ not composited' ones
                                     repaint every frame. Warns when the tab is hidden (Chrome
                                     throttles it — the numbers would lie): emulate <match>
-                                    focus, then run it again. GPU process not seen
+                                    focus, then run it again (on Linux the warning names
+                                    activate: a background tab draws only a few frames a
+                                    second there). GPU process not seen
   measure <match> <css|@ref>        rect + computed styles as JSON, one entry per match: display,
                                     alignment, gap, padding, margin, border, radius, colors,
                                     font (= size/weight) and family
@@ -429,7 +431,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     timers run at full rate, and --trusted input, upload
                                     --chooser, perf and shot work, in a background tab and
                                     in a covered window alike (measured 2026-12-02, Chrome
-                                    158 on macOS). The page believes it is seen (read
+                                    158 on macOS; on Linux a background tab whose page is
+                                    changing draws only a few frames a second even so, and
+                                    perf says it). The page believes it is seen (read
                                     receipts, autoplay) and Chrome's debugging bar stays:
                                     unemulate when done
   unemulate <match>                 clear emulation + detach debugger

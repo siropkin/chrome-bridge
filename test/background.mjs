@@ -3654,3 +3654,54 @@ test('no template literal holds a backslash that is not doubled (P22, review K6:
   const line = source.slice(0, at).split('\n').length;
   assert.deepEqual(loneBackslashes(source.slice(0, at) + source.slice(at + 1)).found, [`line ${line}: \\s`]);
 });
+
+// P74: on Linux a background tab whose page is not changing never draws the
+// frame Page.captureScreenshot waits for (CI: both shots of the focus section
+// timed out after 65 s). The real proof is the stress suite's focus section on
+// Linux; this pins the order of the calls.
+test('a capture that stalls starts a screencast and stops it; one that answers starts none (P74)', async () => {
+  const run = async (stalls) => {
+    const calls = [];
+    let free;
+    const context = vm.createContext({
+      setTimeout: (fn, ms) => setTimeout(fn, ms / 100), clearTimeout, // 1.5 s → 15 ms
+      chrome: { debugger: { sendCommand: async (_src, method, params) => {
+        calls.push(method);
+        if (method === 'Page.captureScreenshot') return stalls ? new Promise((r) => { free = () => r({ data: 'PNG' }); }) : { data: 'PNG' };
+        if (method === 'Page.startScreencast') { calls.push(JSON.stringify(params)); free(); }
+        return {};
+      } } },
+    });
+    vm.runInContext(source.slice(source.indexOf('async function captureScreenshot('), source.indexOf('async function captureViewport(')), context);
+    const res = await context.captureScreenshot(7, { format: 'png' });
+    await new Promise((r) => setTimeout(r, 40)); // past the nudge's time: a capture that answered must have cancelled it
+    return [res.data, calls.join(' ')];
+  };
+  assert.deepEqual(await run(false), ['PNG', 'Page.captureScreenshot']);
+  assert.deepEqual(await run(true), ['PNG', 'Page.captureScreenshot Page.startScreencast {"format":"jpeg","quality":1,"maxWidth":16,"maxHeight":16} Page.stopScreencast'], 'the frame nobody reads is 16 px');
+});
+
+test('perf on Linux names activate for a tab that is not in front, hidden or under focus emulation; elsewhere its words are unchanged (P74)', async () => {
+  const perf = (os, active, visibility) => {
+    const context = vm.createContext({
+      setTimeout: (fn) => setTimeout(fn, 0),
+      QUIET_FRONT: 'QUIET.',
+      withDbg: (_id, fn) => fn(),
+      runEval: async () => JSON.stringify({ visibility, groups: {} }),
+      chrome: {
+        debugger: { sendCommand: async (_src, method) => (method === 'Performance.getMetrics' ? { metrics: [{ name: 'Timestamp', value: Date.now() / 1000 }, { name: 'JSHeapUsedSize', value: 3e6 }, { name: 'Nodes', value: 9 }] } : {}) },
+        runtime: { getPlatformInfo: async () => ({ os }) },
+        tabs: { get: async () => ({ active }) },
+      },
+    });
+    vm.runInContext(source.slice(source.indexOf('const PERF_PAGE_SRC'), source.indexOf('// --- page-error tap')), context);
+    return context.capturePerf(7, 1).then((out) => out.split('\n')[0]);
+  };
+  const LINUX = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+  const HIDDEN = "⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. ";
+  assert.equal(await perf('mac', false, 'hidden'), HIDDEN + 'QUIET.');
+  assert.match(await perf('mac', false, 'visible'), /^perf [0-9.]+s · visible$/, 'macOS under focus emulation: no warning (120 frames a second measured)');
+  assert.equal(await perf('linux', false, 'hidden'), HIDDEN + LINUX, 'on Linux the first answer already names activate: emulate focus would cost a round trip and change nothing');
+  assert.equal(await perf('linux', false, 'visible'), '⚠ tab is in the background — ' + LINUX, 'under focus emulation the page reads visible while Linux draws it a few times a second');
+  assert.match(await perf('linux', true, 'visible'), /^perf [0-9.]+s · visible$/, 'the front tab on Linux: no warning');
+});

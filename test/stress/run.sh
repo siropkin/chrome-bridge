@@ -63,6 +63,8 @@ ci_vis() { [ -n "${CI:-}" ] && "${CLI[@]}" activate "$1" --profile "$P1" >/dev/n
 # background tab and in a covered window). CI, where nobody sits at the screen,
 # and STRESS_ACTIVATE=1 keep the real `activate`.
 FRONT_REAL=""; [ -n "${CI:-}${STRESS_ACTIVATE:-}" ] && FRONT_REAL=1
+# Linux draws a background tab differently (P74): the focus section says where.
+LINUX=""; [ "$(uname)" = Linux ] && LINUX=1
 front() {
   if [ -n "$FRONT_REAL" ]; then front_real "$@"; return 0; fi
   local m=$1; shift
@@ -519,12 +521,24 @@ s_focus() {
   "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 && bad "chooser upload on a hidden tab must fail" || true
   assert_grep "hidden-tab chooser refusal names emulate focus first, activate second" "$L" '^ERROR: tab is hidden — upload --chooser .* emulate <match> focus.* activate <match>'
   "${CLI[@]}" perf "$F" --dur 500 --profile "$P1" >"$L" 2>&1
-  assert_grep "perf on a hidden tab names emulate focus first, activate second" "$L" '^⚠ tab is hidden .* emulate <match> focus.* activate <match>'
+  if [ -n "$LINUX" ]; then
+    assert_grep "perf on a hidden tab names activate (Linux draws a background tab a few times a second, focus emulation or not)" "$L" '^⚠ tab is hidden .*On Linux, .*Run activate <match>, then this command again'
+  else
+    assert_grep "perf on a hidden tab names emulate focus first, activate second" "$L" '^⚠ tab is hidden .* emulate <match> focus.* activate <match>'
+  fi
   # focus emulation on: nothing below selects the tab or raises the window
   "${CLI[@]}" emulate "$F" focus --profile "$P1" >/dev/null 2>&1
   [ "$(fget 'document.visibilityState+"|"+document.hasFocus()')" = 'visible|true' ] && ok "under focus emulation the page reads visible and focused" || bad "under focus emulation the page reads visible and focused ($(fget 'document.visibilityState+"|"+document.hasFocus()'))"
   fps=$(fget 'window.fps()')
-  [ "${fps:-0}" -ge 10 ] 2>/dev/null && ok "under focus emulation the tab draws frames (${fps} in one second)" || bad "under focus emulation the tab draws frames (${fps:-none} in one second)"
+  if [ -n "$LINUX" ]; then
+    # What Linux does not do (P74, xvfb): a background tab whose page is
+    # changing draws 1 to 4 frames a second under emulation. perf says so
+    # (below); a Chrome that draws it at full rate makes those words false,
+    # and this check says it.
+    [ "${fps:-99}" -lt 10 ] 2>/dev/null && ok "under focus emulation Linux draws a changing background tab a few times a second (${fps} in one second; perf names activate)" || bad "under focus emulation Linux drew ${fps:-no} frames in one second — at 10 or more, perf's Linux warning (PERF_LINUX_BG) and the docs' Linux lines are out of date"
+  else
+    [ "${fps:-0}" -ge 10 ] 2>/dev/null && ok "under focus emulation the tab draws frames (${fps} in one second)" || bad "under focus emulation the tab draws frames (${fps:-none} in one second)"
+  fi
   "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1
   "${CLI[@]}" fill "$F" '#i' hello --profile "$P1" >>"$L" 2>&1
   "${CLI[@]}" press "$F" Enter '#i' --trusted --profile "$P1" >>"$L" 2>&1
@@ -541,8 +555,16 @@ s_focus() {
   assert_grep "perf under focus emulation measures a visible page" "$OUT/focus-perf.log" '^perf [0-9.]+s · visible$'
   assert_grep "perf under focus emulation sees the running animation" "$OUT/focus-perf.log" 'height ×1 \(1 on screen\) ⚠ not composited'
   assert_ngrep "perf under focus emulation carries no hidden-tab warning" "$OUT/focus-perf.log" 'tab is hidden'
+  if [ -n "$LINUX" ]; then
+    assert_grep "perf under focus emulation says that Linux draws a background tab a few times a second, and names activate" "$OUT/focus-perf.log" '^⚠ tab is in the background — On Linux, .*Run activate <match>, then this command again'
+  else
+    assert_ngrep "perf under focus emulation carries no background-tab warning" "$OUT/focus-perf.log" 'tab is in the background'
+  fi
   # pixels are fresh: with the animation stopped, a change made after the
-  # baseline is the difference (a stale frame would read "no pixel change")
+  # baseline is the difference (a stale frame would read "no pixel change").
+  # A page that is not changing is also the one a Linux background tab never
+  # drew a frame for: the capture hung to its 65 s timeout until shot started
+  # a screencast on a stalled capture (P74).
   fget 'document.querySelector(".bar").style.animationPlayState="paused"; 1' >/dev/null
   "${CLI[@]}" shot "$F" "$OUT/focus-a.png" --diff --profile "$P1" >"$OUT/focus-shot.log" 2>&1
   fget 'document.querySelector("h1").style.background="red"; 1' >/dev/null

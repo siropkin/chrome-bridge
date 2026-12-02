@@ -2881,6 +2881,8 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf }) {
       // Measured 2026-12-02 on Chrome 158, macOS (P69): a background tab went from 0
       // to 120 frames a second and from ~2 to 20 timers a second, in a window
       // on screen and in one Chrome reported hidden; trusted input lands.
+      // On Linux (P74, xvfb) trusted input lands too, but a page that is
+      // changing draws 1 to 4 frames a second: perf says so (PERF_LINUX_BG).
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
       return;
     }
@@ -4136,6 +4138,12 @@ const PERF_PAGE_SRC = `JSON.stringify((() => {
   return { visibility: document.visibilityState, groups };
 })())`;
 
+// Measured 2026-12-02 under xvfb (Chromium 156, and CI's Chrome 158): a
+// background tab with a running animation drew 1 to 4 frames a second under
+// focus emulation, and 60 with nothing changing on the page. Not measured: a
+// Linux desktop with a real display.
+const PERF_LINUX_BG = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+
 const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
 
 // CDP Performance counters diffed over a window + the animation audit above.
@@ -4166,8 +4174,17 @@ async function capturePerf(tabId, duration) {
   const anims = Object.entries(page.groups).sort((x, y) => y[1].n - x[1].n);
   const total = anims.reduce((s, [, g]) => s + g.n, 0);
   const lines = [];
+  // Linux draws a background tab only a few times a second, focus emulation
+  // or not, while the page reads "visible" under it: perf says so itself and
+  // names activate (P74; macOS drew 120 frames a second there, see setEmulation).
+  const [os, front] = await Promise.all([
+    chrome.runtime.getPlatformInfo().then((i) => i.os, () => ''),
+    chrome.tabs.get(tabId).then((t) => t.active, () => true),
+  ]);
+  const linuxBg = os === 'linux' && !front;
   if (page.visibility !== 'visible')
-    lines.push("⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. " + QUIET_FRONT);
+    lines.push("⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. " + (linuxBg ? PERF_LINUX_BG : QUIET_FRONT));
+  else if (linuxBg) lines.push('⚠ tab is in the background — ' + PERF_LINUX_BG);
   lines.push(
     `perf ${secs.toFixed(1)}s · ${page.visibility}`,
     `cpu     renderer ${pct('ProcessTime')} · main thread ${pct('ThreadTime')}  (% of one core)`,
@@ -4477,6 +4494,31 @@ async function scaleCapture(b64, s, format, quality) {
   }
 }
 
+// Page.captureScreenshot answers with the tab's next frame, and a background
+// tab whose page is not changing never draws one on Linux: the call hung to the
+// 65 s timeout, with and without focus emulation (measured 2026-12-02 under
+// xvfb, Chromium 156 and CI's Chrome 158; a page with a running animation
+// answered, and macOS answers in about 0.1 s). A screencast makes Chrome draw
+// the tab: started 1.5 s into a stuck capture it freed it in 30 ms, with the
+// pixels of a change made a moment before. Started only when the capture
+// stalls, so a capture that answers today is not touched; one 16 px frame
+// arrives as an event nobody reads.
+// ponytail: a fixed 1.5 s; a platform check would save it on Linux and miss
+// whatever else stalls a capture.
+async function captureScreenshot(tabId, params) {
+  let cast = false;
+  const nudge = setTimeout(() => {
+    cast = true;
+    chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 }).catch(() => {});
+  }, 1500);
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', params);
+  } finally {
+    clearTimeout(nudge);
+    if (cast) await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => {});
+  }
+}
+
 async function captureViewport(tabId, msg) {
   const params = { format: msg.format === 'jpeg' ? 'jpeg' : 'png' };
   if (params.format === 'jpeg') params.quality = msg.quality ?? 80;
@@ -4501,7 +4543,7 @@ async function captureViewport(tabId, msg) {
   // resize between diff shots surfaces as diffBmp's size-mismatch re-baseline
   // — the way waitPixel already handles it — instead of the old size pin,
   // which only a beyond-viewport clip could honor.
-  const res = await chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', params);
+  const res = await captureScreenshot(tabId, params);
   const b64 = s !== 1 ? await scaleCapture(res.data, s, params.format, params.quality) : res.data;
   return { b64, format: params.format, v, dpr, s, clip: { x: Math.round(v.pageX), y: Math.round(v.pageY), width: v.clientWidth, height: v.clientHeight, scale: s } };
 }
@@ -6668,7 +6710,7 @@ async function cmdShot(tab, msg) {
         // this sendCommand doesn't go through it — same timing-proof removal.
         await settleFrames(tab.id);
         await removeBannerForCapture(tab.id);
-        const res = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.captureScreenshot', params);
+        const res = await captureScreenshot(tab.id, params);
         return `data:image/${format};base64,${res.data}`;
       } finally {
         await restoreBanner(tab.id, bannered);

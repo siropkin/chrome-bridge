@@ -171,7 +171,9 @@ perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): 
                                   layout/other), style+layout rates, heap; plus running
                                   animations grouped by property — '⚠ not composited' ones
                                   repaint every frame. Warns when the tab is hidden: emulate
-                                  <match> focus, then run it again
+                                  <match> focus, then run it again (on Linux the warning
+                                  names activate: a background tab draws only a few frames a
+                                  second there)
 measure <match> <css|@ref>        rect + computed styles as JSON, one entry per match: display,
                                   alignment, gap, padding, margin, border, radius, colors,
                                   font (= size/weight) and family
@@ -220,7 +222,9 @@ emulate <match> <w> <h> [mobile] [dsf=N]   CDP device view (no window resize); d
                                   front while no tab or window moves — frames and timers run
                                   at full rate, and --trusted input, upload --chooser, perf and
                                   shot work, in a background tab and in a covered window alike
-                                  (measured 2026-12-02, Chrome 158 on macOS). The page believes
+                                  (measured 2026-12-02, Chrome 158 on macOS; on Linux a
+                                  background tab whose page is changing draws only a few frames
+                                  a second even so, and perf says it). The page believes
                                   it is seen (read receipts, autoplay) and Chrome's debugging
                                   bar stays: unemulate when done;
                                   mobile/dsf=N/focus are the only modes
@@ -264,7 +268,7 @@ uninstall [--yes]                 remove chrome-bridge from this computer: stop 
 - `batch` — `printf 'click m @e4\nwait m --text "Saved"\n' | node <repo>/cli.mjs batch`. Stops on first error, and at a `--diff` step that answered `needs_human` or `blocked` (exit 1, "batch stopped: … the N line(s) after it did not run"): do what that answer says, then run the rest. A script that is meant to go on from such a page (its own login form): leave `--diff` off that step.
 - `eval` — runs in the page world, so page globals (`window.app`, React internals) are visible. To read a page's text use `snap --text`, not `eval … innerText`. Output caps at 50K chars — return less, or `fetch --out` the data instead. Its `querySelector`/`innerText` stop at shadow boundaries (refs, CSS targets, `measure` and `snap --text` don't) — the `deep()` helper is in [recipes.md → Shadow DOM](recipes.md#shadow-dom-pages-mdn-reddit-linkedin).
 - `net` / `fetch` — every `net` line names its initiator (`⟵ script:line`). `net` sees only requests made while it's attached: for a page load, `eval <match> "setTimeout(() => location.reload(), 1000)"` then `net <match> --dur 8000`; for an action, start `net … > net.txt &` in the background, act, then read the file. `fetch` replays a URL in the page so the logged-in session rides it; with no matching tab it opens a scratch tab on that origin (`--keep` leaves it). `ERROR: CSP violation` = the page's policy forbids that host — fetch with a match that hits no tab (e.g. the API's host) to get the scratch tab instead. Through Cloud Bridge, `--out <name>` / `--har <name>` return a download link (an hour, signed-in account only) instead of writing a file.
-- `perf` — it measures a page that counts as in front (hidden tabs are throttled; it warns): on a background tab run `emulate <match> focus` first, `unemulate` after. GPU-process CPU isn't visible to CDP. Reading it: [recipes.md → Why is this page eating CPU?](recipes.md#why-is-this-page-eating-cpu).
+- `perf` — it measures a page that counts as in front (hidden tabs are throttled; it warns): on a background tab run `emulate <match> focus` first, `unemulate` after. On Linux a background tab draws only a few frames a second even under emulation (measured 2026-12-02 under xvfb: 1 to 4 with an animation running): `perf` says so and names `activate`. GPU-process CPU isn't visible to CDP. Reading it: [recipes.md → Why is this page eating CPU?](recipes.md#why-is-this-page-eating-cpu).
 - `console` / `ask` — `--ask` triages locally with Gemini Nano instead of spending cloud tokens on log noise. Don't poll `console` after every step: new page errors already ride every command's stderr. `Gemini Nano not ready` means Chrome has no model on this computer (it wants a desktop with 22 GB free, and over 4 GB of video memory or 16 GB of RAM): read the page yourself with `snap --text` or plain `console`.
 - `dialog` — one that wedged an unattached tab can't be answered: `nav <match> <url>` drops it.
 - `emulate` — `dsf=2` = retina-crisp `shot` on any display. Plain `emulate <match> <w> <h>` pins dsf=1, so screenshots drop to 1x on a retina screen until `unemulate`; the reply's `dsf` field says which factor is in effect.
