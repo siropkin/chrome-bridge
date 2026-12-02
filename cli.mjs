@@ -777,8 +777,15 @@ async function runCommand(cmdName, args) {
         const start = stop.status ? null : runCli('start');
         if (start?.status === 0 && start.stdout.startsWith('started')) steps.push('server restarted — ' + start.stdout.trim());
         else {
-          const r = start || stop;
-          steps.push(`server NOT restarted, so it still runs the code from before — ${start ? 'start' : 'stop'} said: ${(r.status ? r.stderr : r.stdout).trim().replace(/^ERROR: /, '') || 'nothing'}. Next: node ${SELF} stop, then node ${SELF} start`);
+          const said = (r) => (r.status ? r.stderr : r.stdout).trim().replace(/^ERROR: /, '') || 'nothing';
+          // Two different states, each with its own next step: a stop that was
+          // refused will be refused again, and after a stop that worked no
+          // server runs at all.
+          steps.push(
+            start
+              ? `server stopped but NOT started, so no bridge server runs now — start said: ${said(start)}. Next: node ${SELF} start`
+              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}. Next: see what holds the port (${WHO_HOLDS(PORT)}), quit it, then node ${SELF} start`
+          );
           process.exitCode = 1;
         }
       } else if (!serverHere) steps.push(`server not restarted — ${elsewhere}`);
@@ -1110,7 +1117,7 @@ async function runCommand(cmdName, args) {
         await run(c, a);
         // A wall is no error, but the lines after it were written for the page behind it: a batch ran on past
         // needs_human and clicked (P46). The last line has nothing after it to hold back.
-        if (lastStop && i < lines.length - 1) fail(`batch stopped: that step answered ${lastStop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then run them`);
+        if (lastStop && i < lines.length - 1) fail(`batch stopped: that step answered ${lastStop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then run them (a script that is meant to go on from that page: drop --diff from that step)`);
       }
       break;
     }

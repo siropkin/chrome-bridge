@@ -1079,7 +1079,7 @@ async function cloudCall(link, name, args, report) {
       }
       // A wall is no failure, but the lines after it were written for the page behind it (P46: the batch ran on, and clicked).
       if (report.stop && i < lines.length - 1) {
-        content.push({ type: 'text', text: `stopped here: that step answered ${report.stop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then send them in a new call` });
+        content.push({ type: 'text', text: `stopped here: that step answered ${report.stop}, so the ${lines.length - 1 - i} line(s) after it did not run — do what its answer says, then send them in a new call (lines that are meant to go on from that page: send that step without --diff)` });
         return { content, isError: true };
       }
     }
@@ -5374,6 +5374,16 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
   try {
     const url = () => chrome.tabs.get(tabId).then((t) => t.url).catch(() => null);
     const acted = () => actionResult.replace(/ — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/, '');
+    // The walls the action brought: what the scan reads now, less what it read
+    // before the action (wall0). A wall that was already on the page is not
+    // the action's result: a reCAPTCHA badge frame, or an article that says
+    // "rate limit", answered needs_human or blocked to every action that
+    // worked, and the agent handed the tab to a person with nothing to do
+    // (P46). No reading from before: every wall counts as new.
+    const brought = (wall) => {
+      const had = wall0?.captcha ? wall0.captcha.split(', ') : [];
+      return { captcha: !!wall.captcha && wall.captcha.split(', ').some((name) => !had.includes(name)), block: !!wall.block && !wall0?.block };
+    };
     // Navigation verdict: an executeScript on an uncommitted navigation pends
     // FOREVER (open()'s lesson) — wait for the load, then read the NEW page.
     const navVerdict = async (u1) => {
@@ -5387,8 +5397,12 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
       const offLimits = await offLimitsLanding(tabId);
       if (offLimits) return `succeeded · ${acted()} — navigated to ${offLimits}`;
       const wall = await runEval(tabId, WALL_SRC).catch(() => ({}));
-      if (wall.captcha) return `needs_human · ${acted()} — bot wall: ${wall.captcha} — ${HAND_OFF_BOT}`;
-      if (wall.block) return `blocked · ${acted()} — ${wall.block}`;
+      // A pushState route or a #hash link changes the address and keeps the
+      // document, with the badge frame it had: only a new document's walls
+      // are all new.
+      const now = doc0 && (await docId(tabId)) === doc0 ? brought(wall) : { captcha: !!wall.captcha, block: !!wall.block };
+      if (now.captcha) return `needs_human · ${acted()} — bot wall: ${wall.captcha} — ${HAND_OFF_BOT}`;
+      if (now.block) return `blocked · ${acted()} — ${wall.block}`;
       if (wall.login) return `needs_human · ${acted()} — login/2FA wall — ${HAND_OFF_LOGIN}`;
       const snap = await runEval(tabId, SNAP_SRC(null, false, false));
       return `succeeded · ${acted()} — navigated to ${u1.slice(0, 60)} — fresh snap (refs are new):\n${snap}`;
@@ -5429,34 +5443,32 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
     // Verdict (neobrowser VERIFIED-ACTIONS style): the first word of the
     // result. Order matters — a wall the action brought overrides anything the
     // diff says, and uncertain is never promoted to succeeded: a bare return
-    // must never be readable as "ok".
-    // A wall that was on the page BEFORE the action (wall0) is not its result:
-    // a reCAPTCHA badge frame, or an article that says "rate limit", answered
-    // needs_human or blocked to every action that worked, and the agent handed
-    // the tab to a person with nothing to do (P46). Such a wall decides only
-    // when nothing changed; with a visible change the verdict is the diff's,
-    // and the wall is a note.
+    // must never be readable as "ok". A wall from before the action never
+    // decides: it is a note on what the diff says (succeeded, or uncertain
+    // when nothing changed), with the hand-off in it.
     const same = /^\(no changes since last snap\)/.test(snap);
     // The diff proves an effect the page-side observer missed (a change beside the target, an async render): its
     // retry hint would contradict any verdict that shows the diff ("blocked · clicked — … retry with --trusted — rate limit").
     if (!same) actionResult = acted();
-    const had = wall0?.captcha ? wall0.captcha.split(', ') : [];
-    const captcha = wall.captcha && (same || wall.captcha.split(', ').some((name) => !had.includes(name)));
-    const block = wall.block && (same || !wall0?.block);
+    const now = brought(wall);
+    const old = wall.captcha
+      ? `the page embeds ${wall.captcha}, as it did before this step: if a challenge stands in the way, wait <match> --human`
+      : wall.block
+      ? "the page's text names a rate limit or a block, as it did before this step: if this step was refused too, repeating it will not help"
+      : '';
     let status, why;
-    if (captcha) {
+    if (now.captcha) {
       status = 'needs_human';
       why = 'bot wall: ' + wall.captcha + ' — ' + HAND_OFF_BOT;
-    } else if (block) {
+    } else if (now.block) {
       status = 'blocked';
       why = wall.block;
     } else if (same) {
       status = 'uncertain';
-      why = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target';
+      why = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target' + (old ? ' — ' + old : '');
     } else {
       status = 'succeeded';
-      if (wall.captcha) why = `the page embeds ${wall.captcha}, as it did before this step, so that is not this step's result (if a challenge appears: wait <match> --human)`;
-      else if (wall.block) why = "the page's text names a rate limit or a block, as it did before this step, so that is not this step's result";
+      why = old;
     }
     return `${status} · ${actionResult}${why ? ' — ' + why : ''}${same ? '' : '\n' + snap}`;
   } catch (e) {
@@ -5508,8 +5520,8 @@ async function actAndVerify(tabId, msg, run) {
     check();
     const url0 = (await chrome.tabs.get(tabId)).url;
     const doc0 = await docId(tabId); // tells a same-URL commit from a dropped navigation
-    await runEval(tabId, SNAP_SRC(null, false, false)); // pre-action baseline
-    const wall0 = await runEval(tabId, WALL_SRC).catch(() => ({})); // the walls already there: observeDiff lets only a new one overrule a visible change
+    const wall0 = await runEval(tabId, WALL_SRC).catch(() => ({})); // the walls already there: only one the action brings decides its verdict (observeDiff)
+    await runEval(tabId, SNAP_SRC(null, false, false)); // pre-action baseline, read last: what the page does by itself after it shows as the action's diff
     check();
     const result = await run(check);
     return await observeDiff(tabId, result, url0, doc0, wall0);

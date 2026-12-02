@@ -709,18 +709,23 @@ test('queued action checks again after baseline and never retroactively cancels 
   assert.equal(await active, 'completed');
 });
 
-// The verdict of a --diff action on a page that stays put: what the wall scan
-// read before the action (wall0) against what it reads after it.
-function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go' }) {
+// The verdict of a --diff action: what the wall scan read before the action
+// (wall0) against what it reads after it. url: where the tab is afterwards;
+// newDoc: whether that is another document (a load) or the same one (pushState, #hash).
+function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go', url = 'https://example.test/', newDoc = false }) {
   const context = vm.createContext({
-    chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
+    chrome: { tabs: { get: async () => ({ url }) } },
     runEval: async (_tabId, src) => (src === 'WALL' ? after : src === 'SNAP' ? diff : null),
     WALL_SRC: 'WALL', SNAP_SRC: () => 'SNAP', SETTLE_SRC: 'SETTLE', HAND_OFF_BOT: 'hand off', HAND_OFF_LOGIN: 'hand off',
+    waitForLoad: async () => {}, offLimitsLanding: async () => null, docId: async () => (newDoc ? 'doc2' : 'doc'),
     setTimeout,
   });
   vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')), context);
   return context.observeDiff(7, acted, 'https://example.test/', 'doc', before);
 }
+const CAPTCHA_NOTE = 'the page embeds reCAPTCHA, as it did before this step: if a challenge stands in the way, wait <match> --human';
+const BLOCK_NOTE = "the page's text names a rate limit or a block, as it did before this step: if this step was refused too, repeating it will not help";
+const UNCHANGED = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target';
 
 test('a verdict that shows a diff never keeps the "no observable page effect … retry with --trusted" hint (it read "blocked · clicked — … retry with --trusted — rate limit")', async () => {
   const acted = 'clicked #go — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
@@ -732,27 +737,35 @@ test('a verdict that shows a diff never keeps the "no observable page effect …
   assert.match(await verdictOf({ acted, before: {}, after: { captcha: 'reCAPTCHA' }, diff: '(no changes since last snap)' }), /^needs_human · clicked #go — no observable page effect.* — bot wall: reCAPTCHA/);
 });
 
-test('a wall that was on the page before the action does not overrule a visible change (P46: a reCAPTCHA badge answered needs_human to every action that worked)', async () => {
+test('only a wall the action brought decides a verdict: one that was on the page before it is a note (P46: a reCAPTCHA badge answered needs_human to every action that worked)', async () => {
   const same = '(no changes since last snap)';
-  assert.equal(
-    await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA' } }),
-    'succeeded · clicked #go — the page embeds reCAPTCHA, as it did before this step, so that is not this step\'s result (if a challenge appears: wait <match> --human)\n+ button "Saved"'
-  );
-  assert.equal(
-    await verdictOf({ before: { block: 'rate limit / bot wall' }, after: { block: 'rate limit / bot wall' } }),
-    'succeeded · clicked #go — the page\'s text names a rate limit or a block, as it did before this step, so that is not this step\'s result\n+ button "Saved"'
-  );
-  // a wall the action brought decides, as before (the diff still rides along)
-  assert.equal(await verdictOf({ before: {}, after: { captcha: 'reCAPTCHA' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
-  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA, Cloudflare Turnstile' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA, Cloudflare Turnstile — hand off\n+ button "Saved"', 'a second wall beside the one that was there is new');
-  assert.equal(await verdictOf({ before: {}, after: { block: 'rate limit / bot wall' } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"');
-  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA', block: 'rate limit / bot wall' } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"', 'a block that came with the action wins over a badge that was there');
-  assert.equal(await verdictOf({ before: undefined, after: { captcha: 'reCAPTCHA' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"', 'no reading from before: the wall counts as new');
-  // nothing changed: the wall is the only thing to go by, old or new
-  assert.equal(await verdictOf({ before: { captcha: 'reCAPTCHA' }, after: { captcha: 'reCAPTCHA' }, diff: same }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off');
-  assert.equal(await verdictOf({ before: { block: 'rate limit / bot wall' }, after: { block: 'rate limit / bot wall' }, diff: same }), 'blocked · clicked #go — rate limit / bot wall');
-  assert.match(await verdictOf({ before: {}, after: {}, diff: same }), /^uncertain · clicked #go — no observable change after the action/);
+  const badge = { captcha: 'reCAPTCHA' };
+  const limit = { block: 'rate limit / bot wall' };
+  assert.equal(await verdictOf({ before: badge, after: badge }), `succeeded · clicked #go — ${CAPTCHA_NOTE}\n+ button "Saved"`);
+  assert.equal(await verdictOf({ before: limit, after: limit }), `succeeded · clicked #go — ${BLOCK_NOTE}\n+ button "Saved"`);
+  // nothing changed: uncertain as on any page, with the old wall as a possible reason (it said needs_human, and a scroll that loaded nothing ended a batch)
+  assert.equal(await verdictOf({ before: badge, after: badge, diff: same }), `uncertain · clicked #go — ${UNCHANGED} — ${CAPTCHA_NOTE}`);
+  assert.equal(await verdictOf({ before: limit, after: limit, diff: same }), `uncertain · clicked #go — ${UNCHANGED} — ${BLOCK_NOTE}`);
+  assert.equal(await verdictOf({ before: {}, after: {}, diff: same }), `uncertain · clicked #go — ${UNCHANGED}`);
   assert.equal(await verdictOf({ before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
+  // a wall the action brought decides, with or without a diff (the diff rides along when there is one)
+  assert.equal(await verdictOf({ before: {}, after: badge }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
+  assert.equal(await verdictOf({ before: {}, after: badge, diff: same }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off');
+  assert.equal(await verdictOf({ before: badge, after: { captcha: 'reCAPTCHA, Cloudflare Turnstile' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA, Cloudflare Turnstile — hand off\n+ button "Saved"', 'a second wall beside the one that was there is new');
+  assert.equal(await verdictOf({ before: {}, after: limit }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"');
+  assert.equal(await verdictOf({ before: badge, after: { ...badge, ...limit } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"', 'a block that came with the action wins over a badge that was there');
+  assert.equal(await verdictOf({ before: undefined, after: badge }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"', 'no reading from before: the wall counts as new');
+});
+
+test('an address that changed inside the same document keeps its old walls old; a new document\'s walls are all new (review: a pushState link beside a badge said needs_human, and ended a batch)', async () => {
+  const badge = { captcha: 'reCAPTCHA' };
+  const limit = { block: 'rate limit / bot wall' };
+  const url = 'https://example.test/#tab2';
+  assert.equal(await verdictOf({ before: badge, after: badge, url, diff: 'the tree' }), 'succeeded · clicked #go — navigated to https://example.test/#tab2 — fresh snap (refs are new):\nthe tree');
+  assert.equal(await verdictOf({ before: limit, after: limit, url, diff: 'the tree' }), 'succeeded · clicked #go — navigated to https://example.test/#tab2 — fresh snap (refs are new):\nthe tree');
+  assert.equal(await verdictOf({ before: {}, after: badge, url }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off', 'a wall that came with the route');
+  assert.equal(await verdictOf({ before: badge, after: badge, url, newDoc: true }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off', 'another page with the same kind of wall');
+  assert.equal(await verdictOf({ before: limit, after: limit, url, newDoc: true }), 'blocked · clicked #go — rate limit / bot wall');
 });
 
 test('a --diff action reads the walls before it acts, and hands them to the verdict', async () => {
@@ -766,7 +779,7 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
   });
   vm.runInContext(queueSource, context);
   const args = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { order.push('act'); return 'clicked'; });
-  assert.deepEqual(order, ['SNAP', 'WALL', 'act']);
+  assert.deepEqual(order, ['WALL', 'SNAP', 'act'], 'the baseline is read last: what the page does by itself after it shows as the action\'s diff');
   assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
 });
 
@@ -2823,7 +2836,7 @@ test('cloud: a chrome_batch stops at a step that answered needs_human or blocked
     const r = await call('chrome_batch', { lines: ['tabs', 'click github @e1 --diff', 'fill github @e2 -- x', 'click github @e3'] });
     assert.equal(r.isError, true);
     assert.deepEqual(handled.map((m) => m.type), ['tabs', 'click'], 'nothing acted after the wall');
-    assert.equal(text(r), `$ tabs\nok\n$ click github @e1 --diff\n${verdict} · clicked @e1 — a wall\nstopped here: that step answered ${verdict}, so the 2 line(s) after it did not run — do what its answer says, then send them in a new call`);
+    assert.equal(text(r), `$ tabs\nok\n$ click github @e1 --diff\n${verdict} · clicked @e1 — a wall\nstopped here: that step answered ${verdict}, so the 2 line(s) after it did not run — do what its answer says, then send them in a new call (lines that are meant to go on from that page: send that step without --diff)`);
     // as the last line it holds nothing back; without --diff, or from eval, the same words are page text
     const last = await call('chrome_batch', { lines: ['tabs', 'click github @e1 --diff'] });
     assert.equal(last.isError, false);

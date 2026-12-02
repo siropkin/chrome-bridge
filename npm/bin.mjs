@@ -43,10 +43,13 @@ if (args.length) process.exit(run(process.execPath, [cli, ...args]));
 // to the store's release on to master, ahead of the extension. Forwarded
 // commands never update: that costs a network round trip, and a session's
 // CLI must not change under it. Best effort: with no extension connected
-// yet, offline or with local edits it changes nothing and the launcher goes
-// on, so only a run that worked prints what it did.
+// yet, offline or with local edits it changes nothing, prints nothing on
+// stdout, and the launcher goes on. What it did do is shown; a checkout that
+// moved while the server could not be restarted ends here, since "is up"
+// would be false.
 const updated = spawnSync(process.execPath, [cli, 'update'], { encoding: 'utf8' });
-if (updated.status === 0) process.stdout.write(updated.stdout);
+if (updated.stdout) process.stdout.write(updated.stdout);
+if (updated.status && updated.stdout) process.exit(1);
 
 console.log(`
 chrome-bridge is up (checkout: ${DIR})

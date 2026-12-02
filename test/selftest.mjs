@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, listCheckouts, mac, nonce, WHO_HOLDS } from '../localauth.mjs';
+import { bridgeFetch, CLI, listCheckouts, mac, nonce, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
@@ -916,7 +916,7 @@ try {
   const wallBatch = await cliStdin('click example.com #wall --diff\nfill example.com @e2 "after the wall"\nfill example.com @e2 "after that"\n', 'batch');
   assert(
     wallBatch.status === 1 && wallBatch.stdout.startsWith('needs_human · clicked #wall') && !wallBatch.stdout.includes('after the wall') &&
-      wallBatch.stderr.includes('ERROR: batch stopped: that step answered needs_human, so the 2 line(s) after it did not run — do what its answer says, then run them'),
+      wallBatch.stderr.includes('ERROR: batch stopped: that step answered needs_human, so the 2 line(s) after it did not run — do what its answer says, then run them (a script that is meant to go on from that page: drop --diff from that step)'),
     'cli batch stops at a needs_human answer and says how many lines did not run',
     wallBatch.stdout + wallBatch.stderr
   );
@@ -1741,7 +1741,7 @@ try {
     const before = await lastSeq();
     const wrong = await cliRaw(['eval', 'example.com', 'secret-payload'], null, { BRIDGE_STATE_DIR: otherState });
     const after = await lastSeq();
-    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`restart the bridge: node ${fs.realpathSync(`${ROOT}/cli.mjs`)} stop && node ${fs.realpathSync(`${ROOT}/cli.mjs`)} start (if start says`) && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
+    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`restart the bridge: node ${CLI} stop && node ${CLI} start (if start says`) && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
 
     // A key other users could read is replaced at the very next request — the
     // old one may have leaked, so it must stop vouching for anything.
@@ -2411,9 +2411,13 @@ try {
         'npx launcher: a bare run starts, then runs update (never git pull) and shows what it did; a forwarded command only starts',
         bare.stdout + bare.stderr + fs.readFileSync(calls, 'utf8')
       );
-      fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.log('noise'); console.error('ERROR: no extension connected'); process.exit(1); }\n`);
+      fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.error('ERROR: no extension connected'); process.exit(1); }\n`);
       const quiet = npx();
-      assert(quiet.status === 0 && !quiet.stdout.includes('noise') && !quiet.stderr.includes('no extension') && quiet.stdout.includes('chrome-bridge is up'), 'npx launcher: an update that could not run (no extension yet) is silent and never blocks the next steps', quiet.stdout + quiet.stderr);
+      assert(quiet.status === 0 && !quiet.stderr.includes('no extension') && quiet.stdout.includes('chrome-bridge is up'), 'npx launcher: an update that could not run (no extension yet) is silent and never blocks the next steps', quiet.stdout + quiet.stderr);
+      // A checkout that moved while the server could not be restarted: update says so on stdout and exits 1.
+      fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.log('{"steps":["server stopped but NOT started"]}'); process.exit(1); }\n`);
+      const down = npx();
+      assert(down.status === 1 && down.stdout.includes('server stopped but NOT started') && !down.stdout.includes('chrome-bridge is up'), 'npx launcher: a restart that failed is shown, and it does not go on to say "chrome-bridge is up"', down.stdout + down.stderr);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
@@ -2543,8 +2547,8 @@ try {
           p.on('close', (status) => resolve({ status, stdout, stderr }));
         });
         assert(
-          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: node .*cli\.mjs stop, then node .*cli\.mjs start/.test(stuck.stdout) && !stuck.stdout.includes('server restarted'),
-          'update: a restart the server refused is reported as NOT restarted, with what stop said, and exits 1',
+          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see what holds the port \((lsof -i|netstat -ano \| findstr) :\d+\), quit it, then node .*cli\.mjs"? start"/.test(stuck.stdout) && !stuck.stdout.includes('server restarted'),
+          'update: a restart the server refused is reported as NOT restarted, with what stop said and a next step that is not the refused stop, and exits 1',
           stuck.stdout + stuck.stderr
         );
       } finally {
