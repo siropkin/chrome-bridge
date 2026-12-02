@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress aim</title>
+<style>
+  /* smooth scrolling on the page and on one inner scroller: a rect read right
+     after a plain scrollIntoView() is the place the element is leaving */
+  html { scroll-behavior: smooth; }
+  #inner { height: 120px; width: 300px; overflow: auto; scroll-behavior: smooth; border: 1px solid #888; }
+  .tall { height: 2400px; }
+  /* #70: in the DOM with a name, but 0x0 until its row is hovered (Gmail's action bar) */
+  #zero { display: inline-block; width: 0; height: 0; overflow: hidden; padding: 0; border: 0; }
+  #row.on #zero { width: auto; height: auto; padding: 2px 8px; border: 1px solid #888; }
+  #cb { position: absolute; width: 0; height: 0; opacity: 0; margin: 0; }
+</style>
+</head>
+<body>
+  <div id="status" role="status">none</div>
+  <div id="row">Row one <button id="zero">Archive</button></div>
+  <p><a id="contents" href="#x" style="display: contents"><span>Contents link</span></a></p>
+  <p><label for="cb" id="cb-label">Hidden checkbox</label><input type="checkbox" id="cb"></p>
+  <p><select id="sel"><option id="opt-a">Alpha</option><option id="opt-b">Beta</option></select></p>
+  <!-- a horizontal line has a box with no height: "zero area" would refuse it -->
+  <svg width="200" height="30"><line id="hline" x1="10" y1="15" x2="190" y2="15" stroke="#333" stroke-width="12"/></svg>
+  <p>
+    <img usemap="#m" width="120" height="40" alt="map" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='40'%3E%3Crect width='120' height='40' fill='%23ccd'/%3E%3C/svg%3E">
+    <map name="m"><area id="area" shape="rect" coords="0,0,60,40" href="#y" alt="Left half"></map>
+  </p>
+  <button id="gone">Gone</button>
+  <div id="shift"></div>
+  <button id="late">Late</button>
+  <div id="inner"><div class="tall"></div><button id="inner-far">Inner far</button></div>
+  <div class="tall"></div>
+  <!-- a drag far down the page: scrolling to the drop target moves the source
+       (150px apart, so both fit in a short window) -->
+  <div id="drag-src" style="width: 80px; height: 30px; background: #cdf">Drag me</div>
+  <div style="height: 120px"></div>
+  <div id="drag-dst" style="width: 80px; height: 30px; background: #fdc">Drop here</div>
+  <button id="far">Far</button>
+  <div style="height: 800px"></div>
+  <script>
+    const set = (t) => { document.getElementById('status').textContent = t; };
+    const row = document.getElementById('row');
+    row.addEventListener('mouseover', () => row.classList.add('on'));
+    // like the app in #70: the button does nothing until it is laid out
+    document.getElementById('zero').onclick = () => { if (row.classList.contains('on')) set('archived'); };
+    for (const id of ['contents', 'hline', 'area', 'gone', 'late', 'inner-far', 'far'])
+      document.getElementById(id).addEventListener('click', (e) => { e.preventDefault(); set(id); });
+    let down = false;
+    document.getElementById('drag-src').addEventListener('mousedown', () => { down = true; });
+    document.getElementById('drag-dst').addEventListener('mouseup', () => { if (down) set('dragged'); down = false; });
+    document.getElementById('cb').onchange = (e) => set('cb:' + e.target.checked);
+    // The page moves between aiming and the click: once armed, the next time the
+    // bridge's cursor appears (it is drawn when the point is read) a block grows
+    // above #late — what an image that finishes loading does, made repeatable.
+    let armed = false;
+    window.armShift = () => { armed = true; return 'armed'; };
+    new MutationObserver((ms) => {
+      if (!armed || !ms.some((m) => [...m.addedNodes].some((n) => n.id === 'bridge-cursor'))) return;
+      armed = false;
+      document.getElementById('shift').style.height = '300px';
+    }).observe(document.documentElement, { childList: true, subtree: true });
+  </script>
+</body>
+</html>

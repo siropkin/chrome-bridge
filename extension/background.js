@@ -3595,6 +3595,46 @@ const FRAME_SRC = `
     }
     return hit;
   };
+  // One way to aim, for everything that points at an element (click, hover,
+  // drag, the trusted point). Each used to scroll and read the box by itself:
+  // a plain scrollIntoView() on a page with scroll-behavior: smooth returns
+  // before the page has moved, so the box read next was the place the element
+  // was leaving (a trusted click then landed off screen, behind 'clicked');
+  // and a box with no size put the point at its corner or at 0,0 (#70:
+  // Gmail's action buttons are 0x0 until their row is hovered, and a click on
+  // one answered 'clicked'). Scrolls instantly, then refuses only a box with
+  // NEITHER side: a horizontal SVG line has no height and is clickable.
+  // With no box of its own, by what the target is:
+  //   an @ref: snap gives refs only to elements with a box, so the page changed;
+  //   an <option>: chosen through its <select>;
+  //   an <area>: its shape on the image that uses the map;
+  //   a control with a <label> (a hidden native checkbox): the label;
+  //   a wrapper (display: contents, a custom element): its first part with a box.
+  // Returns the element to point at (events still go to el), the point in its
+  // own frame (cx, cy) and in the top document (x, y), and the box. still: a
+  // second look that must not move the page (no scrolling). Needs DEEPQ.
+  const aim = (el, sel, still) => {
+    const box = (e) => { const b = e.getBoundingClientRect(); return b.width || b.height ? b : null; };
+    const see = (e) => { if (!still) e.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' }); return box(e); };
+    let at = el, r = see(el);
+    if (!r) {
+      if (sel.startsWith('@')) throw new Error(sel + ' has no size on the page now (0×0) — the page changed since the snap; run snap again for fresh refs');
+      if (el.tagName === 'OPTION') throw new Error(sel + ' is an <option>, which is chosen through its <select>, not pointed at — use: fill <match> <its select> ' + JSON.stringify(el.label || el.text));
+      if (el.tagName === 'AREA') {
+        at = [...el.ownerDocument.images].find((i) => i.useMap === '#' + el.closest('map')?.name);
+        const b = at && see(at), n = el.coords.split(',').map(Number), circle = el.shape === 'circle';
+        const xs = circle ? [n[0] - n[2], n[0] + n[2]] : n.filter((v, i) => i % 2 === 0), ys = circle ? [n[1] - n[2], n[1] + n[2]] : n.filter((v, i) => i % 2);
+        r = b && n.length > 2 ? new DOMRect(b.left + Math.min(...xs), b.top + Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) : b;
+      } else {
+        at = [...(el.labels || []), ...(el.shadowRoot ? deepAll('*', el.shadowRoot) : []), ...deepAll('*', el)].find(box);
+        r = at && see(at);
+      }
+      if (!r) throw new Error(sel + ' has no size (0×0): the page has not laid it out, so there is nowhere to point and nothing was done — hover its row or open its menu first, then snap again (to fire its handler anyway, call .click() on it with eval)');
+    }
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    const [x, y] = toTop(at, cx, cy);
+    return { at, r, cx, cy, x, y };
+  };
 `;
 
 // Coverage preflight (shared by the synthetic click and --trusted input):
@@ -3606,14 +3646,16 @@ const FRAME_SRC = `
 // every modal element lives in one shadow tree). Walk the target's composed
 // chain: a host whose shadow subtree contains the target is a container, not
 // an occluder. The walk only ever CLEARS hosts on the target's own chain —
-// a real stranger overlay still fails. Requires cx/cy/el in scope.
+// a real stranger overlay still fails. Requires el, at (the element aim()
+// points at: el itself unless el has no box) and covX/covY (the point in the
+// top document) in scope. el counts too: the point on an image map's shape
+// answers with the <area>, while aim() points at the image.
 const COVERAGE_SRC = `
-  // toTop/pierceFromPoint come from FRAME_SRC, embedded by the calling src
-  const [covX, covY] = toTop(el, cx, cy);
+  // pierceFromPoint comes from FRAME_SRC, embedded by the calling src
   const top = pierceFromPoint(covX, covY);
-  let covered = !!(top && top !== el && !el.contains(top) && !top.contains(el) && !top.closest('#bridge-banner'));
+  let covered = !!(top && top !== el && top !== at && !at.contains(top) && !top.contains(at) && !top.closest('#bridge-banner'));
   if (covered) {
-    for (let n = el, root = n.getRootNode(); root instanceof ShadowRoot; n = root.host, root = n.getRootNode())
+    for (let n = at, root = n.getRootNode(); root instanceof ShadowRoot; n = root.host, root = n.getRootNode())
       if (root.host === top) { covered = false; break; }
   }
   if (covered) {
@@ -3660,14 +3702,12 @@ const clickSrc = (target, dbl) => `(async () => {
   const sel = ${JSON.stringify(target)}, dblNote = ${JSON.stringify(dbl ? ' (double)' : '')};
   const el = mustQuery(sel);
   ${FILE_INPUT_GUARD}
-  el.scrollIntoView({ block: 'center', inline: 'center' });
-  const r = el.getBoundingClientRect();
-  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const { at, cx, cy, x: covX, y: covY } = aim(el, sel);
   ${COVERAGE_SRC}
   ${CURSOR_SRC}
   // the cursor overlay lives in the TOP document — a frame child's center
   // must be translated or the ping shows in the wrong place
-  showCursor(...toTop(el, cx, cy), true);
+  showCursor(covX, covY, true);
   // Effect observation (#23): a synthetic click an app ignores is
   // indistinguishable from success AT DISPATCH (LinkedIn rows take --trusted
   // only) — but a real click almost always moves SOMETHING: a mutation near
@@ -4378,25 +4418,35 @@ async function captureViewport(tabId, msg) {
 // Page-side prep: resolve the target, scroll it into view, run the coverage
 // preflight (click/drag), show the cursor, hand viewport coordinates back
 // for CDP dispatch.
-const trustedPointSrc = (target, coverage, ripple) => `(() => {
+// again: the second look, right before the dispatch, which must not move the
+// page (no scroll, no cursor). The worker makes several round trips between
+// the first look and the mouse events, and a page that moves meanwhile (an
+// image loading above the target, a label changing width) used to take the
+// click somewhere else behind 'clicked'. Given the first look's point, it
+// throws unless that point is still inside the target's box and uncovered;
+// given true (drag: scrolling to the drop target can move the source), it
+// only reads the point again.
+const trustedPointSrc = (target, coverage, ripple, again) => `(() => {
   ${DEEPQ}
   ${FRAME_SRC}
-  const sel = ${JSON.stringify(target)};
+  const sel = ${JSON.stringify(target)}, again = ${JSON.stringify(again || null)};
   const el = mustQuery(sel);
-  el.scrollIntoView({ block: 'center', inline: 'center' });
-  const r = el.getBoundingClientRect();
-  const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-  ${coverage ? COVERAGE_SRC : ''}
-  ${CURSOR_SRC}
   // CDP Input speaks TOP-viewport coords — a frame child's rect is its own
   // frame's viewport; without the hop --trusted clicks inside iframes land
-  // at the wrong point
-  const [cxTop, cyTop] = toTop(el, cx, cy);
-  showCursor(cxTop, cyTop, ${ripple ? 'true' : 'false'});
+  // at the wrong point (aim's x/y are the translated ones)
+  const { at, r, cx, cy, x, y } = aim(el, sel, !!again);
+  const was = again && again !== true ? again : null;
+  // 1px of slack: the first look's point was rounded, and a line has no height
+  if (was && (Math.abs(was.cx - x) > r.width / 2 + 1 || Math.abs(was.cy - y) > r.height / 2 + 1))
+    throw new Error('the page moved under ' + sel + ' after it was aimed at (the point was ' + was.cx + ',' + was.cy + ', its middle is now ' + Math.round(x) + ',' + Math.round(y) + '), so nothing was clicked — run the command again');
+  const covX = was ? was.cx : x, covY = was ? was.cy : y;
+  ${coverage ? COVERAGE_SRC : ''}
+  ${CURSOR_SRC}
+  if (!again) showCursor(x, y, ${ripple ? 'true' : 'false'});
   // inBanner must see THROUGH the pill's shadow root (closest() stops at the
   // boundary): a trusted click ON ⏏/✕ is the sanctioned escape hatch — if the
   // suppression window removed the banner it would remove the target (#57).
-  return JSON.stringify({ cx: Math.round(cxTop), cy: Math.round(cyTop), inBanner: !!(el.closest('#bridge-banner') || el.getRootNode()?.host?.id === 'bridge-banner') });
+  return JSON.stringify({ cx: Math.round(x), cy: Math.round(y), inBanner: !!(el.closest('#bridge-banner') || el.getRootNode()?.host?.id === 'bridge-banner') });
 })()`;
 
 // Page-side focus for press/type: the key events go to whatever holds focus.
@@ -4561,7 +4611,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
     throw new Error('tab is hidden while its window has focus — the Chrome window is fully covered by other apps (macOS occlusion) or minimized; activate cannot un-occlude it. Use emulate <match> focus (flips visibilityState — trusted input then works), or drop --trusted (synthetic input works on hidden tabs)');
   if (vis?.startsWith('hidden'))
     throw new Error('tab is hidden — trusted (CDP) input reaches only the foreground tab: nothing would fire, and coordinates computed now are stale. activate <match> it first, or drop --trusted (synthetic input works on hidden tabs)');
-  const point = (target, coverage, ripple) => runEval(tab.id, trustedPointSrc(target, coverage, ripple)).then((s) => JSON.parse(s));
+  const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
   let res;
   // First-ever command on a fresh tab: let the in-flight auto-mark land
   // BEFORE the suppression window below, or its injectBanner can arrive
@@ -4591,6 +4641,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         const p = await point(msg.target, true, true);
         if (!p.inBanner) suppression = await removeBannerForCapture(tab.id);
         const m0 = await runEval(tab.id, MODAL_COUNT_SRC).catch(() => 0);
+        await point(msg.target, true, false, p); // throws when the page moved since p was read
         beforeDispatch();
         await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl);
         res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : ''})`;
@@ -4607,8 +4658,9 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.cx, y: p.cy });
         res = `hovered ${msg.target} (trusted)`;
       } else if (msg.type === 'drag') {
-        const p1 = await point(msg.from, true, false);
+        let p1 = await point(msg.from, true, false);
         const p2 = await point(msg.to, false, false);
+        p1 = await point(msg.from, false, false, true); // scrolling to the drop target can move the source: read it again, without scrolling
         if (!p1.inBanner && !p2.inBanner) suppression = await removeBannerForCapture(tab.id);
         beforeDispatch();
         await cdpDrag(tab.id, p1.cx, p1.cy, p2.cx, p2.cy);
@@ -4729,11 +4781,10 @@ const hoverSrc = (target) => `(() => {
   ${FRAME_SRC}
   const sel = ${JSON.stringify(target)};
   const el = mustQuery(sel);
-  el.scrollIntoView({ block: 'center', inline: 'center' });
-  const r = el.getBoundingClientRect();
+  const { cx, cy, x, y } = aim(el, sel);
   ${CURSOR_SRC}
-  showCursor(...toTop(el, r.left + r.width / 2, r.top + r.height / 2), false);
-  const o = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  showCursor(x, y, false);
+  const o = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy };
   el.dispatchEvent(new PointerEvent('pointerover', o));
   el.dispatchEvent(new MouseEvent('mouseover', o));
   el.dispatchEvent(new MouseEvent('mouseenter', { ...o, bubbles: false }));
@@ -4751,13 +4802,12 @@ const dragSrc = (from, to) => `(async () => {
   const sel = ${JSON.stringify(from)}, sel2 = ${JSON.stringify(to)};
   const el = mustQuery(sel);
   const el2 = mustQuery(sel2);
-  el.scrollIntoView({ block: 'center', inline: 'center' });
-  el2.scrollIntoView({ block: 'center', inline: 'center' });
-  const r = el.getBoundingClientRect(), r2 = el2.getBoundingClientRect();
-  // frame-relative centers → top-document coords, so the interpolated path,
-  // the cursor and the move targets are all in one coordinate system
-  const [x1, y1] = toTop(el, r.left + r.width / 2, r.top + r.height / 2);
-  const [x2, y2] = toTop(el2, r2.left + r2.width / 2, r2.top + r2.height / 2);
+  // top-document coords (aim's x/y), so the interpolated path, the cursor and
+  // the move targets are all in one coordinate system. Scrolling to el2 can
+  // move el, so el is read again last, without scrolling.
+  aim(el, sel);
+  const { x: x2, y: y2 } = aim(el2, sel2);
+  const { x: x1, y: y1 } = aim(el, sel, true);
   ${CURSOR_SRC}
   showCursor(x1, y1, false);
   const mk = (type, x, y) => new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, clientX: x, clientY: y });
@@ -6082,6 +6132,7 @@ async function cmdUpload(tab, msg) {
         try {
           const point = JSON.parse(await runEval(tab.id, trustedPointSrc(msg.target, true, false)));
           if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
+          await runEval(tab.id, trustedPointSrc(msg.target, true, false, point)); // throws when the page moved since the point was read
           beforeDispatch();
           const opened = new Promise((resolve, reject) => {
             chooserTimer = setTimeout(() => {

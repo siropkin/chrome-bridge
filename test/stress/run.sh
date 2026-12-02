@@ -831,6 +831,58 @@ s_trusted() {
   "${CLI[@]}" eval "keypress.html?x=trusted" "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/trusted-enter.log" 2>&1
   assert_grep "trusted Enter fires keypress + implicit submit" "$OUT/trusted-enter.log" '^submitted:hello$'
   "${CLI[@]}" close "keypress.html?x=trusted" --profile "$P1" >/dev/null 2>&1
+  # One way to aim (#70): click, hover, drag and the trusted point each read the
+  # target's box by themselves. A box with no size answered a bare 'clicked'
+  # (Gmail's action buttons are 0x0 until their row is hovered), and on a page
+  # with scroll-behavior: smooth the box was read before the page had moved, so
+  # a trusted click landed off screen behind 'clicked (trusted)'.
+  local A="aim.html?x=trusted" L="$OUT/trusted-aim.log"
+  aim_st() { "${CLI[@]}" eval "$A" "document.getElementById('status').textContent" --profile "$P1" 2>/dev/null; }
+  "${CLI[@]}" open "$FX/aim.html?x=trusted" --profile "$P1" >/dev/null 2>&1
+  front "$A" --profile "$P1"
+  "${CLI[@]}" click "$A" '#zero' --profile "$P1" >"$L" 2>&1 && bad "click on a 0x0 button must fail" || true
+  assert_grep "0x0 target: refused, and the answer names the next step" "$L" '#zero has no size .*hover its row'
+  "${CLI[@]}" hover "$A" '#row' --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$A" '#zero' --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = archived ] && ok "0x0 target: clicks once its row was hovered" || bad "0x0 target: clicks once its row was hovered (status: $(aim_st))"
+  # a ref whose element lost its box: snap gives refs only to elements with one
+  local gref
+  gref=$("${CLI[@]}" snap "$A" --profile "$P1" 2>/dev/null | grep -m1 'button "Gone"' | grep -o '@e[0-9]*')
+  "${CLI[@]}" eval "$A" "document.getElementById('gone').style.cssText='width:0;height:0;padding:0;border:0;overflow:hidden';'ok'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$A" "${gref:-@none}" --profile "$P1" >"$L" 2>&1 && bad "click on a ref that lost its box must fail" || true
+  assert_grep "ref that lost its box: the page changed, snap again" "$L" 'has no size on the page now .*snap again'
+  "${CLI[@]}" click "$A" '#opt-b' --profile "$P1" >"$L" 2>&1 && bad "click on an <option> must fail" || true
+  assert_grep "<option>: the answer names fill and the option" "$L" 'is an <option>.*fill <match> <its select> "Beta"'
+  # what must keep working: a line with no height, an <area>, a hidden checkbox
+  "${CLI[@]}" click "$A" '#hline' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = hline ] && ok "a horizontal SVG line (no height) takes a trusted click" || bad "a horizontal SVG line (no height) takes a trusted click (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#area' --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = area ] && ok "an <area> still clicks" || bad "an <area> still clicks (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#hline' --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$A" '#area' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = area ] && ok "a trusted click on an <area> lands on its shape" || bad "a trusted click on an <area> lands on its shape (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#cb' --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = cb:true ] && ok "a hidden checkbox still toggles" || bad "a hidden checkbox still toggles (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#cb' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = cb:false ] && ok "a trusted click on a hidden checkbox aims at its label" || bad "a trusted click on a hidden checkbox aims at its label (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#contents' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = contents ] && ok "a display: contents link: the trusted click lands on its text" || bad "a display: contents link: the trusted click lands on its text (status: $(aim_st))"
+  # scrolling to the drop target moves the source: its point is read again
+  "${CLI[@]}" drag "$A" '#drag-src' '#drag-dst' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = dragged ] && ok "a trusted drag starts on the source after scrolling to the target" || bad "a trusted drag starts on the source after scrolling to the target (status: $(aim_st))"
+  # smooth scrolling, on the page and on an inner scroller
+  "${CLI[@]}" click "$A" '#far' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = far ] && ok "smooth-scrolling page: the trusted click lands on a target far below" || bad "smooth-scrolling page: the trusted click lands on a target far below (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#inner-far' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = inner-far ] && ok "smooth inner scroller: the trusted click lands" || bad "smooth inner scroller: the trusted click lands (status: $(aim_st))"
+  # the page moves between aiming and the click (the fixture grows a block
+  # above the target when the cursor is drawn): refused, never a silent miss
+  "${CLI[@]}" eval "$A" 'armShift()' --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >"$L" 2>&1 && bad "trusted click on a target that moved must fail" || true
+  assert_grep "the page moved after aiming: refused, and says to run it again" "$L" 'the page moved under #late .*nothing was clicked'
+  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >/dev/null 2>&1
+  [ "$(aim_st)" = late ] && ok "the same trusted click lands on the second try" || bad "the same trusted click lands on the second try (status: $(aim_st))"
+  "${CLI[@]}" close "$A" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 12
