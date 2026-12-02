@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress text</title>
+<!-- No script may run here, eval least of all: a string of page code falls
+     back to the debugger on this page, and snap --text must not. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src http://localhost:9334 http://127.0.0.1:9334">
+<style>
+  .gone { display: none; }
+  .unseen { visibility: hidden; }
+  .seen { visibility: visible; }
+</style>
+</head>
+<body>
+  <h1>Text   fixture</h1>
+  <p>First paragraph with <b>bold</b>, a <a href="#x">link</a> and
+     a line break in the source.</p>
+  <p>Second paragraph.<br>After a break.</p>
+  <div class="gone">display none text <span id="inner">inside a hidden parent</span></div>
+  <div class="unseen">hidden text <span class="seen">visible child of a hidden parent</span></div>
+  <ul><li>One</li><li>Two</li></ul>
+  <table><tr><th>Name</th><th>Price</th></tr><tr><td>Tea</td><td>4</td></tr><tr><td></td><td>5</td></tr><tr><td>Milk</td><td></td><td>extra</td></tr></table>
+  <pre>pre   keeps
+  its spaces</pre>
+  <form><label>Field <input value="input value"></label><textarea>textarea value</textarea><select><option>option text</option></select><button>Send</button></form>
+  <details><summary>Closed summary</summary>closed details body</details>
+  <details open><summary>Open summary</summary>open details body</details>
+  <text-card><template shadowrootmode="open"><p>shadow paragraph</p><slot></slot> <slot name="none">slot fallback</slot></template><span>slotted text</span><span slot="nowhere">never slotted</span></text-card>
+  <script type="application/json">{"script":"text"}</script>
+  <svg width="10" height="10"><title>icon title</title></svg>
+  <iframe src="iframe-child.html" width="300" height="80"></iframe>
+  <iframe src="http://127.0.0.1:9334/fixtures/iframe-child.html" width="300" height="80"></iframe>
+  <p id="last">Last paragraph 😀</p>
+</body>
+</html>

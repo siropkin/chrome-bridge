@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress text long</title>
+</head>
+<body>
+  <h1>Long text</h1>
+  <div id="rows"></div>
+  <script>
+    // 3,000 rows of 27 characters: four parts of 20,000 for snap --text
+    const rows = document.getElementById('rows');
+    for (let i = 1; i <= 3000; i++) {
+      const d = document.createElement('div');
+      d.textContent = 'row ' + String(i).padStart(4, '0') + ' of the long text.';
+      rows.appendChild(d);
+    }
+  </script>
+</body>
+</html>

@@ -228,7 +228,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome.
                                     same loaded:false semantics as open)
   close <match> [--all]             close the matching tab — --all closes every match
                                     (the remedy for identical-URL tabs no <match> can separate)
-  snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"]
+  snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]
                                     a11y-tree snapshot with @eN refs (cheap — use before shot);
                                     [css|@ref] scopes to a subtree (@ref = the --skeleton drill-down),
                                     --diff shows only changes since last snap,
@@ -247,7 +247,13 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome.
                                     scope big pages with [css|@ref], or --skeleton first;
                                     a visible modal (dialog/aria-modal) swallowed by any cut is
                                     appended as '(modal layer past the cut …)' and echoed to
-                                    stderr; names over 60 chars are cut mid-name (tail kept)
+                                    stderr; names over 60 chars are cut mid-name (tail kept);
+                                    --text: the page's visible text instead of the tree (what
+                                    the tree leaves out: paragraphs, messages, table cells) —
+                                    open shadow roots and same-origin frames included, field
+                                    values not; no refs, no debugger on any site; a long page
+                                    comes 20,000 chars at a time and the last line names the
+                                    next call (--from N); takes [css|@ref] and --from only
   click <match> <@ref|css> [--dbl] [--diff] [--trusted]
                                     click an element (fails loudly if an overlay covers it);
                                     --dbl double-clicks; --trusted drives CDP Input (isTrusted=true —

@@ -105,13 +105,14 @@ git clone https://github.com/siropkin/chrome-bridge && cd chrome-bridge && ./ins
 
 ```bash
 node cli.mjs snap localhost:8082         # 页面变成一棵带元素引用的紧凑树
+node cli.mjs snap localhost:8082 --text  # 页面上可见的文字:文章、消息、表格
 node cli.mjs click localhost:8082 @e4    # 按引用点击
 node cli.mjs fill localhost:8082 @e2 "hello@example.com"
 node cli.mjs shot localhost:8082 out.png # 截图,只在需要像素时用
 node cli.mjs shot localhost:8082 pr.png --max 0  # 原始分辨率截图,用于 PR 或聊天
 ```
 
-`snap` 把页面变成一棵简短的文本树。智能体可以只看页面的某一部分,或只取上次快照之后的变化,并直接操作其中的 `@e` 引用,不用猜像素坐标。挡住页面的对话框(例如 Cookie 同意横幅)总会出现在树里,即使页面大到无法完整列出:
+`snap` 把页面变成一棵简短的文本树。智能体可以只看页面的某一部分,或只取上次快照之后的变化,并直接操作其中的 `@e` 引用,不用猜像素坐标。树里只有控件和标题,没有段落:`snap <match> --text` 输出人在页面上(或页面某一部分)看到的文字,每次 20,000 个字符。挡住页面的对话框(例如 Cookie 同意横幅)总会出现在树里,即使页面大到无法完整列出:
 
 ```
 table "Hacker News new | past | comments | ask | show | jobs | submit" @e1
@@ -163,7 +164,7 @@ Cloud Bridge 让云端 AI 应用(Claude.ai、ChatGPT 和其他远程 MCP 客户�
 
 - **每条连接拥有它驱动的标签页。** 另一条连接驱动的标签页,对你只读(`snap`、`shot`、`measure`、`console`、`ask`、`perf`、`net`)。在上面执行操作会被拒绝,并给出下一步:打开你自己的标签页。
 - **`tabs`** 会给另一条连接驱动的标签页标上 `"link":"Cloud Bridge"`(或 `"link":"local"`)。**`close --all`** 只关闭你这条连接的标签页,其余的以 `skipped` 和 `note` 报告。
-- **云端 AI 应用每一步有一个工具,另有两个通用工具**:`chrome_tabs`、`chrome_snap`、`chrome_shot`、`chrome_measure`、`chrome_wait`、`chrome_release`(标记为只读,可以一次允许,不必每次确认),以及 `chrome_open`、`chrome_nav`、`chrome_click`、`chrome_fill`、`chrome_press`、`chrome_upload`、`chrome_close`(仍会询问,除非你选择 **Always allow**)。`chrome {command}` 接受任意浏览器命令行,语法与 CLI 相同;`chrome_batch {lines}` 一次往返执行多条。`shot` 直接返回图片(无需文件名)。`upload` 接受公开的 `https://` 链接或文件字节(base64 或 `data:` URL),最大 10 MB;链接由 Cloud Bridge 自己下载(只访问公网地址,不会触及你的内网),也不会读取你的磁盘。`fetch --out <name>` 和 `net --har <name>` 不写入你的磁盘,而是把文件保存在 Cloud Bridge 上,并返回一个下载链接:有效期一小时,只有登录 Cloud Bridge 的你本人能打开(AI 应用也可以通过它的连接读回该文件)。读取你的磁盘或剪贴板、或管理本地安装的命令(不带文本的 `paste`、`start`、`extreload`…)会被拒绝,并说明替代做法。一次调用有 50 秒(AI 应用等待一次调用的回答大约一分钟):等待或交给你操作的时间不会超过它,到时会告诉 AI 应用再次调用;`chrome_batch` 在这之后不再开始新的一行。工具遇到它没有的参数会拒绝,而不是忽略它继续执行。连接了多个配置文件时,每个工具都接受 `profile`。
+- **云端 AI 应用每一步有一个工具,另有两个通用工具**:`chrome_tabs`、`chrome_snap`、`chrome_text`、`chrome_shot`、`chrome_measure`、`chrome_wait`、`chrome_release`(标记为只读,可以一次允许,不必每次确认),以及 `chrome_open`、`chrome_nav`、`chrome_click`、`chrome_fill`、`chrome_press`、`chrome_upload`、`chrome_close`(仍会询问,除非你选择 **Always allow**)。`chrome {command}` 接受任意浏览器命令行,语法与 CLI 相同;`chrome_batch {lines}` 一次往返执行多条。`shot` 直接返回图片(无需文件名)。`upload` 接受公开的 `https://` 链接或文件字节(base64 或 `data:` URL),最大 10 MB;链接由 Cloud Bridge 自己下载(只访问公网地址,不会触及你的内网),也不会读取你的磁盘。`fetch --out <name>` 和 `net --har <name>` 不写入你的磁盘,而是把文件保存在 Cloud Bridge 上,并返回一个下载链接:有效期一小时,只有登录 Cloud Bridge 的你本人能打开(AI 应用也可以通过它的连接读回该文件)。读取你的磁盘或剪贴板、或管理本地安装的命令(不带文本的 `paste`、`start`、`extreload`…)会被拒绝,并说明替代做法。一次调用有 50 秒(AI 应用等待一次调用的回答大约一分钟):等待或交给你操作的时间不会超过它,到时会告诉 AI 应用再次调用;`chrome_batch` 在这之后不再开始新的一行。工具遇到它没有的参数会拒绝,而不是忽略它继续执行。连接了多个配置文件时,每个工具都接受 `profile`。
 - **云端 AI 应用只能访问公共网页**:通过 Cloud Bridge 时,`open`、`nav` 和 `fetch` 会在执行前拒绝 `localhost`、私有和链路本地地址(你的路由器、NAS、本桥接自己的端口)、`*.local` 名称以及 `file:` / `data:` / `view-source:` 页面。即使标签页之后还是到了这类地址(页面自行跳转、点击链接、重定向),云端也无法读取或操作它,只能导航回公共页面、释放或关闭(`net` 也会略去发往这类地址的请求;`tabs` 和 `doctor` 列出这类标签页时不含地址和标题,只用 `offLimits` 说明它在哪里)。Cloud Bridge 自己的页面也按同样方式处理。页面自己拒绝的云端 `fetch`(CORS、CSP)绝不会在页面之外重试,因为在那里重定向可能落到上述任何地址而无人察觉。本地智能体不受影响。指向你内网的公共域名不会被拦下。
 
 ## 对比一览
@@ -216,7 +217,7 @@ chrome-bridge 自己不需要登录任何账号:只要智能体能执行 shell �
 - **页面内容不可信。** 桥接器返回的任何内容都可能含有提示注入;智能体应遵循的规则见 [skill](.claude/skills/chrome-bridge/SKILL.md)。小心 `upload`:它会把智能体指定的任意本地文件读进页面。永远不要让页面决定附加什么文件。
 - **发现漏洞?** 请私下报告:[SECURITY.md](SECURITY.md) 里有报告表单,也写明了哪些受保护、哪些不受保护。
 - **导出的历史不含敏感信息。** `history --batch` 会把键入和粘贴的文本、对话框回答和上传路径注释掉。
-- **部分命令会挂载 Chrome 调试器。** `net`、`emulate`、`shot`、`upload` 和 `dialog` 会挂载。运行期间 Chrome 会显示 "started debugging this browser" 提示条,命令结束后自动消失。页面能检测到调试器,反爬系统可能会标记该会话。`snap`、`click`、`fill`、`eval` 等其他命令不挂载——但在安全策略(CSP)禁止页面执行动态代码的网站上(GitHub、Hacker News、MDN 等),每条命令都会短暂挂载。
+- **部分命令会挂载 Chrome 调试器。** `net`、`emulate`、`shot`、`upload` 和 `dialog` 会挂载。运行期间 Chrome 会显示 "started debugging this browser" 提示条,命令结束后自动消失。页面能检测到调试器,反爬系统可能会标记该会话。`snap`、`click`、`fill`、`eval` 等其他命令不挂载——但在安全策略(CSP)禁止页面执行动态代码的网站上(GitHub、Hacker News、MDN 等),每条命令都会短暂挂载。`snap --text` 在这些网站上也从不挂载。
 
 ## 命令
 

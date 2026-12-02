@@ -6,7 +6,7 @@ import { webcrypto } from 'node:crypto';
 import { mac, nonce } from '../localauth.mjs';
 
 const source = fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
-const evalSource = source.slice(source.indexOf('async function runEval('), source.indexOf('// --- --diff on actions:'));
+const evalSource = source.slice(source.indexOf('async function injectMain('), source.indexOf('// --- --diff on actions:')); // injectMain: the one injection runEval and snap --text share
 
 test('application EvalError never replays an eval payload', async () => {
   let executions = 0;
@@ -22,6 +22,55 @@ test('application EvalError never replays an eval payload', async () => {
   vm.runInContext(evalSource, context);
   await assert.rejects(context.runEval(7, 'mutate(); throw new EvalError("application failure")'), /application failure/);
   assert.equal(executions, 1);
+});
+
+// snap --text: the worker's half (the page's half, pageText, needs a real DOM:
+// test/stress/fixtures/text.html).
+function textReader(result) {
+  const calls = [];
+  const context = vm.createContext({
+    STUCK_TAB: 'stuck',
+    STALE_RERENDER: ' — rerendered',
+    STALE_NAV: ' — navigated',
+    SCOPE_MISS: ' — no match',
+    attachDbg: async () => { throw new Error('snap --text must never attach the debugger'); },
+    chrome: {
+      scripting: { executeScript: async (injection) => { calls.push(injection); return [{ result: typeof result === 'function' ? result(injection) : result }]; } },
+      tabs: { get: async () => ({ url: 'https://example.com/' }) },
+    },
+  });
+  vm.runInContext(commandsSource, context); // the worker's importScripts('commands.js')
+  vm.runInContext(source.slice(source.indexOf('async function injectMain('), source.indexOf('// --- eval machinery')), context);
+  return { calls, snapText: (msg) => context.snapText(7, { type: 'snap', plain: true, ...msg }) };
+}
+
+test('snap --text: a function in the page, 20,000 characters a part, and a last line that names the next call', async () => {
+  const body = 'abcdefghij'.repeat(4500); // 45,000
+  const { calls, snapText } = textReader({ text: body });
+  const one = await snapText({});
+  assert.equal(one, body.slice(0, 20000) + '\n… cut at 20000 of 45000 chars — next part: snap <match> --text --from 20000, or scope it: snap <match> <css|@ref> --text');
+  const [inj] = calls;
+  assert.deepEqual([inj.world, inj.func.name, typeof inj.func, inj.args[0]], ['MAIN', 'pageText', 'function', null], 'a function, never a string of code: a strict CSP can\'t refuse it, so no debugger');
+  assert.equal(inj.args[1].rerender, ' — rerendered');
+  const two = await snapText({ from: 20000, scope: 'main' });
+  assert.equal(two, body.slice(20000, 40000) + '\n… cut at 40000 of 45000 chars — next part: snap <match> main --text --from 40000', 'a scoped read keeps its scope in the next call');
+  assert.equal(calls[1].args[0], 'main');
+  assert.ok((await snapText({ scope: 'main .post' })).endsWith('next part: snap <match> "main .post" --text --from 20000'), 'a scope with a space is quoted, so the next call parses (review finding)');
+  await assert.rejects(snapText({ scope: 'main .post', from: 45000 }), /start again: snap <match> "main \.post" --text$/);
+  assert.equal(await snapText({ from: 40000 }), body.slice(40000), 'the last part has no cut line');
+  assert.equal(await snapText({ from: '40000' }), one, 'a from that is not a whole number (a raw /cmd body) reads from the start');
+  await assert.rejects(snapText({ from: 45000 }), /^Error: --from 45000 is past the end: this text has 45000 chars now \(a page can change between two parts\) — start again: snap <match> --text$/);
+});
+
+test('snap --text: no text, a scope that is not there, a stuck tab and an emoji at the cut each say what to do', async () => {
+  await assert.rejects(textReader({ text: '' }).snapText({}), /^Error: no visible text — the page may still be loading, or it draws what it shows as images or canvas\. Retry shortly \(wait <match> --text <something>\), or look at it with shot$/);
+  await assert.rejects(textReader({ text: '' }).snapText({ scope: '#chart' }), /^Error: no visible text in #chart — /);
+  await assert.rejects(textReader({ error: 'scope not found: @e7 — rerendered' }).snapText({ scope: '@e7' }), /^Error: scope not found: @e7 — rerendered$/);
+  await assert.rejects(textReader(undefined).snapText({}), /no injection result/);
+  await assert.rejects(textReader(() => { throw new Error('Cannot access a chrome-extension:// URL of different extension'); }).snapText({}), /^Error: stuck$/);
+  const emoji = 'x'.repeat(19999) + '😀' + 'tail';
+  const part = await textReader({ text: emoji }).snapText({});
+  assert.ok(part.startsWith('x'.repeat(19999) + '\n… cut at 19999 of 20005 chars — next part: snap <match> --text --from 19999'), 'the cut never splits a two-unit character');
 });
 
 const listenerSource = source.slice(source.indexOf('chrome.runtime.onMessage.addListener('), source.indexOf('// --- CDP debugger refcount'));
@@ -2212,7 +2261,7 @@ test('cloud hello: the registry lists every browser command in people\'s words, 
   const heading = (name) => registry.find((e) => e.name === name).group;
   assert.deepEqual([heading('click'), heading('fetch'), heading('eval'), heading('snap')], ['Acting on pages (can change or send things)', 'Requests and data (can send as you)', 'Running code in pages (can do almost anything)', 'Reading pages']);
   const tools = Object.fromEntries(registry.map((e) => [e.name, e.tools]));
-  assert.deepEqual([tools.snap, tools.fill, tools.eval, tools.close], [['chrome_snap'], ['chrome_fill'], [], ['chrome_close']]);
+  assert.deepEqual([tools.snap, tools.fill, tools.eval, tools.close], [['chrome_snap', 'chrome_text'], ['chrome_fill'], [], ['chrome_close']]);
   assert.deepEqual(registry.flatMap((e) => e.tools).sort(), [...C.TOOLS.filter((t) => t.command).map((t) => t.name)].sort(), 'every typed tool belongs to exactly one command');
 });
 
@@ -2221,7 +2270,7 @@ test('cloud: tools/list offers chrome, chrome_batch and every typed tool, whatev
   await ws.recv({ jsonrpc: '2.0', id: 'l1', method: 'tools/list' });
   await flush();
   const tools = ws.sent.find((m) => m.id === 'l1').result.tools;
-  assert.deepEqual(tools.map((t) => t.name), ['chrome', 'chrome_batch', 'chrome_tabs', 'chrome_snap', 'chrome_shot', 'chrome_measure', 'chrome_wait', 'chrome_release', 'chrome_open', 'chrome_nav', 'chrome_click', 'chrome_fill', 'chrome_press', 'chrome_upload', 'chrome_close']);
+  assert.deepEqual(tools.map((t) => t.name), ['chrome', 'chrome_batch', 'chrome_tabs', 'chrome_snap', 'chrome_text', 'chrome_shot', 'chrome_measure', 'chrome_wait', 'chrome_release', 'chrome_open', 'chrome_nav', 'chrome_click', 'chrome_fill', 'chrome_press', 'chrome_upload', 'chrome_close']);
   assert.match(tools[0].description, /Commands: .*\bsnap\b.*\bclick\b/);
   assert.doesNotMatch(tools[0].description, /\bextreload\b|\bstart\b/, 'local-only commands are not advertised');
   assert.ok(tools.every((t) => !('command' in t) && t.annotations && t.inputSchema.type === 'object'), 'the registry link (command) stays internal; every tool is annotated');
@@ -2235,6 +2284,8 @@ test('cloud: typed tools build the command line and run it through the same gram
   const { call, handled, text, ws, flush } = await cloudArm();
   assert.equal(text(await call('chrome_snap', { tab: 'github', skeleton: true, find: 'the search box' })), 'ok');
   assert.deepEqual({ ...plain(handled.at(-1)), deadlineAt: undefined }, { deadlineAt: undefined, type: 'snap', urlMatch: 'github', scope: null, diff: false, href: false, skeleton: true, find: 'the search box', _link: 'cloud' });
+  await call('chrome_text', { tab: 'github', scope: 'article', from: 20000 });
+  assert.deepEqual({ ...plain(handled.at(-1)), deadlineAt: undefined }, { deadlineAt: undefined, type: 'snap', urlMatch: 'github', scope: 'article', plain: true, from: 20000, _link: 'cloud' }, 'chrome_text is snap --text: it follows the rule for reading a page');
   await call('chrome_fill', { tab: 'github', target: '@e5', value: '--not a flag' });
   assert.deepEqual([handled.at(-1).type, handled.at(-1).value, handled.at(-1).diff], ['fill', '--not a flag', true], 'the value rides after --, actions observe with --diff');
   await call('chrome_press', { tab: 'github', key: 'Enter', target: '@e5' });

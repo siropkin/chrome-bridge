@@ -1,0 +1,32 @@
+Text fixture
+
+First paragraph with bold, a link and a line break in the source.
+
+Second paragraph.
+After a break.
+
+visible child of a hidden parent
+One
+Two
+Name	Price
+Tea	4
+	5
+Milk		extra
+pre   keeps
+  its spaces
+Field Send
+Closed summary
+Open summary
+open details body
+
+shadow paragraph
+
+slotted text slot fallback
+[frame iframe-child.html]
+
+Child frame
+
+Child button
+[frame http://127.0.0.1:9334/fixtures/iframe-child.html — another website's frame, not read; open its address in a tab to read it]
+
+Last paragraph 😀

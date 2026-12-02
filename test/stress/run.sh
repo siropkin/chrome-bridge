@@ -633,6 +633,48 @@ s_edges() {
   assert_grep "covered click on CSP page leads with the message" "$OUT/09.log" 'ERROR: cdp: Uncaught.*click covered by'
   assert_ngrep "CDP error no longer duplicates its own message" "$OUT/09.log" 'element first Error: click covered'
   "${CLI[@]}" close csp.html --profile "$P1" >/dev/null 2>&1
+  # snap --text (P44): the page's visible text, injected as a function. The
+  # fixture's CSP lets no script run, so every string-built page script (the
+  # tree included) falls back to the debugger there; --text must not. Always
+  # over HTTP: a file: page can't read its own frames, and the expected text
+  # names the frames' addresses.
+  local tx=fixtures/text.html txid
+  txid=$("${CLI[@]}" open "$HTTP/text.html" --profile "$P1" | grep -o '"id":[0-9]*' | cut -d: -f2)
+  "${CLI[@]}" snap "$tx" --text --profile "$P1" >"$OUT/09-text.log" 2>"$OUT/09-text.err"
+  if diff -u "$S/fixtures/text.expected" "$OUT/09-text.log" >"$OUT/09-text.diff" 2>&1; then ok "snap --text reads the visible text, shadow roots, slots and same-origin frames"; else bad "snap --text output differs from fixtures/text.expected (see out/09-text.diff)"; fi
+  "${CLI[@]}" swlogs --profile "$P1" >"$OUT/09-text-sw.log" 2>&1
+  assert_ngrep "snap --text on a strict-CSP page attaches no debugger" "$OUT/09-text-sw.log" "dbg \\+$txid"
+  "${CLI[@]}" snap "$tx" '#last' --text --profile "$P1" >"$OUT/09-text-scope.log" 2>&1
+  assert_grep "snap --text scoped by css" "$OUT/09-text-scope.log" '^Last paragraph 😀$'
+  "${CLI[@]}" snap "$tx" '#nope' --text --profile "$P1" >>"$OUT/09-text-scope.log" 2>&1
+  assert_grep "snap --text: a scope that is not there says so" "$OUT/09-text-scope.log" 'ERROR: scope not found: #nope — no element matches'
+  "${CLI[@]}" snap "$tx" 'svg' --text --profile "$P1" >>"$OUT/09-text-scope.log" 2>&1
+  assert_grep "snap --text: nothing to read says so" "$OUT/09-text-scope.log" 'ERROR: no visible text in svg — '
+  "${CLI[@]}" snap "$tx" '#inner' --text --profile "$P1" >>"$OUT/09-text-scope.log" 2>&1
+  assert_grep "snap --text: a scope inside a hidden parent is not read as visible" "$OUT/09-text-scope.log" 'ERROR: no visible text in #inner — '
+  # the control, and a ref to scope by: the tree on this page does need the debugger
+  "${CLI[@]}" snap "$tx" --profile "$P1" >"$OUT/09-text-tree.log" 2>&1
+  "${CLI[@]}" swlogs --profile "$P1" >"$OUT/09-text-sw2.log" 2>&1
+  assert_grep "control: the tree on that page attaches the debugger" "$OUT/09-text-sw2.log" "dbg \\+$txid"
+  local tref
+  tref=$(grep -m1 'button "Send"' "$OUT/09-text-tree.log" | grep -o '@e[0-9]*')
+  "${CLI[@]}" snap "$tx" "$tref" --text --profile "$P1" >"$OUT/09-text-ref.log" 2>&1
+  assert_grep "snap --text scoped by @ref" "$OUT/09-text-ref.log" '^Send$'
+  "${CLI[@]}" snap "$tx" '@e9999' --text --profile "$P1" >>"$OUT/09-text-ref.log" 2>&1
+  assert_grep "snap --text: a ref that is gone says to snap again" "$OUT/09-text-ref.log" 'ERROR: scope not found: @e9999 — the page re-rendered since the snap'
+  "${CLI[@]}" close "$tx" --profile "$P1" >/dev/null 2>&1
+  # a long page comes in parts of 20,000 characters; the last line names the next call
+  local tl=textlong.html
+  "${CLI[@]}" open "$FX/textlong.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" snap "$tl" --text --profile "$P1" >"$OUT/09-textlong.log" 2>"$OUT/09-textlong.err"
+  assert_grep "long text: the first part ends by naming the next call" "$OUT/09-textlong.log" '^… cut at 20000 of 81010 chars — next part: snap <match> --text --from 20000, or scope it: snap <match> <css\|@ref> --text$'
+  assert_grep "long text: the cut line is on stderr too (a pipe to grep drops the last line)" "$OUT/09-textlong.err" '^… cut at 20000 of 81010 chars'
+  if [ "$(head -c 20000 "$OUT/09-textlong.log" | wc -c | tr -d ' ')" = 20000 ] && [ "$(wc -l <"$OUT/09-textlong.log" | tr -d ' ')" -gt 700 ]; then ok "long text: the first part is 20,000 characters"; else bad "long text: the first part is not 20,000 characters (see out/09-textlong.log)"; fi
+  "${CLI[@]}" snap "$tl" '#rows' --text --from 80973 --profile "$P1" >"$OUT/09-textlong-end.log" 2>&1
+  if [ "$(cat "$OUT/09-textlong-end.log")" = "row 3000 of the long text." ]; then ok "long text: --from reads on from that character, and the last part has no cut line"; else bad "long text: --from 80973 of #rows (see out/09-textlong-end.log)"; fi
+  "${CLI[@]}" snap "$tl" --text --from 90000 --profile "$P1" >>"$OUT/09-textlong-end.log" 2>&1
+  assert_grep "long text: a --from past the end says how long the text is" "$OUT/09-textlong-end.log" 'ERROR: --from 90000 is past the end: this text has 81010 chars now'
+  "${CLI[@]}" close "$tl" --profile "$P1" >/dev/null 2>&1
   # same-origin iframe: in-tree, drivable in place. Matched as fixtures/iframe.html
   # in profile 1: every Storybook dev server has an iframe.html tab, and a bare
   # "iframe.html" read as an iframe regression when one was open (2026-11-11).
@@ -1141,7 +1183,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue

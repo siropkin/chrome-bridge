@@ -1957,6 +1957,7 @@ function activityPhrases(msg) {
   // and the pill is page DOM anyone reading the screen can see.
   const detail = msg.target || msg.key || msg.selector || msg.find || (msg.type === 'dialog' ? '' : msg.text) || msg.question || msg.url || '';
   if (msg.type === 'snap' && msg.find) v = ['searching page for', 'searched page for'];
+  if (msg.type === 'snap' && msg.plain) v = ['reading text', 'read text'];
   if (msg.type === 'scroll' && detail && !['up', 'down', 'top', 'bottom'].includes(detail)) v = ['scrolling to', 'scrolled to'];
   const cut = (s) => (s.length > 36 ? s.slice(0, 33) + '…' : s);
   return { ing: cut(detail ? v[0] + ' ' + detail : v[0]), done: cut(detail ? v[1] + ' ' + detail : v[1]) };
@@ -3353,7 +3354,7 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
       'scope not found: ' + scopeSel +
       (scopeSel.startsWith('@')
         ? staleRefHint()
-        : ' — no element matches (native elements carry implicit roles: [role=dialog] can not match a native <dialog>; try the tag: dialog, or snap unscoped and scope with @ref)')
+        : ${JSON.stringify(SCOPE_MISS)})
     );
   walk(root, 0);
   if (truncated) lines.push('… truncated at ' + MAX + ' nodes' + (scopeSel ? '' : ' — scope with: snap <match> <css>'));
@@ -3494,6 +3495,11 @@ const FILE_INPUT_GUARD = `if (el.tagName === 'INPUT' && el.type === 'file') thro
 // shows shadow elements with refs, so this is the CSS escape hatch, not the
 // main road. The fallback runs only on a document miss (it walks every
 // element to find shadow hosts), and closed roots stay invisible to it.
+// Why a ref or a scope was not found: one wording for the page scripts below
+// (built as strings) and for snap --text's function (pageText).
+const STALE_RERENDER = ' — the page re-rendered since the snap (this node is gone or hidden, no navigation happened); run snap again for fresh refs';
+const STALE_NAV = ' — refs expire on navigation; run snap again';
+const SCOPE_MISS = ' — no element matches (native elements carry implicit roles: [role=dialog] can not match a native <dialog>; try the tag: dialog, or snap unscoped and scope with @ref)';
 const DEEPQ = `
   ${REFKEY_SRC}
   const deepAll = (sel, root) => {
@@ -3548,8 +3554,8 @@ const DEEPQ = `
   // a nav that never happened. A CSS miss gets the same hint style.
   const staleRefHint = () =>
     window.__bridgeRefs
-      ? ' — the page re-rendered since the snap (this node is gone or hidden, no navigation happened); run snap again for fresh refs'
-      : ' — refs expire on navigation; run snap again';
+      ? ${JSON.stringify(STALE_RERENDER)}
+      : ${JSON.stringify(STALE_NAV)};
   const queryErr = (sel) => 'element not found: ' + sel + (sel.startsWith('@') ? staleRefHint() : ' — check the selector against a fresh snap');
   const mustQuery = (sel) => {
     const el = deepQuery(sel);
@@ -5016,6 +5022,174 @@ const fetchSrc = (url, headers) => `(async () => {
   return { url: res.url, status: res.status, ct, binary: false, body: body.slice(0, ${BODY_CAP}), truncated: body.length > ${BODY_CAP} };
 })()`;
 
+// One function injected into the page's MAIN world (where snap's refs live).
+// A function, unlike a string of code, needs no eval, so a page's CSP can't
+// refuse it.
+async function injectMain(tabId, func, args) {
+  try {
+    return await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
+  } catch (e) {
+    // After a debugger session dies EXTERNALLY (infobar cancel, DevTools
+    // opening, a debugger-hostile page like console.cloud.google.com),
+    // Chrome leaves the tab reporting its http(s) URL while injection fails
+    // as if the document were another extension's page — every command then
+    // dies with Chrome's misleading error (a reload may not clear it; a new
+    // tab does). Name it and the remedy instead (STUCK_TAB). A tab genuinely ON another extension's page keeps the
+    // original error (its URL is chrome-extension://).
+    if (/Cannot access a chrome-extension:\/\/ URL/.test(String(e))) {
+      const url = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
+      if (/^https?:/.test(url)) throw new Error(STUCK_TAB);
+    }
+    throw e;
+  }
+}
+
+// --- snap --text ---------------------------------------------------------------
+// The page's visible text, for what the tree leaves out (paragraphs, messages,
+// table cells). pageText runs in the page as a FUNCTION (injectMain), never
+// through runEval: on a strict-CSP page (GitHub, HN, MDN) runEval falls back to
+// the debugger, and reading an article must not show Chrome's debugger bar.
+// So it can't embed DEEPQ (a string) and resolves its scope itself.
+// ponytail: an @ref is checked for gone/hidden, not for a changed role+name as
+// deepQuery does (roleOf/nameOf live in the string scripts); a node reused for
+// another row reads that row's text. Move REFKEY_SRC to functions if it bites.
+const TEXT_PART = 20000;
+function pageText(scope, miss) {
+  try {
+    const deep = (sel, root) => {
+      const hit = root.querySelector(sel);
+      if (hit) return hit;
+      for (const el of root.querySelectorAll('*')) {
+        let inner = null;
+        if (el.shadowRoot) inner = deep(sel, el.shadowRoot);
+        else if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+          try {
+            if (el.contentDocument?.body) inner = deep(sel, el.contentDocument.body);
+          } catch {} // cross-origin
+        }
+        if (inner) return inner;
+      }
+      return null;
+    };
+    let root = document.body;
+    if (scope && scope.startsWith('@')) {
+      root = window.__bridgeRefs?.[scope.slice(1)] || null;
+      if (root && (!root.isConnected || (root.checkVisibility && !root.checkVisibility({ checkVisibilityCSS: true })))) root = null;
+      if (!root) return { error: 'scope not found: ' + scope + (window.__bridgeRefs ? miss.rerender : miss.nav) };
+    } else if (scope) {
+      root = deep(scope, document);
+      // #68, as in the tree's scope: [role=dialog] can't match a native <dialog>
+      const m = !root && scope.match(/^\[role=([\w-]+)\]$/);
+      if (m) root = deep(m[1] + ', ' + scope, document);
+      if (!root) return { error: 'scope not found: ' + scope + miss.css };
+      // Inside something that is not shown (a closed modal's inner node): the
+      // walk below sees only the scope's own style, not its ancestors'.
+      // display: contents has no box of its own, so the test can't judge it.
+      if (getComputedStyle(root).display !== 'contents' && root.checkVisibility && !root.checkVisibility()) return { text: '' };
+    }
+    if (!root) return { text: '' };
+
+    const out = [];
+    let last = '\n'; // the last character written
+    let owed = 0; // line breaks owed before the next text: 1 after a block, 2 after a paragraph
+    let cells = 0; // table cells ended on this line: the next text follows one tab for each, so an empty cell keeps its column
+    const brk = (n) => {
+      if (!n) return;
+      if (n > owed) owed = n;
+      cells = 0;
+    };
+    const put = (s, keep) => {
+      if (!keep) {
+        s = s.replace(/\s+/g, ' ');
+        if (s[0] === ' ' && (owed || cells || /\s/.test(last))) s = s.slice(1);
+      }
+      if (!s) return;
+      if (out.length && owed) out.push('\n'.repeat(owed));
+      if (cells) out.push('\t'.repeat(cells));
+      owed = 0;
+      cells = 0;
+      out.push(s);
+      last = s[s.length - 1];
+    };
+    // Not text a person reads on the page: code, field values (snap shows a
+    // field's value), fallback content, an icon's title.
+    const SKIP = /^(script|style|noscript|template|textarea|select|canvas|video|audio|title|desc)$/i;
+    const walk = (node, shown, keep) => {
+      if (node.nodeType === 3) {
+        if (shown) put(node.data, keep);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      const el = node;
+      const tag = el.tagName;
+      if (SKIP.test(tag) || el.id === 'bridge-banner' || el.id === 'bridge-grid' || el.id === 'bridge-cursor') return;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.contentVisibility === 'hidden') return;
+      // visibility is per element: a visible child of a hidden parent shows
+      const vis = cs.visibility === 'visible';
+      if (tag === 'BR') {
+        if (vis) {
+          owed = Math.min(owed + 1, 2);
+          cells = 0;
+        }
+        return;
+      }
+      if (tag === 'IFRAME' || tag === 'FRAME') {
+        if (!vis) return;
+        let doc = null;
+        try {
+          doc = el.contentDocument;
+        } catch {} // cross-origin
+        const src = (el.getAttribute('src') || '').slice(0, 100);
+        brk(1);
+        if (doc?.body) {
+          put('[frame' + (src ? ' ' + src : '') + ']', true);
+          brk(1);
+          walk(doc.body, true, false);
+        } else put('[frame' + (src ? ' ' + src : '') + " — another website's frame, not read; open its address in a tab to read it]", true);
+        brk(1);
+        return;
+      }
+      const isCell = cs.display === 'table-cell';
+      const lines = isCell || /^(inline|contents|ruby)/.test(cs.display) ? 0 : /^(P|H[1-6])$/.test(tag) ? 2 : 1;
+      brk(lines);
+      const pre = /^(pre|break-spaces)/.test(cs.whiteSpace);
+      let kids = el.childNodes;
+      if (tag === 'DETAILS' && !el.open) kids = [...el.children].filter((c) => c.tagName === 'SUMMARY').slice(0, 1);
+      else if (tag === 'SLOT') {
+        const given = el.assignedNodes({ flatten: true });
+        if (given.length) kids = given;
+      } else if (el.shadowRoot) kids = el.shadowRoot.childNodes;
+      for (const c of kids) walk(c, vis, pre);
+      brk(lines);
+      if (isCell) cells++;
+    };
+    walk(root, true, false);
+    return { text: out.join('').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+}
+
+async function snapText(tabId, msg) {
+  const scope = typeof msg.scope === 'string' && msg.scope ? msg.scope : null;
+  const r = (await injectMain(tabId, pageText, [scope, { rerender: STALE_RERENDER, nav: STALE_NAV, css: SCOPE_MISS }]))?.[0]?.result;
+  if (!r) throw new Error('no injection result');
+  if (r.error) throw new Error(r.error);
+  const total = r.text.length;
+  // quoted as a command line needs it: the next call must parse (a scope like "main .post")
+  const where = scope ? ' ' + globalThis.BridgeCommands.shellq(scope) : '';
+  if (!total) throw new Error(`no visible text${scope ? ' in ' + scope : ''} — the page may still be loading, or it draws what it shows as images or canvas. Retry shortly (wait <match> --text <something>), or look at it with shot`);
+  const from = Number.isInteger(msg.from) && msg.from > 0 ? msg.from : 0;
+  if (from >= total) throw new Error(`--from ${from} is past the end: this text has ${total} chars now (a page can change between two parts) — start again: snap <match>${where} --text`);
+  let end = Math.min(total, from + TEXT_PART);
+  // never half of a two-unit character (an emoji) at the cut
+  if (end < total && (r.text.charCodeAt(end - 1) & 0xfc00) === 0xd800) end--;
+  const part = r.text.slice(from, end);
+  if (end >= total) return part;
+  return `${part}\n… cut at ${end} of ${total} chars — next part: snap <match>${where} --text --from ${end}${scope ? '' : ', or scope it: snap <match> <css|@ref> --text'}`;
+}
+
 // --- eval machinery -----------------------------------------------------------
 // Errors are caught in-page and returned as data so the caller sees the real
 // failure (e.g. CSP EvalError) instead of a null result.
@@ -5046,36 +5220,12 @@ async function runEval(tabId, code, world) {
       return { ok: false, error: String(e) };
     }
   };
-  const run = async () => {
-    try {
-      return await chrome.scripting.executeScript({
-        target: { tabId },
-        world: 'MAIN',
-        func: injected,
-        args: [code],
-      });
-    } catch (e) {
-      // After a debugger session dies EXTERNALLY (infobar cancel, DevTools
-      // opening, a debugger-hostile page like console.cloud.google.com),
-      // Chrome leaves the tab reporting its http(s) URL while injection fails
-      // as if the document were another extension's page — every command then
-      // dies with Chrome's misleading error (a reload may not clear it; a new
-      // tab does). Name it and the remedy instead (STUCK_TAB). A tab genuinely ON another extension's page keeps the
-      // original error (its URL is chrome-extension://).
-      if (/Cannot access a chrome-extension:\/\/ URL/.test(String(e))) {
-        const url = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
-        if (/^https?:/.test(url)) throw new Error(STUCK_TAB);
-      }
-      throw e;
-    }
-  };
-
   // Caller code runs in the page's MAIN world. Never the ISOLATED world: MV3
   // pins content scripts to the extension's own CSP (no unsafe-eval) on every
   // page, so an eval there always failed — the ladder used to try it first
   // anyway (one wasted injection per tab) and `--world isolated` could only
   // error; both are gone. On page-CSP failure fall through to CDP.
-  const r = (await run())?.[0]?.result;
+  const r = (await injectMain(tabId, injected, [code]))?.[0]?.result;
   if (r?.blocked !== true) {
     if (!r) throw new Error('no injection result');
     if (r.ok === false) throw new Error(r.error);
@@ -6826,6 +6976,7 @@ async function handle(msg) {
 
   if (msg.type === 'snap') {
     const tab = await findTab(msg);
+    if (msg.plain) return await snapText(tab.id, msg);
     if (msg.find) return await runEval(tab.id, FIND_SRC(msg.scope, msg.find));
     // Chained: every snap writes the in-page diff store — see withSnap.
     return await withSnap(tab.id, () => runEval(tab.id, SNAP_SRC(msg.scope, msg.diff, msg.href, msg.skeleton, msg.nofold)));
