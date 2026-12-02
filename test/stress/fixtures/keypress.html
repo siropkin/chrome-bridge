@@ -14,5 +14,12 @@
     <input id="i" onkeypress="document.getElementById('out').textContent='keypress:'+event.key">
   </form>
   <div id="out"></div>
+  <script>
+    // Every key this page gets, by name (P48): a failed check can then name a
+    // key the suite did not send (someone typing into the window: 'keypress:t')
+    // or one it sent that never arrived ('submitted:hell').
+    window.__keys = [];
+    document.addEventListener('keydown', (e) => window.__keys.push(e.key === ' ' ? 'Space' : e.key), true);
+  </script>
 </body>
 </html>

@@ -127,6 +127,18 @@ give_back() {
   SECTION=$sec
 }
 
+# why <match> <the keys the suite sent, "Space" for a space>: what else happened
+# to a fixture whose trusted check failed. A person at the computer, or another
+# session in the same profile, breaks these checks in ways that read like a
+# product regression (P48, seen in five runs): a key typed into the window
+# ("keypress:t", "hello fraey"), a key that got lost ("submitted:hell"), the
+# tab no longer counting as in front. The fixtures record every key by name;
+# this goes inside the failure, so the first read names the cause.
+why() {
+  local m=$1; shift
+  "${CLI[@]}" eval "$m" "(() => { const sent = '$*'.split(' ').filter(Boolean), stray = []; for (const k of window.__keys || []) { const i = sent.indexOf(k); if (i < 0) stray.push(k); else sent.splice(i, 1); } const out = []; if (stray.length) out.push('the page got ' + stray.length + ' key(s) the suite did not send: ' + stray.join(' ') + ' (someone typed into the window)'); if (sent.length) out.push('the page never got: ' + sent.join(' ') + ' (a lost key is another session driving this profile)'); if (document.visibilityState !== 'visible') out.push('the tab is hidden now (another tab came to the front, the window went off screen, or an extension reload ended its focus emulation)'); return out.join('; ') || 'every key the suite sent arrived, no other key did, and the tab still counts as in front'; })()" --profile "$P1" 2>/dev/null
+}
+
 # ---------------------------------------------------------------- section 1
 s_profiles() {
   SECTION=profiles; need2 || { bad "two profiles required (have: '$P1' only)"; return; }
@@ -661,15 +673,19 @@ s_misc() {
   assert_grep "mobile emulate exact on a viewport-meta page" "$OUT/08.log" '375x667'
   "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
   "${CLI[@]}" nav "$M" "$FX/static.html?x=marks" >/dev/null 2>&1
-  "${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" >>"$OUT/08.log" 2>&1
-  if grep -q '375x667' <(tail -1 "$OUT/08.log") ; then bad "unemulate did not clear"; else ok "unemulate cleared (nav readback)"; fi
+  # Read apart from stderr, and an empty answer fails: the log holds stderr
+  # too, so with a "⚠ " line last, `tail -1` was that line and both readbacks
+  # below passed without looking at the viewport (the audit of P48).
+  local vp
+  vp=$("${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" 2>/dev/null)
+  if [ -n "$vp" ] && [ "$vp" != 375x667 ]; then ok "unemulate cleared (nav readback)"; else bad "unemulate did not clear (viewport: ${vp:-no answer})"; fi
   # release must clear emulation too (v1.18.13: marker-only release left
   # phone-shaped tabs with a debugger infobar and nothing explaining why)
   "${CLI[@]}" emulate "$M" 375 667 >/dev/null 2>&1
   "${CLI[@]}" release "$M" >/dev/null 2>&1
   "${CLI[@]}" nav "$M" "$FX/static.html?x=marks" >/dev/null 2>&1
-  "${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" >>"$OUT/08.log" 2>&1
-  if grep -q '375x667' <(tail -1 "$OUT/08.log") ; then bad "release did not clear emulation"; else ok "release clears emulation"; fi
+  vp=$("${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" 2>/dev/null)
+  if [ -n "$vp" ] && [ "$vp" != 375x667 ]; then ok "release clears emulation"; else bad "release did not clear emulation (viewport: ${vp:-no answer})"; fi
   # resize + back: it changes the person's real window (and a maximized or
   # fullscreen one comes back as a normal one), so locally it is skipped.
   if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then
@@ -1084,7 +1100,8 @@ s_trusted() {
   "${CLI[@]}" fill "keypress.html?x=trusted" '#i' 'hello' --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" press "keypress.html?x=trusted" Enter '#i' --trusted --profile "$P1" >"$OUT/trusted-enter.log" 2>&1
   "${CLI[@]}" eval "keypress.html?x=trusted" "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/trusted-enter.log" 2>&1
-  assert_grep "trusted Enter fires keypress + implicit submit" "$OUT/trusted-enter.log" '^submitted:hello$'
+  if grep -q '^submitted:hello$' "$OUT/trusted-enter.log"; then ok "trusted Enter fires keypress + implicit submit"
+  else bad "trusted Enter fires keypress + implicit submit (wanted submitted:hello, see out/trusted-enter.log) — $(why "keypress.html?x=trusted" Enter)"; fi
   "${CLI[@]}" close "keypress.html?x=trusted" --profile "$P1" >/dev/null 2>&1
   # One way to aim (#70): click, hover, drag and the trusted point each read the
   # target's box by themselves. A box with no size answered a bare 'clicked'
@@ -1096,7 +1113,8 @@ s_trusted() {
   "${CLI[@]}" open "$FX/aim.html?x=trusted" --profile "$P1" >/dev/null 2>&1
   front "$A" --profile "$P1"
   "${CLI[@]}" click "$A" '#zero' --profile "$P1" >"$L" 2>&1 && bad "click on a 0x0 button must fail" || true
-  assert_grep "0x0 target: refused, and the answer names the next step" "$L" '#zero has no size .*hover its row'
+  if grep -qE '#zero has no size .*hover its row' "$L"; then ok "0x0 target: refused, and the answer names the next step"
+  else bad "0x0 target: refused, and the answer names the next step (answer: $(head -1 "$L"))$([ "$("${CLI[@]}" eval "$A" 'document.getElementById("row").classList.contains("on")' --profile "$P1" 2>/dev/null)" = true ] && echo " — its row is already hovered, so the button has a size: the real pointer is resting on this page, move it off Chrome's window")"; fi
   "${CLI[@]}" hover "$A" '#row' --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "$A" '#zero' --profile "$P1" >/dev/null 2>&1
   [ "$(aim_st)" = archived ] && ok "0x0 target: clicks once its row was hovered" || bad "0x0 target: clicks once its row was hovered (status: $(aim_st))"
@@ -1150,14 +1168,16 @@ s_trusted() {
   front framefocus --profile "$P1"
   "${CLI[@]}" type framefocus '#num' '1.5-2,3' --trusted --profile "$P1" >"$OUT/issue54.log" 2>&1
   "${CLI[@]}" eval framefocus "document.getElementById('num').value" --profile "$P1" >>"$OUT/issue54.log" 2>&1
-  assert_grep "trusted type: punctuation survives a keyCode filter" "$OUT/issue54.log" '^1.5-2,3$'
+  if grep -q '^1.5-2,3$' "$OUT/issue54.log"; then ok "trusted type: punctuation survives a keyCode filter"
+  else bad "trusted type: punctuation survives a keyCode filter (wanted 1.5-2,3, see out/issue54.log) — $(why framefocus 1 . 5 - 2 , 3)"; fi
   "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').focus(); 'f'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" type framefocus '#ed' --trusted --profile "$P1" -- 'hello frame' >"$OUT/issue53.log" 2>&1
   assert_grep "trusted type descends into a same-origin iframe" "$OUT/issue53.log" 'typed 11 chars into <div contenteditable>'
   "${CLI[@]}" paste framefocus --profile "$P1" -- ' + pasted' >>"$OUT/issue53.log" 2>&1
   "${CLI[@]}" press framefocus Backspace --trusted --profile "$P1" >>"$OUT/issue53.log" 2>&1
   "${CLI[@]}" eval framefocus "document.getElementById('ed').contentDocument.getElementById('ce').innerText" --profile "$P1" >>"$OUT/issue53.log" 2>&1
-  assert_grep "targetless paste + trusted press work inside the iframe" "$OUT/issue53.log" '^hello frame \+ paste$'
+  if grep -q '^hello frame + paste$' "$OUT/issue53.log"; then ok "targetless paste + trusted press work inside the iframe"
+  else bad "targetless paste + trusted press work inside the iframe (wanted 'hello frame + paste', see out/issue53.log) — $(why framefocus 1 . 5 - 2 , 3 h e l l o Space f r a m e Backspace)"; fi
   "${CLI[@]}" close framefocus --profile "$P1" >/dev/null 2>&1
   # #56: upload --chooser intercepts the pick-time file input (the Slides
   # detached-input pattern) — no OS dialog, files land on the input the app
@@ -1427,6 +1447,34 @@ SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
 echo "profiles: P1=$P1 P2=${P2:-<none>}"
+# The display stays awake for as long as this shell lives (macOS): three full
+# runs lost their window sections to a screen that locked meanwhile. Detached,
+# like the fixture server below, so no bare `wait` ever waits for it.
+command -v caffeinate >/dev/null 2>&1 && ( caffeinate -d -i -w $$ >/dev/null 2>&1 & )
+# A server older than its checkout prints its "⚠ this server runs …" line into
+# every command's stderr, and a check that reads a log whole then fails for
+# that alone (three `edges` runs, 2026-12-02). One command fixes it: say so.
+stale=$("${CLI[@]}" health 2>&1 | grep -m1 '⚠ this server runs' || true)
+if [ -n "$stale" ]; then
+  echo "FAIL [preflight] the bridge server is older than this checkout ($stale) — its warning lands in every command's output and fails checks that are not about it. Restart it, then run the suite again: node cli.mjs stop && node cli.mjs start"
+  exit 1
+fi
+# Someone else driving profile 1 breaks the trusted checks in ways that read
+# like a regression (a lost last key, a tab that stopped counting as in front,
+# an extension reload). Read before this run sends anything; said again beside
+# the result when something failed.
+BUSY=$("${CLI[@]}" history -n 300 2>/dev/null | BUSY_P1="$P1" BUSY_TWO="$P2" node -e '
+  let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    const now = new Date(), day = 86400, t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
+    const mine = s.split("\n").filter((l) => {
+      const m = /^(\d\d):(\d\d):(\d\d) /.exec(l);
+      if (!m) return false;
+      if (process.env.BUSY_TWO && !l.includes(" @" + process.env.BUSY_P1 + " ")) return false; // lines carry @profile with two connected
+      return (t - (m[1] * 3600 + m[2] * 60 + +m[3]) + day) % day <= 60;
+    });
+    if (mine.length) console.log(mine.length + " command(s), the last: " + mine[mine.length - 1].replace(/ · .*/, ""));
+  });')
+[ -n "$BUSY" ] && echo "WARN [preflight] profile 1 ($P1) ran $BUSY in the minute before this run — if that is another session, a failure in focus, trusted or safety may be its doing. A quiet profile: STRESS_P1=<name>"
 # fixture server (HTTP + WS echo) — start if :9334 is down. Detached spawn:
 # a plain `&` would put the server on this shell's job table, and every bare
 # `wait` below would then wait for the never-exiting server forever
@@ -1507,5 +1555,6 @@ done
 give_back
 echo
 [ -n "$OFFSCREEN" ] && echo "⚠ profile 1 ($P1)'s window was off screen during:$OFFSCREEN (a locked screen or a sleeping display) — those failures are the environment, not the product. Unlock, and re-run: test/stress/run.sh$OFFSCREEN"
+[ "$FAIL" -gt 0 ] && [ -n "$BUSY" ] && echo "⚠ profile 1 ($P1) was in use just before this run ($BUSY): rerun the failed sections on a quiet profile (STRESS_P1=<name>) before reading them as a regression"
 echo "=== stress suite: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

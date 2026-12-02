@@ -16,6 +16,14 @@ document.getElementById('num').addEventListener('keydown', (e) => {
 <button id="toeditor">focus editor</button>
 <iframe id="ed" srcdoc="<div id='ce' contenteditable style='min-height:60px;border:1px solid'></div>"></iframe>
 <script>
+// Every key this page and its editor frame get, by name (P48): a failed check
+// can then name a key the suite did not send ("hello fraey") or one that got
+// lost. A key pressed in the frame never reaches this document, so the frame
+// gets its own listener once its srcdoc has loaded.
+window.__keys = [];
+const recKeys = (doc) => doc.addEventListener('keydown', (e) => window.__keys.push(e.key === ' ' ? 'Space' : e.key), true);
+recKeys(document);
+document.getElementById('ed').addEventListener('load', (e) => recKeys(e.target.contentDocument));
 document.getElementById('toeditor').addEventListener('click', () => {
   const ce = document.getElementById('ed').contentDocument.getElementById('ce');
   ce.focus();
