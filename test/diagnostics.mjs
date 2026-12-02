@@ -22,7 +22,7 @@ test('diagnostics are opt-in, private, correlated, persistent, bounded, and dele
     const token = logger.start(msg, { source: 'cli', invocation: 'one', parent: 'caller', test: true });
     logger.finish(token, { ...msg, type: 'click', diff: true }, { ok: true, result: 'uncertain · ' + secret }, '1.29.1');
     logger.client({ type: secret, ok: false, error: 'SyntaxError: ' + secret });
-    logger.client({ type: 'click', ok: false, error: 'element not found: @e5 — the page re-rendered since the snap (this node is gone or hidden, no navigation happened); run snap again for fresh refs' });
+    logger.client({ type: 'click', ok: false, error: 'element not found: @e5 — the page re-rendered since the snap (this node is gone, hidden or renamed, no navigation happened); run snap again for fresh refs' });
     logger.client({ type: 'click', ok: false, error: 'tab is hidden — trusted (CDP) input reaches only the foreground tab' });
     logger.client({ type: 'snap', ok: false, error: 'no tab\'s URL or title contains "8", but a tab in beta has that id — an id goes as id:8 --profile beta; nothing ran' });
     const text = fs.readFileSync(join(directory, 'events.jsonl'), 'utf8');

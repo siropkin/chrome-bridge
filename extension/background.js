@@ -3587,7 +3587,7 @@ const FILE_INPUT_GUARD = `if (el.tagName === 'INPUT' && el.type === 'file') thro
 // element to find shadow hosts), and closed roots stay invisible to it.
 // Why a ref or a scope was not found: one wording for the page scripts below
 // (built as strings) and for snap --text's function (pageText).
-const STALE_RERENDER = ' — the page re-rendered since the snap (this node is gone or hidden, no navigation happened); run snap again for fresh refs';
+const STALE_RERENDER = ' — the page re-rendered since the snap (this node is gone, hidden or renamed, no navigation happened); run snap again for fresh refs';
 const STALE_NAV = ' — refs expire on navigation; run snap again';
 const SCOPE_MISS = ' — no element matches (native elements carry implicit roles: [role=dialog] can not match a native <dialog>; try the tag: dialog, or snap unscoped and scope with @ref)';
 const DEEPQ = `
@@ -4153,7 +4153,7 @@ const PERF_PAGE_SRC = `JSON.stringify((() => {
 // background tab with a running animation drew 1 to 4 frames a second under
 // focus emulation, and 60 with nothing changing on the page. Not measured: a
 // Linux desktop with a real display.
-const PERF_LINUX_BG = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+const PERF_LINUX_BG = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
 
 const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
 
@@ -4657,9 +4657,13 @@ const boxNote = (rects, capped) =>
 // xvfb, Chromium 156 and CI's Chrome 158; a page with a running animation
 // answered, and macOS answers in about 0.1 s). A screencast makes Chrome draw
 // the tab: started 1.5 s into a stuck capture it freed it in 30 ms, with the
-// pixels of a change made a moment before. Started only when the capture
-// stalls, so a capture that answers today is not touched; one 16 px frame
-// arrives as an event nobody reads.
+// pixels of a change made a moment before. Started 1.5 s in, so a capture
+// that answers sooner is not touched; one 16 px frame arrives as an event
+// nobody reads. A healthy capture that takes longer gets it too (a --full of
+// a 16384 px page at 2x took 3 to 7 s on macOS, measured 2026-12-02: two runs
+// gave the same bytes, and the page saw only the resize events a capture
+// beyond the viewport fires anyway). If Chrome drops the capture's answer
+// (a detach), the timer still fires once, at a tab with no debugger.
 // ponytail: a fixed 1.5 s; a platform check would save it on Linux and miss
 // whatever else stalls a capture.
 async function captureScreenshot(tabId, params) {

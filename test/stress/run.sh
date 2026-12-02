@@ -725,18 +725,28 @@ s_marks() {
   # Before v1.36.41 the group was made in the last-used window: with a popup
   # there nothing was grouped, and with a second normal window the tab was
   # MOVED into it (seen live 2026-12-02).
-  local app0 app1 n; app0=$(front_app)
+  local app0 app1 n id; app0=$(front_app)
   "${CLI[@]}" open "$FX/popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
   front "popup.html?x=marks" --profile "$P1"
   "${CLI[@]}" click "popup.html?x=marks" '#pop' --trusted --profile "$P1" >"$OUT/07-popup.log" 2>&1
   for _ in 1 2 3 4 5 6; do "${CLI[@]}" tabs "static.html?x=popwin" --profile "$P1" 2>/dev/null | grep -q popwin && break; sleep 0.5; done
-  # the popup page's own group would be found and reused: the check is the MAKING of one
+  # A Bridge group that exists is found and reused, and the check is the
+  # MAKING of one: the popup page's own mark goes, and so do the marks of the
+  # fixture tabs the sections before this one left driven (found in the first
+  # full run: 9 of them, and the check could not be made). Each is marked
+  # again by its section's next command; cleanup closes them all.
   "${CLI[@]}" release "popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
+  for id in $("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log(JSON.parse(s).filter((t) => t.group === "🟣 Bridge" && /\/fixtures\/|^http:\/\/(localhost|127\.0\.0\.1):9334\//.test(String(t.url))).map((t) => t.id).join(" ")); } catch {} })'); do
+    "${CLI[@]}" release "id:$id" --profile "$P1" >/dev/null 2>&1
+  done
   n=$("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | grep -o '"group":"🟣 Bridge"' | wc -l | tr -d ' ')
   if ! "${CLI[@]}" tabs "static.html?x=popwin" --profile "$P1" 2>/dev/null | grep -q popwin; then
     bad "the fixture's popup window did not open ($(head -1 "$OUT/07-popup.log" | cut -c1-120))"
+  elif [ "$n" != 0 ] && [ -z "${CI:-}" ]; then
+    # not the suite's tabs: another session's work in this profile, left alone
+    echo "SKIP [marks] a driven tab is grouped in its own window: $n tab(s) of profile 1 ($P1) that are not the suite's sit in a Bridge group, so no group would be made — another session is driving this profile: for this check pin a quiet one (STRESS_P1=<name>); CI runs it"
   elif [ "$n" != 0 ]; then
-    bad "a driven tab is grouped in its own window: not checked, $n other tab(s) of profile 1 ($P1) sit in a Bridge group already, so no group would be made — another session is driving this profile: pin a quiet one (STRESS_P1=<name>)"
+    bad "a driven tab is grouped in its own window: not checked, $n tab(s) that are not the suite's sit in a Bridge group"
   else
     "${CLI[@]}" snap "static.html?x=marks" >/dev/null
     "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "with a popup window as the profile's last-used one, a driven tab is grouped in its own window" || bad "with a popup window as the profile's last-used one, the driven tab is not grouped"

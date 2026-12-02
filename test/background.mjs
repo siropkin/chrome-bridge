@@ -3697,7 +3697,7 @@ test('perf on Linux names activate for a tab that is not in front, hidden or und
     vm.runInContext(source.slice(source.indexOf('const PERF_PAGE_SRC'), source.indexOf('// --- page-error tap')), context);
     return context.capturePerf(7, 1).then((out) => out.split('\n')[0]);
   };
-  const LINUX = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+  const LINUX = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
   const HIDDEN = "⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. ";
   assert.equal(await perf('mac', false, 'hidden'), HIDDEN + 'QUIET.');
   assert.match(await perf('mac', false, 'visible'), /^perf [0-9.]+s · visible$/, 'macOS under focus emulation: no warning (120 frames a second measured)');
@@ -3734,7 +3734,7 @@ test('a ref renamed in place stops answering to its old number once a snap has g
   page.one.innerText = 'Unfollow';
   assert.throws(() => page.click('@e1'), /@e1 was "button Follow" at snap time, now resolves to "button Unfollow"/, 'before any new snap the old ref names both, as it did');
   assert.equal(page.snap(), '* button "Unfollow" @e3\nbutton "Mute" @e2', 'the renamed node gets a new number, the other keeps its own');
-  assert.throws(() => page.click('@e1'), /^Error: element not found: @e1 — the page re-rendered since the snap \(this node is gone or hidden, no navigation happened\); run snap again for fresh refs$/, 'the old number is gone, like every other stale ref');
+  assert.throws(() => page.click('@e1'), /^Error: element not found: @e1 — the page re-rendered since the snap \(this node is gone, hidden or renamed, no navigation happened\); run snap again for fresh refs$/, 'the old number is gone, like every other stale ref');
   assert.equal(page.click('@e3'), 'Unfollow');
   assert.equal(page.click('@e2'), 'Mute');
 });
