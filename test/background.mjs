@@ -2447,7 +2447,7 @@ test('cloud: shot needs no file name, and its typed tool returns the image', asy
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
   // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
   const dash = await call('chrome', { command: 'shot github -x' });
-  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value']);
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff)']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {

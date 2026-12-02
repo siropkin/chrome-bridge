@@ -4947,7 +4947,7 @@ const waitSrc = ({ selector, text, timeout }) => `(async () => {
   });
   const r = check();
   if (r) return r;
-  throw new Error('timeout after ' + timeout + 'ms waiting for ' + (sel || JSON.stringify(text)));
+  throw new Error('timeout after ' + timeout + 'ms waiting for ' + (sel || JSON.stringify(text)) + ' — a slow page: wait again with a longer timeout; otherwise snap the tab to see what it shows instead');
 })()`;
 
 // wait --js: poll a page expression until truthy and return its value — the
@@ -7210,5 +7210,5 @@ async function handle(msg) {
     return shot;
   }
 
-  throw new Error(`unknown type "${msg.type}"`);
+  throw new Error(`unknown type "${msg.type}" — this extension (v${chrome.runtime.getManifest().version}) has no such command. A CLI newer than the extension: match them with cli.mjs update (an unpacked extension: cli.mjs extreload)`);
 }

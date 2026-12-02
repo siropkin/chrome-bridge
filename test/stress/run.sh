@@ -366,6 +366,7 @@ s_waits() {
   assert_grep "wait css found" "$OUT/05.log" 'found #mut'
   "${CLI[@]}" wait "change.html?x=wait" '.never-there' --timeout 1000 >>"$OUT/05.log" 2>&1 || true
   assert_grep "css wait times out honestly" "$OUT/05.log" 'timeout after 1000ms waiting for .never-there'
+  assert_grep "a timed-out wait names the next step" "$OUT/05.log" 'waiting for .never-there — a slow page: wait again with a longer timeout; otherwise snap the tab'
   assert_ngrep "no double Error: prefix" "$OUT/05.log" 'async: Error:'
   # wait --js: the truthy value comes back; a timeout names the last value
   "${CLI[@]}" wait "change.html?x=wait" --js "document.querySelectorAll('#mut').length" >"$OUT/05-js.log" 2>&1

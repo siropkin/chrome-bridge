@@ -70,6 +70,15 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   await assert.rejects(() => C.parse(['type', 'm', '@e1', 'x'.repeat(2001)]), /text is 2001 chars — .* paste/);
   assert.equal(json((await parse('press m @e3 Enter')).msg), json({ type: 'press', urlMatch: 'm', key: 'Enter', target: '@e3' }));
   await assert.rejects(() => parse('click m #list @e3'), /unexpected extra argument '@e3' — usage: click/);
+  // P24: an error names the next step. snap dropped a second bare word (`snap m main .post` read all of main);
+  // perf, net and shot named the wrong flag and not the right ones.
+  await assert.rejects(() => parse('snap m main .post --diff'), /^Error: unexpected extra argument '\.post' — usage: snap <match> \[css\|@ref\] .* \(a selector with a space is one quoted word\)$/);
+  assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
+  await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms\)$/);
+  await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har\)$/);
+  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff)';
+  await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
+  await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
   await assert.rejects(() => parse('emulate m 390 844 dsf=9'), /dsf must be 0\.1–4/);
 });
@@ -324,6 +333,9 @@ test('MCP tools: an argument the tool does not have, or of the wrong type, is re
   refused('chrome_snap', { tab: 'x', skeleton: 'true' }, "chrome_snap's skeleton must be a boolean");
   refused('chrome_click', { tab: 'x', target: '@e1', double: 'yes' }, "chrome_click's double must be a boolean");
   refused('chrome_wait', { tab: 'x', text: 'a', timeout: '5000' }, "chrome_wait's timeout must be a number");
+  // Nothing to wait for: it answered with the CLI's usage line, which names --js (this tool has none).
+  for (const a of [{ tab: 'x' }, { tab: 'x', timeout: 5000 }, { tab: 'x', human: false, text: ' ' }])
+    refused('chrome_wait', a, 'chrome_wait needs what to wait for: text, selector, or human: true (hands the tab to the user)');
   refused('chrome_press', { tab: 'x', key: 'Enter', target: 7 }, "chrome_press's target must be a string");
   // Left out, null and false all mean "not set", as before.
   assert.equal(json(C.toolArgv('chrome_snap', { tab: 'x', scope: null, skeleton: false, find: undefined })), json(['snap', 'x']));

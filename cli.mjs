@@ -92,6 +92,11 @@ const imgDims = (b) => {
   return null;
 };
 
+// The CLI's own path in every "run this next": `node cli.mjs start` only
+// works from the checkout, and an agent's shell is rarely there.
+const SELF = fileURLToPath(import.meta.url);
+const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`;
+
 // soft: return { error } instead of exiting — for callers that translate a
 // known server-side failure into their own advice (extreload's bootstrap).
 async function cmd(msg, soft) {
@@ -107,13 +112,13 @@ async function cmd(msg, soft) {
     // ECONNREFUSED = the server was never there. Anything else (socket hangup,
     // undici abort) = it DROPPED an in-flight command — different advice: the
     // command may have partially run, so check history before retrying.
-    if (e?.cause?.code === 'ECONNREFUSED') fail('bridge server not running — start it: node cli.mjs start');
+    if (e?.cause?.code === 'ECONNREFUSED') fail(NOT_RUNNING);
     fail('bridge server dropped the connection mid-command (stopped or restarted) — the command may have partially run; after `node cli.mjs start`, check `history` before retrying');
   }
   const out = await res.json().catch(() => null);
   // Two real causes, one message: the server died mid-reply (restart/stop with
   // the command in flight) or something else owns the port.
-  if (!out) fail(`unreadable response from bridge on port ${PORT} — the server died mid-reply (restart?), or another server owns the port`);
+  if (!out) fail(`unreadable response from bridge on port ${PORT} — the server died mid-reply (restart?), or another server owns the port. Next: node ${SELF} health — if it fails too, node ${SELF} stop, then start; the command may have run, so check history before retrying`);
   // Server hygiene warnings and new page errors ride every reply; stderr, like
   // health's version warning, so they survive stdout pipes (stdout stays the
   // command's own result).
@@ -575,7 +580,7 @@ async function runCommand(cmdName, args) {
             );
         } catch {}
       } catch {
-        fail('bridge server not running — start it: node cli.mjs start');
+        fail(NOT_RUNNING);
       }
       break;
     }
@@ -587,7 +592,7 @@ async function runCommand(cmdName, args) {
         const h = await res.json();
         print(h.profiles || []);
       } catch {
-        fail('bridge server not running — start it: node cli.mjs start');
+        fail(NOT_RUNNING);
       }
       break;
     }
@@ -976,7 +981,7 @@ async function runCommand(cmdName, args) {
             return null;
           });
       const first = await poll();
-      if (!first) fail('bridge server not running — start it: node cli.mjs start');
+      if (!first) fail(NOT_RUNNING);
       let boot = first.boot;
       for (const a of first.lines.slice(-15)) console.log(a.line);
       if (first.lines.length) since = first.lines[first.lines.length - 1].seq;
@@ -1022,7 +1027,7 @@ async function runCommand(cmdName, args) {
         res = await bridgeFetch(BASE, '/log').then((r) => r.json());
       } catch (e) {
         if (e instanceof LocalAuthError) fail(e.message);
-        fail('bridge server not running — start it: node cli.mjs start');
+        fail(NOT_RUNNING);
       }
       let lines = res.lines.filter((a) => !match || a.line.includes(match));
       if (n) lines = lines.slice(-n);

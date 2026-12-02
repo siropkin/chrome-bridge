@@ -2701,7 +2701,7 @@ try {
   // catch — and point at the DETACHED start, never a foreground server.mjs.
   const tDown = await cli('tabs');
   assert(
-    tDown.status !== 0 && tDown.stderr.includes('not running') && tDown.stderr.includes('node cli.mjs start') && !tDown.stderr.includes('node server.mjs'),
+    tDown.status !== 0 && tDown.stderr.includes('not running') && tDown.stderr.includes(`start it: node ${fs.realpathSync(`${ROOT}/cli.mjs`)} start`) && !tDown.stderr.includes('node server.mjs'), // the CLI's own path: `node cli.mjs start` worked only from the checkout (P24)
     'cli tabs fails cleanly with the server down, advises cli start',
     tDown.stdout + tDown.stderr
   );

@@ -425,7 +425,7 @@ async function route(msg, dispatch) {
           .map((p) => seatTag(p.pid))
           .join(', ')}) — usually a service-worker restart; retry the command, or name a profile: --profile <name or id> (see: cli.mjs profiles)`
       );
-    if (!live.length) throw new Error('no profile answered — extensions disconnected?');
+    if (!live.length) throw new Error('no profile answered — extensions disconnected? They reconnect on their own: check with health, then retry the command');
     if (!matching.length && /^\d+$/.test(msg.urlMatch)) {
       // A bare number is a URL/title substring, but it's usually an id copied
       // from open/tabs output: "run tabs to find it" sent agents after a live tab.

@@ -363,7 +363,8 @@
         return out({ type: cmdName, urlMatch: args[0] });
 
       case 'snap': {
-        if (!args[0]) fail('usage: snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl query"] [--text [--from N]]');
+        const USAGE_SNAP = 'usage: snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl query"] [--text [--from N]]';
+        if (!args[0]) fail(USAGE_SNAP);
         const SNAP_FLAGS = ['--diff', '--href', '--skeleton', '--no-fold'];
         const diff = args.includes('--diff');
         const href = args.includes('--href');
@@ -414,7 +415,10 @@
           return out({ type: 'snap', urlMatch: args[0], scope, plain: true, ...(from ? { from } : {}) }, { plain: true });
         }
         if (before.includes('--from')) fail('--from goes with --text (the next part of a long page\'s text): snap <match> [css|@ref] --text --from N');
-        const scope = before.find((a) => !a.startsWith('--')) || null;
+        const [scope = null, extra] = before.filter((a) => !a.startsWith('--'));
+        // A second bare word was dropped without a word: `snap m main .post`
+        // read all of main (a selector with a space is one quoted word).
+        if (extra) fail(`unexpected extra argument '${extra}' — ${USAGE_SNAP} (a selector with a space is one quoted word)`);
         // Same fail-loud contract as the action commands (takeFlags): a typoed
         // --dfif used to return a FULL snap the agent then read as a diff —
         // "nothing changed" conclusions off an observation that never ran.
@@ -511,7 +515,7 @@
             duration = Number(rest[++i]);
             if (!Number.isFinite(duration) || duration <= 0) fail('--dur needs a positive number (ms)');
             if (duration > 30000) fail('--dur max is 30000 ms');
-          } else fail(`unknown flag ${rest[i]}`);
+          } else fail(`unknown flag ${rest[i]} (flags: --dur ms)`);
         }
         if (!match) fail('usage: perf <match> [--dur ms]');
         return out({ type: 'perf', urlMatch: match, duration });
@@ -628,7 +632,7 @@
             har = rest[++i];
             if (har === undefined) fail('--har needs a file path');
             fileName(har, 'net <match> --har <out.har>');
-          } else fail(`unknown flag ${rest[i]}`);
+          } else fail(`unknown flag ${rest[i]} (flags: --dur ms, --filter s, --body s, --ws, --har out.har)`);
         }
         if (!match) fail('usage: net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]');
         if (body && !filter) filter = body; // --body implies you only want those lines
@@ -739,18 +743,19 @@
         if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff]');
         fileName(shotOut, 'shot <match> <out> [flags]');
         const msg = { type: 'shot', urlMatch: match };
+        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff)';
         for (let i = 0; i < rest.length; i++) {
           const k = rest[i];
           if (k === '--full') { msg.full = true; continue; }
           if (k === '--diff') { msg.diff = true; continue; }
           const v = rest[++i];
-          if (v === undefined || v.startsWith('--')) fail(`flag ${k} needs a value`);
+          if (v === undefined || v.startsWith('--')) fail(`flag ${k} needs a value${SHOT_FLAGS}`);
           if (k === '--max') msg.max = Number(v);
           else if (k === '--scale') msg.scale = Number(v);
           else if (k === '--format') msg.format = v;
           else if (k === '--quality') msg.quality = Number(v);
           else if (k === '--crop') msg.crop = v.split(',').map(Number);
-          else fail(`unknown flag ${k}`);
+          else fail(`unknown flag ${k}${SHOT_FLAGS}`);
         }
         if (msg.full && msg.crop) fail('--full and --crop are mutually exclusive');
         // --diff compares whole-viewport shots — crop/full have no baseline to diff
@@ -1095,7 +1100,8 @@
       name: 'chrome_wait', command: 'wait', title: 'Wait for a page state', annotations: READ,
       description: 'Wait until text or an element appears (polls; default timeout 10s). One call waits at most 50s, human too: when it times out, call again to keep waiting. human:true hands the tab to the user (login, captcha, 2FA) and returns at their first click, key press or scroll, or when the page navigates, not when they finish. After a login, wait again for text only the signed-in page shows. Prefer this to sleeping.',
       inputSchema: schema({ tab: TAB, text: { type: 'string', description: 'Wait for this text on the page.' }, selector: { type: 'string', description: 'Or wait for this CSS selector.' }, human: { type: 'boolean', description: 'Hand the tab to the user; returns at their first action.' }, timeout: { type: 'number', description: 'Milliseconds, 1-50000. Default 10000; with human 50000.' } }, ['tab']),
-      argv: (a) => ['wait', str(a, 'tab', 'chrome_wait'), ...(opt(a, 'selector') ? [a.selector] : []), ...(opt(a, 'text') ? ['--text', a.text] : []), ...flag(a.human, '--human'), ...num(a, 'timeout')],
+      // Nothing to wait for answered with the CLI's usage line, --js and all, which this tool doesn't have.
+      argv: (a) => ['wait', str(a, 'tab', 'chrome_wait'), ...(opt(a, 'selector') || opt(a, 'text') || a.human === true ? [] : fail('chrome_wait needs what to wait for: text, selector, or human: true (hands the tab to the user)')), ...(opt(a, 'selector') ? [a.selector] : []), ...(opt(a, 'text') ? ['--text', a.text] : []), ...flag(a.human, '--human'), ...num(a, 'timeout')],
     },
     {
       name: 'chrome_release', command: 'release', title: 'Release a tab', annotations: { ...READ, idempotentHint: true },
