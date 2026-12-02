@@ -6,7 +6,7 @@
 
 一个小型开源 CLI 桥接器,让**能执行 shell 命令的 AI 智能体**操作你正在使用的 Chrome:已有标签页、登录会话和 SSO。一个 Chrome 扩展连接到本地 Node 服务器和 CLI,没有第三方运行时依赖,不需要另起浏览器或配置 MCP 服务器。被驱动的标签页显示 🟣 小标签,播报当前操作并保留操作历史。
 
-可用于检查页面、验证用户流程、填写表单,或排查网络和性能问题。桥接连接在本地,但**你选择的 AI 智能体可能会把收到的页面内容发送给模型提供商**。复用现有浏览器和 CLI 自动化并非 Chrome Bridge 独有;请参阅[使用取舍](#对比一览)。
+可用于检查页面、验证用户流程、填写表单,或排查网络和性能问题。在你的电脑上,桥接连接在本地,但**你选择的 AI 智能体可能会把收到的页面内容发送给模型提供商**。开启 Cloud AI apps 后(在你连接之前它是关闭的),AI 应用在你的 Chrome 里读取和执行的内容还会经过 Cloud Bridge 服务器:[PRIVACY.md](PRIVACY.md) 说明了它保存什么。复用现有浏览器和 CLI 自动化并非 Chrome Bridge 独有;请参阅[使用取舍](#对比一览)。
 
 通过 Amazon Bedrock、Google Cloud(Vertex)、Microsoft Foundry 或 API 密钥使用 Claude Code?[Claude 自带的 Chrome 集成在这些情况下不可用](#claude-in-chrome-requires-a-claudeai-subscription);chrome-bridge 适用于任何能执行 shell 命令的智能体。
 

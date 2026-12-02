@@ -8,7 +8,7 @@
 
 A small, open-source CLI bridge for **shell-capable AI agents** to work in the Chrome you're already using: your open tabs, logged-in sessions and SSO. One Chrome extension connects to a local Node server and CLI with no third-party runtime dependencies. No separate browser or MCP server is required. Driven tabs show a 🟣 pill with the current action and its history.
 
-Use it to inspect a page, check a user flow, fill a form, or investigate network and performance behavior. The bridge connection is local; **your chosen AI agent may send received page content to its model provider**. Existing-browser access and CLI automation are not exclusive to Chrome Bridge; [compare the trade-offs](#how-it-compares).
+Use it to inspect a page, check a user flow, fill a form, or investigate network and performance behavior. On your computer the bridge connection is local; **your chosen AI agent may send received page content to its model provider**. With Cloud AI apps switched on (it is off until you connect it), what the AI app reads and does in your Chrome also passes through the Cloud Bridge server: [PRIVACY.md](PRIVACY.md) says what it keeps. Existing-browser access and CLI automation are not exclusive to Chrome Bridge; [compare the trade-offs](#how-it-compares).
 
 Claude Code through Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry or an API key? [Claude's own Chrome integration is off there](#claude-in-chrome-requires-a-claudeai-subscription); chrome-bridge works with any agent that can run a shell command.
 
