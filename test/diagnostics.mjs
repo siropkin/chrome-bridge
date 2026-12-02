@@ -800,6 +800,80 @@ test('popup: cloud-only (no local helper) is a complete setup, not "not connecte
   }
 });
 
+// P19: the popup's two doors. Someone whose AI is Claude.ai can't run a setup
+// prompt, and after Connect the reopened popup must not read as "it failed".
+test('popup: the setup card has a second door, to Cloud AI apps with Connect one click away', async () => {
+  const sent = [];
+  const cloud = { paired: false, enabled: false, connected: false, hub: '', profile: 'poplar', pairing: null, notice: '' };
+  const { element, settle } = popupHarness(async (m) => { sent.push(m); return m.type === 'bridge-state' ? { count: 0, active: false, connected: false, profile: 'poplar', cloud } : { ok: true, result: { enabled: false, limitMiB: 10, bytes: 0, directory: '', error: null } }; }, { tab: { id: 7 }, healthDown: true });
+  await settle();
+  assert.equal(element('setup-card').hidden, false);
+  assert.equal(element('cloud-wait').hidden, true);
+  element('main').hidden = false;
+  element('cloud-door').handlers.click();
+  await settle();
+  assert.equal(element('main').hidden, true);
+  assert.equal(element('settings-view').hidden, false, 'the door opens Settings');
+  assert.equal(element('cloud-pair-row').hidden, false, 'with Connect showing');
+  assert.equal(element('cloud-enabled').checked, true);
+  assert.equal(sent.filter((m) => m.type.startsWith('cloud-')).length, 0, 'the door itself connects nothing');
+  const html = fs.readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  const card = html.slice(html.indexOf('<div id="setup-card"'), html.indexOf('<div id="off-card"'));
+  assert.match(card, /id="setup"[\s\S]*<button id="cloud-door" class="quiet">Using Claude\.ai in your browser\? Connect it here<\/button>/, 'under Copy setup prompt');
+});
+
+test('popup: a cloud connection on its way shows on the first screen — the waiting code, or the link dialing — not "Not connected" and a setup prompt', async () => {
+  const pairing = { code: 'ABCD-EFGH', verificationUri: 'https://cb.example/pair?code=ABCD-EFGH' };
+  for (const [name, cloud, healthDown, local, status, wait] of [
+    ['code waits, no helper', { paired: false, enabled: false, connected: false, pairing }, true, true, 'Waiting for you to confirm on Cloud Bridge…', true],
+    ['code waits, local agents off', { paired: false, enabled: false, connected: false, pairing }, false, false, 'Waiting for you to confirm on Cloud Bridge…', true],
+    ['code waits, a local agent connected', { paired: false, enabled: false, connected: false, pairing }, false, true, 'Ready for your AI agent', true],
+    ['link dialing, no helper', { paired: true, enabled: true, connected: false, pairing: null }, true, true, 'Connecting to Cloud Bridge…', false],
+    ['link dialing, local agents off', { paired: true, enabled: true, connected: false, pairing: null }, false, false, 'Connecting to Cloud Bridge…', false],
+  ]) {
+    const { element, settle } = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: local && !healthDown, local, profile: 'poplar', cloud: { hub: 'https://cb.example', profile: 'poplar', notice: '', ...cloud } } : {}), { tab: { id: 7 }, healthDown });
+    await settle();
+    assert.equal(element('status-text').textContent, status, name);
+    assert.equal(element('setup-card').hidden, true, name + ': no setup prompt');
+    assert.equal(element('off-card').hidden, true, name);
+    assert.equal(element('cloud-wait').hidden, !wait, name);
+    if (wait) {
+      assert.equal(element('cloud-wait-text').textContent, 'Your code: ABCD-EFGH. Check it matches, then click Connect on that page.', name);
+      assert.equal(element('cloud-wait-open').href, 'https://cb.example/pair?code=ABCD-EFGH', name);
+    }
+  }
+});
+
+test('popup: the first screen follows a sign-out made in Settings', async () => {
+  let cloud = { paired: true, enabled: true, connected: true, hub: 'https://cb.example', profile: 'poplar', pairing: null, notice: '' };
+  const { element, settle } = popupHarness(async (m) => {
+    if (m.type === 'cloud-unpair') cloud = { ...cloud, paired: false, enabled: false, connected: false };
+    return m.type === 'bridge-state' ? { count: 0, active: false, connected: false, profile: 'poplar', cloud } : { ok: true, ...cloud };
+  }, { tab: { id: 7 }, healthDown: true });
+  await settle();
+  assert.equal(element('status-text').textContent, 'Ready for cloud AI apps');
+  element('cloud-enabled').checked = false;
+  await element('cloud-enabled').handlers.change();
+  await settle();
+  assert.equal(element('status-text').textContent, 'Not connected to an AI agent', 'not still "Ready for cloud AI apps"');
+  assert.equal(element('setup-card').hidden, false);
+});
+
+test('popup: the rating link waits until it has worked, and opens the reviews page', async () => {
+  const up = { paired: true, enabled: true, connected: true, hub: 'https://cb.example', profile: 'poplar', pairing: null, notice: '' };
+  for (const [name, connected, cloud, healthDown, hidden] of [
+    ['nothing connected', false, undefined, true, true],
+    ['helper up, this profile not connected', false, undefined, false, true],
+    ['a local agent connected', true, undefined, false, false],
+    ['cloud only', false, up, true, false],
+  ]) {
+    const { element, settle } = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected, profile: 'poplar', cloud } : {}), { tab: { id: 7 }, healthDown });
+    await settle();
+    assert.equal(element('rate').hidden, hidden, name);
+  }
+  assert.match(fs.readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8'), /<a id="rate" href="https:\/\/chromewebstore\.google\.com\/detail\/chrome-bridge\/kmhjlnokjigmnimgjjmiahlinjbcebkg\/reviews"[^>]* hidden>/, 'hidden until the script says otherwise');
+});
+
 test('popup: Settings says local agents are connected only when this profile really is (review finding)', async () => {
   for (const [health, connected] of [[{ ok: true, extension: false }, true], [{ ok: true, extension: true }, false]]) {
     const { element, settle } = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected, profile: 'poplar' } : {}), { tab: { id: 7 }, health });

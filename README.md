@@ -99,8 +99,6 @@ Load the `extension/` folder as described above, then connect your agent the way
 
 Check that it worked: `node cli.mjs health` should print `{"ok":true,"extension":true}`. You won't see anything in Chrome until the agent sends its first command; that's normal. To point the agent at one exact tab, use **Copy tab ID for my agent** in the toolbar popup and paste what it gives you (`id:… --profile <name>`). The popup's header (*Chrome Bridge · poplar profile*) shows the name the agent uses for the profile you're in, so you can answer when it asks which profile to use.
 
-If chrome-bridge works for you, a [★ rating on the Chrome Web Store](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg) helps other people find it.
-
 ## How it works
 
 The extension connects to a small local server on `127.0.0.1:9333`. Your agent drives it through the CLI:
@@ -138,6 +136,8 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 
 A real run, checked live on GitHub: [recipes/github.com.md](recipes/github.com.md) sets a repo's social preview image.
 
+If chrome-bridge works for you, a [★ rating on the Chrome Web Store](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg/reviews) helps other people find it.
+
 ## You stay in control
 
 - **A local agent can reach every tab in the Chrome profiles where the extension is installed**, signed in as you: your email, your bank, your work consoles. There is no per-site block list for local agents (Cloud Bridge has one for cloud AI apps). The fence is a separate Chrome profile: install the extension only in the profile you want agents to use, and chrome-bridge gives them no way into your other profiles. What an agent reads from a page, it may send to its model provider.
@@ -153,7 +153,7 @@ A real run, checked live on GitHub: [recipes/github.com.md](recipes/github.com.m
 
 Cloud Bridge lets cloud AI apps (Claude.ai, ChatGPT, other remote-MCP clients) drive this Chrome through a hub you sign in to, while your local agent keeps working. It's off until you pair a profile:
 
-1. Toolbar popup → ⚙ → turn on **Cloud AI apps** → **Connect** (the public Cloud Bridge is filled in; **Use another Cloud Bridge address** if you run your own hub). A tab opens on the hub: sign in with GitHub and click **Connect** (the code on that page is also on the chrome-bridge toolbar icon while it waits: its first 4 characters).
+1. Toolbar popup → ⚙ → turn on **Cloud AI apps** → **Connect** (the public Cloud Bridge is filled in; **Use another Cloud Bridge address** if you run your own hub). While nothing is connected yet, the popup's **Using Claude.ai in your browser? Connect it here** takes you to the same switch, already on. A tab opens on the hub: sign in with GitHub and click **Connect** (while it waits, the code on that page is also in the popup, and its first 4 characters are on the chrome-bridge toolbar icon).
 2. The page that confirms it says **Now add Cloud Bridge to your AI app**: copy the link, **Open Claude** or **Open ChatGPT**, and follow the two or three lines under it. Later, the popup's **Add to Claude** / **Add to ChatGPT** (⚙ Settings, under Cloud AI apps) copy the link and open the same steps. Claude asks before each action; reading tools (list tabs, read a page, screenshot) can be allowed once for good, and **Always allow** works for the others you trust.
 
 Turning **Cloud AI apps** off signs this browser out of Cloud Bridge at once: it forgets the token and the hub forgets this profile, so AI apps stop listing it. Turning it on again connects anew. A connector added before any Chrome is connected already has the Chrome tools; until one connects they answer with how to connect it. The public hub (`https://cloud-bridge.ivan-seredkin.workers.dev`, a preview of [siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)) is run by the chrome-bridge developer; [PRIVACY.md](PRIVACY.md) says what it keeps. You can deploy your own instead (its README shows how).

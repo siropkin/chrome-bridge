@@ -1,6 +1,9 @@
 // chrome-bridge popup. Main view: "Chrome Bridge" + ⚙, a status line that says
 // what is true in full words, and ONE card —
-//   no AI agent connected → copy the setup prompt for the agent
+//   no AI agent connected → copy the setup prompt for the agent; under it,
+//                           the door to Cloud AI apps for someone whose AI is
+//                           Claude.ai (it can't run a setup prompt)
+//   a cloud code waits    → the code, and the page to confirm it on
 //   otherwise             → copy this tab's id:<tabId> reference for the agent
 //                           (the exact <match> every cli command understands)
 // When this tab is driven, ⏏ Release this tab sits on the status line — the
@@ -51,40 +54,42 @@ function render() {
   $('idle').hidden = true;
   $('off-card').hidden = true;
   $('update').hidden = true; // renderBanner shows it again when it applies
+  // The cloud link, from the newest answer the popup has (a Connect or a
+  // sign-out in Settings answers with it, before the next bridge-state).
+  const c = cloudState;
+  const cloudUp = !!(c?.paired && c.enabled && c.connected);
+  // On its way: a code waits on Cloud Bridge's page, or the link is dialing.
+  const cloudWait = c?.pairing ? 'Waiting for you to confirm on Cloud Bridge…' : c?.paired && c.enabled && !c.connected ? 'Connecting to Cloud Bridge…' : '';
+  $('cloud-wait').hidden = !c?.pairing;
+  // The rating ask waits until it has worked: this profile's own local link, or the cloud link.
+  $('rate').hidden = !(bridgeState?.connected === true || cloudUp);
   // Local AI agents switched off (Settings): this profile is unreachable for
   // agents on this computer whatever the helper is doing — no setup push, no
   // "reconnecting". Cloud AI apps still work on their own.
   const localOn = lastKnownState?.local !== false;
   $('local-enabled').checked = localOn;
   $('local-setup').hidden = !localOn;
-  if (!localOn) {
+  if (!localOn) $('local-status').textContent = "Off: agents on this computer can't see or use this profile";
+  else if (bridgeDown) $('local-status').textContent = 'Not connected: the helper on this computer isn\'t running';
+  if (!localOn || bridgeDown) {
     $('setup-card').hidden = true;
-    $('local-status').textContent = "Off: agents on this computer can't see or use this profile";
-    const c = lastKnownState?.cloud;
-    if (c?.paired && c.enabled && c.connected) {
-      $('idle').hidden = false;
-      if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
-      else setStatus('Ready for cloud AI apps', 'ok');
-      return;
-    }
-    $('off-card').hidden = false;
-    return setStatus('AI agents are off for this profile', 'down');
-  }
-  if (bridgeDown) {
-    $('local-status').textContent = 'Not connected: the helper on this computer isn\'t running';
     // Cloud-only is a complete setup: cloud AI apps reach this browser without
     // the local helper, so don't call it "not connected" or push the local setup.
-    const c = lastKnownState?.cloud;
-    if (c?.paired && c.enabled && c.connected) {
-      $('setup-card').hidden = true;
+    if (cloudUp) {
       $('idle').hidden = false;
       if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
       else setStatus('Ready for cloud AI apps', 'ok');
       return;
     }
-    setStatus('Not connected to an AI agent', 'down');
+    // Nor while the cloud link is on its way: someone who came for Claude.ai
+    // clicked Connect, and reads "Not connected" plus a setup prompt as "it failed".
+    if (cloudWait) return setStatus(cloudWait, '');
+    if (!localOn) {
+      $('off-card').hidden = false;
+      return setStatus('AI agents are off for this profile', 'down');
+    }
     $('setup-card').hidden = false;
-    return;
+    return setStatus('Not connected to an AI agent', 'down');
   }
   if (!bridgeHealth) return; // health hasn't answered yet: "Checking…" stays
   $('setup-card').hidden = true;
@@ -311,10 +316,20 @@ $('local-enabled').addEventListener('change', () => localToggle($('local-enabled
 $('local-on').addEventListener('click', () => localToggle(true));
 
 // --- Settings view ------------------------------------------------------------
-$('open-settings').addEventListener('click', () => {
+function openSettings() {
   $('main').hidden = true;
   $('settings-view').hidden = false;
   loggingRequest('status');
+}
+$('open-settings').addEventListener('click', openSettings);
+// The door under the setup prompt: Settings, with Cloud AI apps switched on so
+// Connect is the next click (a profile that is already paired just sees its state).
+$('cloud-door').addEventListener('click', () => {
+  openSettings();
+  if (cloudState && !cloudState.paired && !cloudState.pairing) {
+    cloudFormOpen = true;
+    renderCloud();
+  }
 });
 $('close-settings').addEventListener('click', () => {
   $('settings-view').hidden = true;
@@ -371,15 +386,16 @@ function renderCloud(state, error) {
   $('cloud-off-hint').hidden = !connected;
   for (const app of ['claude', 'chatgpt']) $('cloud-add-' + app).href = cloudAddUrl(s.hub, app);
   $('cloud-code').hidden = !s.pairing;
-  if (s.pairing) {
+  // The code shows here and on the first screen (render() shows that card).
+  if (s.pairing) for (const [text, link] of [['cloud-code-text', 'cloud-open-page'], ['cloud-wait-text', 'cloud-wait-open']]) {
     // textContent + a <b> built by hand: the code comes from the hub (no innerHTML).
     const code = document.createElement?.('b');
     if (code) {
       code.textContent = s.pairing.code;
-      $('cloud-code-text').replaceChildren('Your code: ', code, '. Check it matches, then click Connect on that page.');
-    } else $('cloud-code-text').textContent = `Your code: ${s.pairing.code}. Check it matches, then click Connect on that page.`;
+      $(text).replaceChildren('Your code: ', code, '. Check it matches, then click Connect on that page.');
+    } else $(text).textContent = `Your code: ${s.pairing.code}. Check it matches, then click Connect on that page.`;
     // From the hub, via the worker: a web page or nothing.
-    $('cloud-open-page').href = /^https?:\/\//i.test(String(s.pairing.verificationUri)) ? s.pairing.verificationUri : '#';
+    $(link).href = /^https?:\/\//i.test(String(s.pairing.verificationUri)) ? s.pairing.verificationUri : '#';
   }
   // The switch already says on/off: the line says what that means right now.
   let line;
@@ -402,6 +418,7 @@ async function cloudRequest(msg) {
   }
   $('cloud-pair').disabled = $('cloud-enabled').disabled = false;
   renderCloud(response, response?.ok === false ? response.error || 'Request failed' : '');
+  render(); // the first screen follows: signed out in Settings must not stay "Ready for cloud AI apps"
 }
 $('cloud-pair').addEventListener('click', () => {
   const hub = $('cloud-hub').value.trim();

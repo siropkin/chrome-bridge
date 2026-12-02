@@ -57,9 +57,9 @@
   input[type=checkbox].switch:disabled { opacity: 0.5; cursor: default; }
   .field { display: block; width: 100%; box-sizing: border-box; font: 12px ui-monospace, monospace; padding: 7px; border: 1px solid #c4b5fd; border-radius: 6px; margin: 8px 0; }
   .field[hidden] { display: none; } /* display:block would beat the hidden attribute */
-  #cloud-code { margin-top: 8px; font-size: 12px; line-height: 1.5; background: #ede9fe; color: #3f3555; border-radius: 6px; padding: 8px 10px; }
-  #cloud-code b { font: 600 13px ui-monospace, monospace; color: #5b21b6; }
-  #cloud-open-page { display: block; margin-top: 4px; color: #7c3aed; font-weight: 600; text-decoration: none; }
+  .cloud-code { margin-top: 8px; font-size: 12px; line-height: 1.5; background: #ede9fe; color: #3f3555; border-radius: 6px; padding: 8px 10px; }
+  .cloud-code b { font: 600 13px ui-monospace, monospace; color: #5b21b6; }
+  .cloud-code a { display: block; margin-top: 4px; color: #7c3aed; font-weight: 600; text-decoration: none; }
   .add-row { display: flex; gap: 6px; margin-top: 8px; }
   .add-row a.button { flex: 1; padding: 8px 0; border-radius: 8px; background: #fff; color: #7c3aed; border: 1px solid #c4b5fd; font: 600 13px system-ui, sans-serif; text-align: center; text-decoration: none; }
   /* a confirm: Cancel (secondary) and the action side by side, the action last */
@@ -68,13 +68,17 @@
   .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; }
   #log-limit { width: 64px; padding: 4px; font: inherit; }
   .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; padding-top: 10px; border-top: 1px solid #ede9fe; }
+  #cloud-door { margin-top: 8px; }
+  #cloud-wait { margin: 0 0 12px; }
   #rate { color: #7c3aed; font-size: 11px; text-decoration: none; }
+  #version { margin: 0 0 0 auto; }
   #rate:hover { text-decoration: underline; }
 </style>
 
 <!-- Main view: ● "Chrome Bridge · <profile> profile" and ⚙, the status under
      it (+ ⏏ Release this tab when this tab is driven), then ONE card: set up
-     the helper, or copy this tab's ID. -->
+     the helper (with the door to Cloud AI apps under it), the code a cloud
+     connection waits on, or copy this tab's ID. -->
 <div id="main">
   <div class="head">
     <span class="brand"><span id="status-dot" class="dot"></span>Chrome Bridge<span id="profile" hidden title="Agents use this name to pick this Chrome profile"> · <span id="profile-name"></span> profile</span></span>
@@ -94,7 +98,12 @@
     <div class="msg">Copy this prompt and paste it into your AI agent (Claude Code, Cursor…). It installs what's needed and connects, or restarts it if it stopped.</div>
     <button id="setup">Copy setup prompt</button>
     <div id="setup-status" class="feedback" role="status"></div>
+    <!-- the other door: someone whose AI is Claude.ai can't run a setup prompt -->
+    <button id="cloud-door" class="quiet">Using Claude.ai in your browser? Connect it here</button>
   </div>
+  <!-- a code waits on Cloud Bridge's page: opening that page closed this popup,
+       so the first screen must say so when it is opened again -->
+  <div id="cloud-wait" class="cloud-code" hidden><span id="cloud-wait-text"></span> <a id="cloud-wait-open" href="#" target="_blank" rel="noopener">Page didn't open? Open it</a></div>
   <div id="off-card" hidden>
     <div class="msg">Agents on this computer can't see or use this Chrome profile.</div>
     <button id="local-on">Turn on Local AI agents</button>
@@ -131,7 +140,7 @@
       <button id="cloud-pair">Connect</button>
       <button id="cloud-other" class="quiet">Use another Cloud Bridge address</button>
     </div>
-    <div id="cloud-code" hidden><span id="cloud-code-text"></span> <a id="cloud-open-page" href="#" target="_blank" rel="noopener">Page didn't open? Open it</a></div>
+    <div id="cloud-code" class="cloud-code" hidden><span id="cloud-code-text"></span> <a id="cloud-open-page" href="#" target="_blank" rel="noopener">Page didn't open? Open it</a></div>
     <!-- Each copies the connector link and opens Cloud Bridge's steps for that
          app (opening a tab closes this popup, so the steps can't live here). -->
     <div id="cloud-paired" hidden>
@@ -170,6 +179,6 @@
     <div id="remove-status" class="feedback" role="status"></div>
   </div>
 
-  <div class="foot"><a id="rate" href="https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg" target="_blank" rel="noopener">★ Rate it on the Chrome Web Store</a><span id="version" class="hint" style="margin:0"></span></div>
+  <div class="foot"><a id="rate" href="https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg/reviews" target="_blank" rel="noopener" hidden>★ Rate it on the Chrome Web Store</a><span id="version" class="hint"></span></div>
 </div>
 <script src="popup.js"></script>

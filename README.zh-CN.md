@@ -97,8 +97,6 @@ git clone https://github.com/siropkin/chrome-bridge && cd chrome-bridge && ./ins
 
 验证:`node cli.mjs health` 应输出 `{"ok":true,"extension":true}`。在智能体发出第一条命令之前,Chrome 里不会有任何变化,这是正常的。想让智能体操作某个确定的标签页,在工具栏弹窗里点 **Copy tab ID for my agent**,把得到的内容(`id:… --profile <名称>`)粘贴给它。弹窗顶部(*Chrome Bridge · poplar profile*)显示智能体对当前 Chrome 配置文件使用的名称——智能体问你用哪个配置文件时,看这里即可。
 
-如果 chrome-bridge 对你有用,请在 [Chrome 应用商店留个 ★ 评价](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg),帮助更多人找到它。
-
 ## 工作原理
 
 扩展连接到 `127.0.0.1:9333` 上的一个本地小服务器。智能体通过 CLI 驱动它:
@@ -136,6 +134,8 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 
 一次在 GitHub 上实测的真实运行:[recipes/github.com.md](recipes/github.com.md) 设置仓库的社交预览图。
 
+如果 chrome-bridge 对你有用,请在 [Chrome 应用商店留个 ★ 评价](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg/reviews),帮助更多人找到它。
+
 ## 你始终掌控
 
 - **本地智能体能接触到装有本扩展的 Chrome 配置里的每一个标签页**,而且是以你的登录身份:你的邮箱、网银、工作后台。本地智能体没有按网站屏蔽的名单(Cloud Bridge 为云端 AI 应用提供了一个)。真正的隔离是单独的 Chrome 配置:只在你想让智能体使用的配置里安装扩展,chrome-bridge 就不会给智能体任何进入其他配置的途径。智能体从页面读到的内容,可能会发送给它的模型提供商。
@@ -151,7 +151,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 
 Cloud Bridge 让云端 AI 应用(Claude.ai、ChatGPT 和其他远程 MCP 客户端)通过你登录的中转站(hub)驱动这个 Chrome,本地智能体照常工作。配对某个配置文件之前,它一直是关闭的:
 
-1. 工具栏弹窗 → ⚙ → 打开 **Cloud AI apps** → **Connect**(已预填公共 Cloud Bridge;如果你自己运行 hub,点 **Use another Cloud Bridge address**)。hub 会在新标签页打开:用 GitHub 登录,点击 **Connect**(等待期间,页面上的验证码前 4 位也会显示在 chrome-bridge 工具栏图标上)。
+1. 工具栏弹窗 → ⚙ → 打开 **Cloud AI apps** → **Connect**(已预填公共 Cloud Bridge;如果你自己运行 hub,点 **Use another Cloud Bridge address**)。还没有连接任何东西时,弹窗里的 **Using Claude.ai in your browser? Connect it here** 会直接带你到这个开关,并且已经打开。hub 会在新标签页打开:用 GitHub 登录,点击 **Connect**(等待期间,页面上的验证码也会显示在弹窗里,它的前 4 位显示在 chrome-bridge 工具栏图标上)。
 2. 确认后的页面会显示 **Now add Cloud Bridge to your AI app**:复制链接,点击 **Open Claude** 或 **Open ChatGPT**,按下面两三行步骤操作。之后,弹窗的 **Add to Claude** / **Add to ChatGPT**(⚙ Settings 中 Cloud AI apps 下方)会复制链接并打开同样的步骤。Claude 每次操作前都会询问;读取类工具(列出标签页、读取页面、截图)可以一次允许、长期有效,其他信任的操作可选择 **Always allow**。
 
 关闭 **Cloud AI apps** 会立即让这个浏览器退出 Cloud Bridge:浏览器丢弃令牌,hub 也删除这个配置的记录,AI 应用不再列出它。再次打开会重新连接。在连接任何 Chrome 之前就添加的连接器已经带有 Chrome 工具;在 Chrome 连接之前,它们会回复如何连接。公共 hub(`https://cloud-bridge.ivan-seredkin.workers.dev`,[siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge) 的预览版)由 chrome-bridge 的开发者运行;它保存哪些数据见 [PRIVACY.md](PRIVACY.md)。你也可以自己部署(见其 README)。
