@@ -237,7 +237,7 @@ test('a file name that starts with a dash is refused with the right form (shot, 
   assert.throws(() => C.fileName('-n', 'history [match] [-n N] --batch <out>'), /^Error: '-n' is where the file name goes.*history \[match\] \[-n N\] --batch <out>/);
   // A double-quoted Windows path loses its backslashes to the line's escapes (review EE-F6): the
   // path that arrives has a new line or a tab in it, or is a drive letter with no slash after it.
-  const lost = (line, path) => assert.rejects(() => parse(line), { message: `file path ${JSON.stringify(path)} has a control character in it (a new line, a tab), which no file path has — ${C.WINDOWS_QUOTES}` }, line);
+  const lost = (line, path) => assert.rejects(() => parse(line), { message: `file path ${JSON.stringify(path)} has a control character in it (a new line, a tab) and is refused: almost always a Windows path that lost its backslashes — ${C.WINDOWS_QUOTES}` }, line);
   await lost('shot m "C:\\tmp\\n.png"', 'C:\tmp\n.png');
   await lost('net m --har "C:\\tmp\\n.har"', 'C:\tmp\n.har');
   await lost('fetch m https://a.test/x --out "C:\\tmp\\n.bin"', 'C:\tmp\n.bin');

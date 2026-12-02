@@ -105,7 +105,10 @@ test('boot: a debugger a dead worker left attached is detached at the end of hyd
   assert.deepEqual(logged, ['dbg -1 (boot: left attached by a worker that died)'], 'only a detach that happened is logged');
   // Where it runs matters as much: after the stored emulations are back and before any command (handle() awaits ready).
   const boot = source.slice(source.indexOf('const ready = (async () => {'), source.indexOf('async function setEmulation('));
-  const at = boot.indexOf('await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);'); // a watchdog: every command awaits ready
+  // A watchdog (every command awaits ready), and only when the stored state was read: with a
+  // wedged or failed read emulatedTabs is empty and the sweep would end an emulation's session (review).
+  const at = boot.indexOf('  if (stored) await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);');
+  assert.ok(boot.includes('let stored = false;') && boot.indexOf('stored = s !== null;') > boot.indexOf("logLine('storage.session read wedged"), 'stored is true only after a read that answered');
   const [restored, hydratedAt, journalAt] = ['for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);', 'hydrated = true;', "journal('boot'"].map((needle) => boot.indexOf(needle));
   assert.ok(Math.min(restored, hydratedAt, journalAt, at) >= 0, 'each landmark is still in the hydration source (a -1 would pass the order check below)');
   assert.ok(at > restored && at > hydratedAt && at < journalAt, 'the sweep is the last step of hydration');
@@ -2725,7 +2728,7 @@ test('cloud: refusals name the next step and run nothing', async () => {
   assert.equal(text(await call('chrome', { command: 'paste --help' })), 'usage: paste <match> [@ref|css] [--diff] [--html] [-- <text>]\nThrough Cloud Bridge there is no clipboard to read: give the text after --.');
   const evalHelp = await call('chrome', { command: 'eval --help' }); // eval's line is split by hand, before any of this (review)
   assert.deepEqual([text(evalHelp), evalHelp.isError], ['usage: eval <match> <js|->', false]);
-  assert.match(text(await call('chrome', { command: 'help' })), /^Commands: tabs, .*\. One command's form: help <command>$/);
+  for (const command of ['help', 'help help']) assert.match(text(await call('chrome', { command })), /^Commands: tabs, .*\. One command's form: help <command>$/);
   assert.match(text(await call('chrome', { command: 'help frobnicate' })), /^Unknown command: frobnicate\. Commands: tabs, /);
   assert.match(text(await call('chrome', { command: 'help start' })), /^start manages the user's local chrome-bridge install/);
   assert.match(text(await call('chrome_batch', { lines: ['help press', 'frobnicate'] })), /^\$ help press\nusage: press <match> .*\n\$ frobnicate\nUnknown command: frobnicate\. /s);

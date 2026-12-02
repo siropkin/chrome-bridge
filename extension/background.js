@@ -1126,7 +1126,7 @@ async function cloudArgv(link, argv, report) {
     // counts only as the first word after the command (`note m --help` is text).
     const names = `Commands: ${C.REGISTRY.filter((c) => c.scope === 'browser').map((c) => c.name).join(', ')}. One command's form: help <command>`;
     const asked = argv[0] === 'help' || argv[1] === '--help';
-    if (argv[0] === 'help') argv = argv.slice(1);
+    while (argv[0] === 'help') argv = argv.slice(1); // `help help` is `help`
     if (!argv[0]) return cloudText(names);
     const entry = C.lookup(argv[0]);
     if (!entry) return cloudText(`Unknown command: ${argv[0]}. ${names}`, true);
@@ -2731,6 +2731,7 @@ function persist() {
 // (found by the flow review). Group membership is bridge-MADE state, not
 // bridge-proof state; storage.session is the only source of truth.
 const ready = (async () => {
+  let stored = false; // the stored state was read: the boot sweep below needs the emulations it names
   try {
     // Watchdog: a wedged storage.session read (profile corruption) used to
     // hang EVERY command to the server's 70s cap with a "may have run" lie —
@@ -2742,6 +2743,7 @@ const ready = (async () => {
     if (s === null) logLine('storage.session read wedged (5s) — starting with empty state');
     for (const id of s?.drivenTabs || []) drivenTabs.add(id);
     for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);
+    stored = s !== null;
     for (const [k, v] of Object.entries(s?.tabStatus || {})) tabStatus.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.humanReclaimed || {})) humanReclaimed.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabOwner || {})) tabOwner.set(Number(k), v);
@@ -2816,7 +2818,9 @@ const ready = (async () => {
   } catch {}
   // Two seconds at most: every command awaits `ready`, and a Chrome call that
   // never answers here would hang them all (the storage read above has seen it).
-  await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+  // Not after a stored state that could not be read: emulatedTabs is empty then,
+  // and the sweep would end an emulation's session under the agent using it (review).
+  if (stored) await Promise.race([sweepOrphanDebuggers().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
   journal('boot', null, `v${chrome.runtime.getManifest().version} driven=${drivenTabs.size}`);
 })();
 

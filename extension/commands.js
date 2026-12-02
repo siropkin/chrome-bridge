@@ -268,7 +268,7 @@
   // WINDOWS_QUOTES is the fix, for this refusal and the CLI's file-not-found.
   const WINDOWS_QUOTES = 'a backslash is an escape inside double quotes in a batch line (\\n, \\t), and unquoted in a shell, so a Windows path loses its backslashes: put it in single quotes, or write it with forward slashes (C:/Users/me/file.png)';
   const filePath = (path) => {
-    if (/[\x00-\x1f\x7f]/.test(path)) fail(`file path ${JSON.stringify(path)} has a control character in it (a new line, a tab), which no file path has — ${WINDOWS_QUOTES}`);
+    if (/[\x00-\x1f\x7f]/.test(path)) fail(`file path ${JSON.stringify(path)} has a control character in it (a new line, a tab) and is refused: almost always a Windows path that lost its backslashes — ${WINDOWS_QUOTES}`);
     return path;
   };
 
