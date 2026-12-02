@@ -3208,3 +3208,125 @@ test('cloud: no pong for 70s closes the socket so it redials; pongs keep it (a d
   await flush();
   assert.equal(sockets.filter((s) => s.url.includes('/arm')).length, 1, 'onclose schedules the redial (backoff timer)');
 });
+
+// --- The whole worker, as Chrome loads it (P22, reviews G1 and K6) -----------
+// Every test above runs a slice of the source with its page scripts stubbed,
+// and `node --check` only parses. So three slips passed everything outside a
+// real Chrome: a top-level statement moved above the `let` it reads (the
+// worker dies at start), a page script that no longer compiles, and a
+// backslash in a page script that was not doubled.
+function loadWorker(src = source) {
+  // A call never settles, so only the top level runs: no boot work on made-up answers.
+  const chrome = new Proxy(function () {}, { get: (_target, key) => (key === 'then' ? undefined : chrome), apply: () => new Promise(() => {}) });
+  const context = vm.createContext({ chrome, crypto: webcrypto, URL, console, atob, btoa, TextEncoder, TextDecoder, navigator: {}, fetch: () => new Promise(() => {}), WebSocket: class {}, setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {}, addEventListener() {} });
+  context.self = context;
+  context.importScripts = () => vm.runInContext(commandsSource, context);
+  vm.runInContext(src, context, { filename: 'extension/background.js' });
+  return context;
+}
+
+// Top-level templates that are messages, not page code. Every other one is compiled.
+const NOT_PAGE_CODE = ['tooBig', 'CLOUD_WAIT_CUT'];
+const TOP_TEMPLATE = /^const (\w+) = (?:\([^)]*\) =>\s*)?`/gm;
+// The two that are no script of their own: statements for an async function, and a function expression.
+const PAGE_FRAGMENTS = { NANO_GUARD: (text) => `async () => {${text}\n}`, SET_FILE_BYTES: (text) => `(${text}\n)` };
+function pageScriptErrors(src = source) {
+  const context = loadWorker(src);
+  const names = [...src.matchAll(TOP_TEMPLATE)].map((m) => m[1]).filter((name) => !NOT_PAGE_CODE.includes(name));
+  // A page script under a name this list can't see (a `let`, a function, a default with a call in it) would go uncompiled.
+  const errors = [...src.matchAll(/^(?:const|let|var|function|async function) (\w*(?:_SRC|Src))\b/gm)].filter((m) => !names.includes(m[1])).map((m) => `${m[1]}: not a top-level const template, so nothing compiled it`);
+  for (const name of names) {
+    const value = vm.runInContext(name, context);
+    // A builder runs twice: a piece behind a condition compiles only when its
+    // branch is taken. 0 and 1 are valid both spliced in as code and through JSON.stringify.
+    for (const arg of typeof value === 'function' ? [0, 1] : [null]) {
+      try {
+        const text = typeof value === 'function' ? value(arg, arg, arg, arg, arg) : value;
+        // In a block, as runEval sends it (a top-level return or await is an error there too).
+        try { new vm.Script(`{\n${text}\n}`); } catch (e) {
+          if (!PAGE_FRAGMENTS[name]) throw e;
+          new vm.Script(PAGE_FRAGMENTS[name](text));
+        }
+      } catch (e) { errors.push(`${name}: ${e.message}`); }
+    }
+  }
+  return { names, errors };
+}
+
+// Where a template literal holds a backslash that is not doubled. Raw text,
+// because the result still compiles: `\s` reaches the page as `s`. A small
+// tokenizer: comments, strings and regex literals are skipped, `${…}` is code.
+const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'case', 'in', 'of', 'do', 'else', 'void', 'delete', 'throw', 'new', 'yield', 'await']);
+function loneBackslashes(src) {
+  const found = [], starts = new Set(), outer = []; // outer: the brace depth around each ${…} we are inside
+  let text = false, depth = 0, last = ';', word = '', i = 0;
+  const wordAt = /[\w$]+/y;
+  for (; i < src.length; i++) {
+    const c = src[i], next = src[i + 1];
+    if (text) {
+      // Kept: \\ (a backslash for the page), \n (a line break in the script), \` and \$ (no other way to write them).
+      if (c === '\\') { if (!'\\n`$'.includes(next)) found.push(`line ${src.slice(0, i).split('\n').length}: \\${next}`); i++; }
+      else if (c === '`') { text = false; last = 'x'; word = ''; }
+      else if (c === '$' && next === '{') { text = false; outer.push(depth); depth = 0; last = '{'; i++; }
+      continue;
+    }
+    if (/\s/.test(c)) continue;
+    // A comment that never ends, like a string below: i runs past the end and the scan says so (never a loop).
+    if (c === '/' && next === '/') { const end = src.indexOf('\n', i); i = end < 0 ? src.length - 1 : end; continue; }
+    if (c === '/' && next === '*') { i = src.indexOf('*/', i + 2) + 1 || src.length + 1; continue; }
+    if (c === '`') { text = true; starts.add(i); continue; }
+    wordAt.lastIndex = i;
+    const w = wordAt.exec(src);
+    if (w) { word = w[0]; last = 'x'; i += word.length - 1; continue; }
+    const regex = c === '/' && (last === 'x' ? REGEX_AFTER_WORD.has(word) : last !== ')' && last !== ']');
+    if (c === "'" || c === '"' || regex) {
+      let inClass = false; // a regex's [/] does not end it
+      for (i++; i < src.length && (src[i] !== c || inClass); i++) {
+        if (src[i] === '\\') i++;
+        else if (regex && src[i] === '[') inClass = true;
+        else if (src[i] === ']') inClass = false;
+      }
+      last = 'x'; word = '';
+      continue;
+    }
+    if (c === '{') depth++;
+    else if (c === '}') {
+      if (!depth && outer.length) { depth = outer.pop(); text = true; continue; }
+      depth--;
+    }
+    last = (c === '+' || c === '-') && src[i - 1] === c ? ')' : c; // after i++ or i--, a / divides
+  }
+  // Read as JavaScript to the end: nothing left open, every brace closed.
+  return { found, starts, whole: i === src.length && !text && !outer.length && depth === 0 };
+}
+
+test('the whole worker loads: its top level runs in file order, as at a worker start (P22, review G1: node --check passes a statement moved above the `let` it reads)', () => {
+  assert.doesNotThrow(() => loadWorker());
+  assert.throws(() => loadWorker('hydrated;\n' + source), /Cannot access 'hydrated' before initialization/, 'the probe sees a read above its declaration');
+});
+
+test('every page script compiles, built with falsy and with truthy arguments (P22, review G1: the tests stub them, so only a real Chrome ran one)', () => {
+  const { names, errors } = pageScriptErrors();
+  assert.deepEqual(errors, [], 'a page script does not compile (a new top-level template that is a message, not page code, goes in NOT_PAGE_CODE)');
+  for (const name of ['SNAP_SRC', 'clickSrc', 'DEEPQ', 'SET_FILE_BYTES']) assert.ok(names.includes(name), `${name} is among the compiled`);
+  // The slip this is for: '\\n' un-doubled puts a real line break inside the page's string.
+  const at = source.indexOf("'\\\\n'", source.indexOf('const SNAP_SRC'));
+  assert.ok(at > 0);
+  assert.match(pageScriptErrors(source.slice(0, at) + "'\\n'" + source.slice(at + 5)).errors.join('\n'), /^SNAP_SRC: /);
+});
+
+test('no template literal holds a backslash that is not doubled (P22, review K6: `\\s` reaches the page as `s` and still compiles)', () => {
+  const scan = loneBackslashes(source);
+  assert.ok(scan.whole, 'the scan read the file as JavaScript to its end');
+  // The scan guesses where a regex starts; a wrong guess could step over a template. Not over a page script:
+  for (const m of source.matchAll(TOP_TEMPLATE)) assert.ok(scan.starts.has(m.index + m[0].length - 1), `the scan read the template at line ${source.slice(0, m.index).split('\n').length}`);
+  assert.deepEqual(scan.found, [], 'in a page script a backslash meant for the page is written twice (\\\\s, not \\s); a message for the worker itself that needs an escape is a plain string, not a template');
+  // The scan's own traps: a division after i++ is no regex start, and source that never closes a string or a comment ends the scan.
+  assert.deepEqual(loneBackslashes('let i = 0; const z = i++ / 2; const A = `a\\sb`; const q = 4 / 2;').found, ['line 1: \\s']);
+  for (const open of ["if (x) /'/.test(y);", 'a /* b', 'a // b']) assert.equal(loneBackslashes(open).whole, open === 'a // b', open);
+  // The slip this is for: a regex class in a page script, un-doubled.
+  const at = source.indexOf('\\\\s', source.indexOf('const SNAP_SRC'));
+  assert.ok(at > 0);
+  const line = source.slice(0, at).split('\n').length;
+  assert.deepEqual(loneBackslashes(source.slice(0, at) + source.slice(at + 1)).found, [`line ${line}: \\s`]);
+});

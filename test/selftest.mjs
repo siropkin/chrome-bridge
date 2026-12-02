@@ -1416,7 +1416,8 @@ try {
     // unemulate with the rest of the emulation family.
     assert(bg.includes('setFocusEmulationEnabled') && bg.split('setFocusEmulationEnabled').length === 3, 'ext: emulate focus sets and unemulate clears focus emulation');
 
-    // The service worker is never executed here (the fake extension plays it)
+    // The service worker is never executed here (the fake extension plays it;
+    // test/background.mjs loads its top level and compiles its page scripts)
     // — a syntax error in it would otherwise ship green, as would one in
     // install.sh (the first file a new user runs; nothing else even bash -ns it).
     assert(spawnSync('node', ['--check', `${ROOT}extension/background.js`]).status === 0, 'ext: background.js parses (node --check)');
