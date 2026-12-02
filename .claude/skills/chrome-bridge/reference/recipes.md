@@ -166,6 +166,7 @@ Eyeballing two full screenshots misses alignment and containment ("tiles are cen
 
 A picture a reviewer reads in five seconds: full resolution, with what changed boxed and named. One command, no second program (verified 2026-12-02, Chrome 158 on macOS and Chromium under xvfb on Linux).
 
+0. Get the page ready first: [Before a screenshot people will see](#before-a-screenshot-people-will-see).
 1. `snap <match>` for the refs of what changed (a CSS selector you know works too).
 2. `shot <match> pr.png --max 0 --title "Checkout: what changed" --box @e7 --label "New Save button" --box "#total" --label "The sum updates as you type"`
    - `--max 0` is full resolution; on a 1x display wrap it in `emulate <match> <w> <h> dsf=2` and `unemulate` (SKILL.md → Screenshots).
@@ -174,6 +175,17 @@ A picture a reviewer reads in five seconds: full resolution, with what changed b
    - The boxes are drawn on the saved picture, never in the page: nothing to clean up, and a strict-CSP page works the same.
 3. An element that is not in the picture is an error that names it and the fix, and no picture is saved: off screen → `scroll <match> <target>` first, or `--full`; outside a `--crop` → widen the crop (the error gives the element's rect); inside a panel that scrolls, where `--full` does not reach → scroll it into view and shoot without `--full`. A hidden element and a capture that fails are errors too. Boxes go with `--crop`, `--full`, `--scale` and `--format jpeg`, not with `--diff`.
 4. Don't view the full-resolution file in your own context to check it: the `boxed:` line is the check, or hand the picture to a subagent.
+5. Into the pull request or issue: GitHub has no API for attachments, its comment box is the uploader. `<repo>/recipes/github.com.md` → "put a local image into a pull request or issue text (nothing is posted)" gets the link with `upload` and posts nothing.
+
+## Before a screenshot people will see
+
+Four habits, each run once on a page with a late-loading line, two animations, a fixed header, a fixed bottom bar and a dialog (verified 2026-12-02, Chrome 158 on macOS, chrome-bridge 1.36.42).
+
+1. **Wait for the content, not the load:** `wait <match> --text "<words only the finished page shows>"`. A shot right after `open` or `nav` caught "Loading…" where the page showed its rows 1.5 s later.
+2. **Let motion end:** `eval <match> "document.getAnimations().forEach((a) => { try { a.finish(); } catch { a.pause(); } })"` puts every animation at its end state; one that repeats forever can't finish (`finish()` throws), so it is paused where it is. A hover style gets into the picture only after `--trusted` input (the pointer stays on that element): `hover <match> <a plain element> --trusted` moves it away; a `hover` without `--trusted` does not clear it.
+3. **Hide what does not belong** (a cookie bar, a developer toolbar, a date stamp) and put it back after:
+   `eval <match> 'document.head.insertAdjacentHTML("beforeend", "<style id=shot-hide>.cookie-bar, .dev-toolbar { display: none !important }</style>")'` → `shot` → `eval <match> "document.getElementById('shot-hide').remove()"`.
+4. **A long page:** `--full` paints each fixed part once, where it is on the screen at that moment. With the page scrolled 1,094 px down, the fixed header came out 1,094 px down the picture and the bottom bar in its middle, over the content; from the top, the header is at the top and the bottom bar still crosses the picture one screen down. So `scroll <match> top` first and hide a fixed bottom bar (step 3), or take screen-height shots with `scroll <match> down` between them (each shows the header where a person sees it). An open dialog and its dimmed backdrop cover the first screen of a `--full` shot only; a plain shot shows the dialog as a person sees it.
 
 ## Per-domain recipes (recipes/) — optional
 
