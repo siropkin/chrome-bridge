@@ -761,6 +761,12 @@ s_refs() {
   assert_grep "press that re-renders its own row is an effect" "$OUT/refs-rerender-press.log" '^pressed Enter on <p>$'
   "${CLI[@]}" eval "fixtures/rerender.html?x=refs" "document.getElementById('row').textContent" >"$OUT/refs-rerender-state.log" 2>&1
   assert_grep "each ran once (no double toggle)" "$OUT/refs-rerender-state.log" '^Row$'
+  # A handler that swaps views by hiding the one its button sits in: the only
+  # mutations are `hidden` on an ancestor and a sibling, which the ambient-churn
+  # filter skips. The clicked button no longer being shown IS the effect (found
+  # on the popup: the click opened Settings and answered "retry with --trusted").
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#go' >"$OUT/refs-viewswap.log" 2>&1
+  assert_grep "click that hides its own view is an effect" "$OUT/refs-viewswap.log" '^clicked #go$'
   "${CLI[@]}" close "fixtures/rerender.html?x=refs" >/dev/null 2>&1
   # #51: a click whose real result is a blocking modal must say so — the app
   # can clear its composer (looking sent) while the message sits behind the

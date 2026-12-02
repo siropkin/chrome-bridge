@@ -3721,6 +3721,8 @@ const clickSrc = (target, dbl) => `(async () => {
   // Watch briefly and say when nothing did, naming the --trusted remedy.
   // Bridge UI traffic (cursor ripple teardown, pill ticker) is excluded.
   const f0 = document.activeElement, u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
+  const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
+  const shown0 = shown();
   let mutated = false, navigating = false;
   const mo = new MutationObserver((ms) => {
     for (const m of ms) {
@@ -3775,7 +3777,12 @@ const clickSrc = (target, dbl) => `(async () => {
   // app handler ran) or when el takes text: there focus IS the click's job.
   const ae = document.activeElement;
   const focusEffect = ae !== f0 && (ae !== el || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
-  const effect = mutated || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
+  // A handler that swaps views hides the one el sits in: the mutations are
+  // attributes on an ancestor and a sibling, which the filter above skips,
+  // and focus falls back to <body>, where it was. The target no longer being
+  // shown is the effect.
+  const hid = shown0 && !shown();
+  const effect = mutated || hid || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
   return 'clicked ' + sel + dblNote + (effect ? '' : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted') + bridgeModalNote(m0);
 })()`;
 

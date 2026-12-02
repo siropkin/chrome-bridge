@@ -11,6 +11,11 @@
        the container, so the element that took the click or key is gone
        before a MutationObserver callback runs. -->
   <div id="list"></div>
+  <!-- Like a popup with two views: the handler hides the view its own button
+       sits in and shows the other. The only mutations are attributes on an
+       ancestor and on a sibling, which the ambient-churn filter skips. -->
+  <div id="view-a"><button id="go">Settings</button></div>
+  <div id="view-b" hidden>Settings view</div>
   <script>
     let open = false;
     const list = document.getElementById('list');
@@ -27,6 +32,7 @@
       list.replaceChildren(b, p);
     };
     render();
+    document.getElementById('go').onclick = () => { document.getElementById('view-a').hidden = true; document.getElementById('view-b').hidden = false; };
   </script>
 </body>
 </html>
