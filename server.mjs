@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDiagnostics } from './diagnostics.mjs';
 import { driftWarnings } from './drift.mjs';
-import { createGuard, ensureKey, isNonce, mac, nonce, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
+import { CLI, createGuard, ensureKey, isNonce, mac, nonce, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
@@ -101,11 +101,11 @@ registerNativeHosts('boot');
 // names the cause until that profile authenticates.
 const keyless = new Map();
 const KEYLESS = {
-  'not-found': "Chrome couldn't find the bridge's helper for this browser — it is registered in each installed Chrome's folder and in the --user-data-dir of running Chromes; restart the bridge with that Chrome open: `cli.mjs stop && cli.mjs start`",
+  'not-found': `Chrome couldn't find the bridge's helper for this browser — it is registered in each installed Chrome's folder and in the --user-data-dir of running Chromes; restart the bridge with that Chrome open: node ${CLI} stop && node ${CLI} start`,
   forbidden: "Chrome refused this copy of the extension the bridge's helper: it was loaded from a folder no bridge on this computer started from — start the bridge from the checkout whose extension/ folder Chrome loaded (`node <that checkout>/cli.mjs start`)",
-  failed: "Chrome couldn't start the bridge's helper — restart the bridge to rewrite it: `cli.mjs stop && cli.mjs start`",
+  failed: `Chrome couldn't start the bridge's helper — restart the bridge to rewrite it: node ${CLI} stop && node ${CLI} start`,
   missing: 'the local key was missing when the extension asked — the bridge recreated it; the extension retries by itself',
-  other: "the extension couldn't read the local key — restart the bridge: `cli.mjs stop && cli.mjs start`",
+  other: `the extension couldn't read the local key — restart the bridge: node ${CLI} stop && node ${CLI} start`,
 };
 function authWarnings() {
   const out = [];
@@ -283,7 +283,7 @@ function seatByProfile(want) {
   if (!pids.length) {
     const off = [...localOff.keys()].find((k) => k === want || k.startsWith(want));
     if (off) throw new Error(`profile '${off}' has Local AI agents switched off in its chrome-bridge popup — ask the user to switch it on (⚙ Settings → Local AI agents); it reconnects by itself`);
-    throw new Error(`no connected profile matching '${want}' — run: cli.mjs profiles (a profile missing there may have Local AI agents switched off in its popup's ⚙ Settings)`);
+    throw new Error(`no connected profile matching '${want}' — run: node ${CLI} profiles (a profile missing there may have Local AI agents switched off in its popup's ⚙ Settings)`);
   }
   return seats.get(pids[0]);
 }
@@ -405,7 +405,7 @@ async function route(msg, dispatch) {
   } else {
     // Multi-seat: probe every profile for matching tabs. Commands without a
     // <match> (open, ping, swlogs, extreload) can't be probed — refuse with the hint.
-    if (!msg.urlMatch) throw new Error(`multiple profiles are connected — name one: --profile <name or id> (see: cli.mjs profiles)`);
+    if (!msg.urlMatch) throw new Error(`multiple profiles are connected — name one: --profile <name or id> (see: node ${CLI} profiles)`);
     const probes = await Promise.all(
       [...seats.entries()].map(async ([pid, s]) => {
         const reply = await ask(s, { type: 'probe', urlMatch: msg.urlMatch }, 5_000).catch(() => null);
@@ -423,7 +423,7 @@ async function route(msg, dispatch) {
       throw new Error(
         `⚠ ${deaf.length} profile(s) didn't answer the match probe (${deaf
           .map((p) => seatTag(p.pid))
-          .join(', ')}) — usually a service-worker restart; retry the command, or name a profile: --profile <name or id> (see: cli.mjs profiles)`
+          .join(', ')}) — usually a service-worker restart; retry the command, or name a profile: --profile <name or id> (see: node ${CLI} profiles)`
       );
     if (!live.length) throw new Error('no profile answered — extensions disconnected? They reconnect on their own: check with health, then retry the command');
     if (!matching.length && /^\d+$/.test(msg.urlMatch)) {
@@ -462,7 +462,7 @@ async function route(msg, dispatch) {
             .join(', ')}) — two bridge builds are loaded in ONE Chrome. Unload one at chrome://extensions; until then ⏏ covers only one install. Force a seat with --profile <name or id>`
         );
       throw new Error(
-        `⚠ "${msg.urlMatch}" matches tabs in ${matching.length} profiles (${matching.map((p) => seatTag(p.pid)).join(', ')}) — name one: --profile <name or id> (see: cli.mjs profiles)`
+        `⚠ "${msg.urlMatch}" matches tabs in ${matching.length} profiles (${matching.map((p) => seatTag(p.pid)).join(', ')}) — name one: --profile <name or id> (see: node ${CLI} profiles)`
       );
     }
     seat = seats.get(matching[0].pid);
@@ -1027,7 +1027,7 @@ server.on('upgrade', (req, socket) => {
 // node server.mjs while one is running).
 server.on('error', (e) => {
   if (e?.code === 'EADDRINUSE') {
-    console.error(`[bridge] 127.0.0.1:${PORT} is already taken — another bridge server owns it (use the running one, or: node cli.mjs stop)`);
+    console.error(`[bridge] 127.0.0.1:${PORT} is already taken — another bridge server owns it (use the running one, or: node ${CLI} stop)`);
     process.exit(1);
   }
   throw e;

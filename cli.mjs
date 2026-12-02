@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget } from './drift.mjs';
-import { bridgeFetch, listCheckouts, LocalAuthError, stateDir, WHO_HOLDS } from './localauth.mjs';
+import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, stateDir, WHO_HOLDS } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -76,7 +76,7 @@ let PROFILE = null;
 function extractProfile() {
   const i = process.argv.indexOf('--profile');
   if (i >= 0) {
-    if (!process.argv[i + 1] || process.argv[i + 1].startsWith('--')) fail('--profile needs an id or name (see: cli.mjs profiles)');
+    if (!process.argv[i + 1] || process.argv[i + 1].startsWith('--')) fail(`--profile needs an id or name (see: node ${SELF} profiles)`);
     PROFILE = process.argv[i + 1];
     process.argv.splice(i, 2);
   }
@@ -94,7 +94,6 @@ const imgDims = (b) => {
 
 // The CLI's own path in every "run this next": `node cli.mjs start` only
 // works from the checkout, and an agent's shell is rarely there.
-const SELF = ((p) => (/\s/.test(p) ? JSON.stringify(p) : p))(fileURLToPath(import.meta.url)); // quoted when it holds a space: the line is pasted into a shell
 const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`;
 
 // soft: return { error } instead of exiting — for callers that translate a

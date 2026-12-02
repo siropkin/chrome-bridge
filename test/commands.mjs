@@ -59,7 +59,7 @@ test('parse returns the wire message plus render-only view, canonical name for a
   assert.equal(json(await parse('navigate m https://a.test --diff')), json({ name: 'nav', msg: { type: 'navigate', urlMatch: 'm', url: 'https://a.test', diff: true }, view: {} }));
   assert.equal(json(await parse('tabs github')), json({ name: 'tabs', msg: { type: 'tabs' }, view: { match: 'github' } }));
   await assert.rejects(() => C.parse(['nope']), /^Error: unknown command: nope$/);
-  await assert.rejects(() => C.parse(['start']), /start is local-only .* node cli\.mjs start/);
+  await assert.rejects(() => C.parse(['start']), /^Error: start is local-only — it manages the bridge on the user's machine: run it there with the chrome-bridge CLI \(node <its folder>\/cli\.mjs start\)$/); // P58: no bare `node cli.mjs start`, which runs only from the checkout
 });
 
 test('tricky parsers: snap --find, the -- separator, press order, stray and extra arguments', async () => {

@@ -825,7 +825,7 @@
         return out({ type: 'fetch', urlMatch: match, url, ...extra }, { outFile, keep, host: u.host });
       }
     }
-    if (e.scope === 'local-only') fail(`${cmdName} is local-only — it manages the bridge on the user's machine: node cli.mjs ${cmdName}`);
+    if (e.scope === 'local-only') fail(`${cmdName} is local-only — it manages the bridge on the user's machine: run it there with the chrome-bridge CLI (node <its folder>/cli.mjs ${cmdName})`); // the shared parser can't know the folder
     fail(`no parser for ${cmdName}`);
   }
 

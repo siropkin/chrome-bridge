@@ -1309,6 +1309,14 @@ try {
     // The agent's primary failure diagnostics — pin the exact strings.
     assert(serverSrc.includes('extension not connected — load extension/ at chrome://extensions'), 'server: disconnected-extension error text');
     assert(cliSrc.includes('start it: node ${SELF} start') && !/node cli\.mjs (start|stop|batch|update)/.test(cliSrc.replace(/^\s*\/\/.*$/gm, '')) && !cliSrc.includes('node server.mjs'), 'cli: server-down advice spawns detached (cli start) by the CLI\'s own path, never foreground server.mjs, and no message says a bare `node cli.mjs …` (it runs only from the checkout)');
+    // P58: the same for every file whose messages reach an agent's terminal: the
+    // auth errors, the server's, the shared parser's. `node cli.mjs <cmd>` runs
+    // only from the checkout, so a message gives the CLI's own path (CLI in
+    // localauth.mjs, quoted when it holds a space), or says "<its folder>"
+    // where the path can't be known (the shared parser).
+    for (const f of ['cli.mjs', 'localauth.mjs', 'server.mjs', 'drift.mjs', 'nativehost.mjs', 'extension/commands.js'])
+      assert(!/node cli\.mjs/.test(fs.readFileSync(ROOT + f, 'utf8').replace(/^\s*\/\/.*$/gm, '')), `${f}: no message says a bare \`node cli.mjs …\``);
+    assert(!/see: cli\.mjs profiles|run: cli\.mjs profiles/.test((serverSrc + fs.readFileSync(`${ROOT}cli.mjs`, 'utf8')).replace(/^\s*\/\/.*$/gm, '')) && serverSrc.includes('(see: node ${CLI} profiles)'), 'server, cli: the pointer to `profiles` is a line that runs from any folder');
     // watch's boot-reset: actSeq resets on restart — without this check every
     // new line is filtered out after a server restart.
     assert(cliSrc.includes('res.boot !== boot'), 'cli: watch resets its cursor on server restart');
@@ -1733,7 +1741,7 @@ try {
     const before = await lastSeq();
     const wrong = await cliRaw(['eval', 'example.com', 'secret-payload'], null, { BRIDGE_STATE_DIR: otherState });
     const after = await lastSeq();
-    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes('stop && node cli.mjs start') && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
+    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`restart the bridge: node ${fs.realpathSync(`${ROOT}/cli.mjs`)} stop && node ${fs.realpathSync(`${ROOT}/cli.mjs`)} start (if start says`) && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
 
     // A key other users could read is replaced at the very next request — the
     // old one may have leaked, so it must stop vouching for anything.

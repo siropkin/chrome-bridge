@@ -28,6 +28,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const KEY_RE = /^[A-Za-z0-9_-]{43}$/;
 const NONCE_RE = /^[A-Za-z0-9_-]{16,64}$/;
@@ -44,6 +45,11 @@ export function stateDir(env = process.env, platform = process.platform, home = 
   if (platform === 'win32') return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'chrome-bridge');
   return join(env.XDG_CONFIG_HOME || join(home, '.config'), 'chrome-bridge');
 }
+
+// The CLI's own path, for every "run this next" line: `node cli.mjs start`
+// works only from the checkout, and an agent's shell is rarely there. Quoted
+// when it holds a space: the line is pasted into a shell.
+export const CLI = ((p) => (/\s/.test(p) ? JSON.stringify(p) : p))(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
 
 // The command that shows who holds a port, for this computer: Windows has no lsof.
 export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`);
@@ -77,7 +83,7 @@ function inspect(p) {
     throw e;
   }
   if (posix && st.uid !== process.getuid())
-    throw new LocalAuthError('unsafe', `${p} belongs to another OS user, so it can't hold this user's chrome-bridge key — remove it (or ask its owner to), then: node cli.mjs start`);
+    throw new LocalAuthError('unsafe', `${p} belongs to another OS user, so it can't hold this user's chrome-bridge key — remove it (or ask its owner to), then: node ${CLI} start`);
   return { open: posix && (st.mode & 0o077) !== 0 };
 }
 
@@ -104,7 +110,7 @@ export function readKey(dir = stateDir()) {
   const d = inspect(dir);
   const f = d && inspect(file);
   if (!f) return null;
-  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users — restarting the bridge replaces it with a private key: node cli.mjs stop && node cli.mjs start`);
+  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users — restarting the bridge replaces it with a private key: node ${CLI} stop && node ${CLI} start`);
   const key = fs.readFileSync(file, 'utf8');
   return KEY_RE.test(key) ? key : null;
 }
@@ -135,7 +141,7 @@ export function createGuard(dir = stateDir()) {
 }
 
 export const UNAUTHENTICATED =
-  "not authenticated — local requests must be signed with this OS user's chrome-bridge key. Use node cli.mjs <command> (it signs automatically); a raw HTTP client can import bridgeFetch from localauth.mjs";
+  `not authenticated — local requests must be signed with this OS user's chrome-bridge key. Use node ${CLI} <command> (it signs automatically); a raw HTTP client can import bridgeFetch from localauth.mjs`;
 
 // Client side: fetch(base + path, init), signed — and only after the server
 // proved it holds this user's key. Network errors propagate unchanged.
@@ -148,7 +154,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   if (!key || typeof a?.s !== 'string' || !same(a.p, mac(key, 'server', cn, a.s)))
     throw new LocalAuthError(
       'unverified',
-      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it — restart the bridge: node cli.mjs stop && node cli.mjs start (if start says the port is taken, see who holds it: ${WHO_HOLDS(where.split(':')[1] || 9333)})`
+      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it — restart the bridge: node ${CLI} stop && node ${CLI} start (if start says the port is taken, see who holds it: ${WHO_HOLDS(where.split(':')[1] || 9333)})`
     );
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;
