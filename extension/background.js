@@ -4618,6 +4618,8 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
   if (vis?.startsWith('hidden'))
     throw new Error('tab is hidden — trusted (CDP) input reaches only the foreground tab: nothing would fire, and coordinates computed now are stale. activate <match> it first, or drop --trusted (synthetic input works on hidden tabs)');
   const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
+  // Right before each dispatch, so a frame that arrived while aiming counts (cloud links only).
+  const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT);
   let res;
   // First-ever command on a fresh tab: let the in-flight auto-mark land
   // BEFORE the suppression window below, or its injectBanner can arrive
@@ -4648,6 +4650,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         if (!p.inBanner) suppression = await removeBannerForCapture(tab.id);
         const m0 = await runEval(tab.id, MODAL_COUNT_SRC).catch(() => 0);
         await point(msg.target, true, false, p); // throws when the page moved since p was read
+        await noFrame();
         beforeDispatch();
         await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl);
         res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : ''})`;
@@ -4660,6 +4663,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
       } else if (msg.type === 'hover') {
         const p = await point(msg.target, false, false);
         if (!p.inBanner) suppression = await removeBannerForCapture(tab.id);
+        await noFrame();
         beforeDispatch();
         await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.cx, y: p.cy });
         res = `hovered ${msg.target} (trusted)`;
@@ -4668,11 +4672,13 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         const p2 = await point(msg.to, false, false);
         p1 = await point(msg.from, false, false, true); // scrolling to the drop target can move the source: read it again, without scrolling
         if (!p1.inBanner && !p2.inBanner) suppression = await removeBannerForCapture(tab.id);
+        await noFrame();
         beforeDispatch();
         await cdpDrag(tab.id, p1.cx, p1.cy, p2.cx, p2.cy);
         res = `dragged ${msg.from} onto ${msg.to} (trusted)`;
       } else if (msg.type === 'press') {
         const what = await runEval(tab.id, trustedFocusSrc(msg.target, msg.key));
+        await noFrame();
         beforeDispatch();
         await cdpKeyEvent(tab.id, msg.key);
         res = `pressed ${msg.key} on ${what} (trusted)`;
@@ -4688,8 +4694,15 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         const what = await runEval(tab.id, trustedFocusSrc(msg.target));
         const delay = Math.min(25, 15000 / (msg.value.length || 1));
         const chars = [...msg.value];
+        await noFrame();
+        let checked = Date.now();
         beforeDispatch();
         for (let i = 0; i < chars.length; i++) {
+          // Typing can take 15 s: long enough for the page to load a frame and focus it.
+          if (cloudLink(msg._link) && Date.now() - checked > 1000) {
+            await refuseOffLimitsFrame(tab.id, msg, `Typing stopped after ${i} of ${chars.length} chars: the rest could have gone into such a frame. Read the field back before deciding`);
+            checked = Date.now();
+          }
           // Released (⏏ or `release`) mid-type: stop feeding CDP keys into a
           // tab the human took back — say where it stopped so the agent can
           // readback instead of retrying the whole payload.
@@ -5935,6 +5948,7 @@ async function askGate(msg) {
     const mine = (await chrome.tabs.query({})).filter((t) => tabMatches(t, msg.urlMatch, msg._link) && [null, msg._link].includes(ownerOf(t.id)));
     msg._askTabs = mine.map((t) => t.id);
     if (!mine.length) return; // close --all says why: nothing of this link's matches
+    for (const t of mine) refuseOffLimitsTab(t, msg);
     const hosts = new Set(mine.map((t) => hostOf(t.url)));
     site = hosts.size === 1 ? [...hosts][0] : null;
   } else if (msg.type !== 'open' && typeof msg.urlMatch === 'string') {
@@ -6283,6 +6297,7 @@ async function cmdUpload(tab, msg) {
           const point = JSON.parse(await runEval(tab.id, trustedPointSrc(msg.target, true, false)));
           if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
           await runEval(tab.id, trustedPointSrc(msg.target, true, false, point)); // throws when the page moved since the point was read
+          await refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_CHOOSER);
           beforeDispatch();
           const opened = new Promise((resolve, reject) => {
             chooserTimer = setTimeout(() => {
@@ -6591,15 +6606,62 @@ function refuseOffLimits(msg) {
 
 // The same line wherever a tab ends up: an eval setting location, a click on a
 // link, a redirect or the page itself can carry a tab there after the URL check
-// (review). Cloud links neither act on such a tab nor read it — release, close,
-// unemulate and nav (whose target refuseOffLimits checks) stay possible, so they
-// can back out. Both addresses count: until a pending navigation commits, every
-// read runs in the page still shown.
+// (review). Cloud links neither act on such a tab nor read it. The link that
+// drives the tab can still back out of it: release, close, unemulate and nav
+// (whose target refuseOffLimits checks). A tab it doesn't drive is the person's
+// own (their bank, opened by them and never handed over): closing it or sending
+// it elsewhere by its id is acting on it (review H5). Both addresses count:
+// until a pending navigation commits, every read runs in the page still shown.
 const tabOffLimits = (tab) => offLimitsUrl(tab.url) || offLimitsUrl(tab.pendingUrl);
 function refuseOffLimitsTab(tab, msg) {
-  if (!cloudLink(msg._link) || ['release', 'close', 'unemulate', 'navigate'].includes(msg.type)) return;
+  if (!cloudLink(msg._link)) return;
   const where = tabOffLimits(tab);
-  if (where) throw offLimitsError(`this tab is on ${where}, which`, undefined, where);
+  if (!where || (['release', 'close', 'unemulate', 'navigate'].includes(msg.type) && ownerOf(tab.id) === msg._link)) return;
+  throw offLimitsError(`this tab is on ${where}, which`, undefined, where);
+}
+
+// A page a cloud link may use can hold a frame from a place it may not: a
+// picture shows that frame, and trusted input goes to a point on the screen or
+// to whatever has the focus, either of which can be inside it (review H5; with
+// eval on Allow the AI app can add the frame itself). Every other command stays
+// in the documents it names. The frames are every one Chrome lets the extension
+// into, another website's and nested ones too; data:, about: and blob: frames
+// are the embedding page's own content.
+function frameOffLimits(raw) {
+  let u;
+  try {
+    u = new URL(raw);
+    if (u.protocol === 'blob:') u = new URL(u.origin);
+  } catch {
+    return null;
+  }
+  return /^https?:$/.test(u.protocol) && (privateHost(u.hostname) || hubSite(u.hostname) || blockedSite(u.hostname)) ? u.host : null;
+}
+const FRAME_IN_SHOT = "A picture would show such a frame, so none comes back. Read the page with snap or snap --text, which stay out of another website's frames";
+const FRAME_UNDER_INPUT = 'Trusted input goes to a point on the screen or to whatever has the focus, and either can be inside such a frame, so nothing was sent. Run it again without --trusted: it then acts only on the element you name';
+const FRAME_UNDER_CHOOSER = 'upload --chooser clicks a point on the screen, which can be inside such a frame, so nothing was clicked. Name the file input itself, without --chooser';
+// ponytail: refused, not blanked — blocking a host that many pages embed
+// (accounts.google.com) refuses these on all of them. Hiding the frame for the
+// capture (insertCSS into its frameId) is the way out if that hurts.
+async function refuseOffLimitsFrame(tabId, msg, outcome) {
+  if (!cloudLink(msg._link)) return;
+  const frames = await Promise.race([
+    chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: () => location.href }),
+    new Promise((r) => setTimeout(() => r('slow'), 3000)),
+  ]).catch(() => null);
+  // No list is no proof: a page Chrome won't run a script in (a PDF, an error
+  // page) or one that doesn't answer (busy, behind a dialog) is refused too,
+  // like any rule that can't be checked (P37).
+  const where = Array.isArray(frames) && frames.length ? frames.map((f) => f.frameId !== 0 && frameOffLimits(f.result)).find(Boolean) : '';
+  if (where === undefined) return;
+  const err = new Error(
+    (where
+      ? `this page holds a frame from ${where}, ${hubSite(where) ? HUB_PAGES : blockedSite(where) ? 'a website the user blocked for Cloud AI apps' : "a place on this computer or its local network, where Cloud AI apps don't reach"}. `
+      : (frames === 'slow' ? "This page didn't answer within 3 seconds when asked for its frames (it is busy, still loading, or showing a dialog)" : "Chrome didn't list this page's frames (it can't ask a PDF or an error page)") +
+        ', so there is no telling whether it holds one from a place Cloud AI apps may not see or use. ') + outcome
+  );
+  err.offLimits = true;
+  throw err;
 }
 
 // net's capture runs for seconds after that check: requests to such addresses
@@ -6650,11 +6712,18 @@ const withheld = (where, outcome) =>
 function hiddenFrom(link, tab) {
   return (cloudLink(link) && tabOffLimits(tab)) || null;
 }
+const whyHidden = (where) => (hubSite(where) ? `${HUB_PAGES}, so Cloud AI apps` : blockedSite(where) ? 'a website the user blocked for Cloud AI apps, so they' : 'on this computer or its local network, so Cloud AI apps');
 function tabRowFor(link, tab, row) {
   const where = hiddenFrom(link, tab);
   if (!where) return row;
-  const why = hubSite(where) ? `${HUB_PAGES}, so Cloud AI apps` : blockedSite(where) ? 'a website the user blocked for Cloud AI apps, so they' : 'on this computer or its local network, so Cloud AI apps';
-  return { ...row, url: '', title: '', offLimits: `${where}: ${why} can't read or use this tab` };
+  return { ...row, url: '', title: '', offLimits: `${where}: ${whyHidden(where)} can't read or use this tab` };
+}
+// open's answer when the new tab landed there (a redirect): the same row, with
+// what the link can still do with a tab it drives. The id is what's left to name it by.
+function openedRow(link, tab, row) {
+  const where = hiddenFrom(link, tab);
+  if (!where) return row;
+  return { ...row, url: '', offLimits: `the tab landed on ${where}: ${whyHidden(where)} can't read or use it. Send it elsewhere (nav id:${tab.id} <another url>) or close it (close id:${tab.id})` };
 }
 // --- end off-limits
 
@@ -6815,7 +6884,8 @@ async function handle(msg) {
     markTab(tab.id).catch(() => {});
     recordActivity(tab.id, msg);
     const loaded = await complete;
-    return { id: tab.id, url: await openedTabUrl(tab.id, msg.url), loaded };
+    const row = { id: tab.id, url: await openedTabUrl(tab.id, msg.url), loaded };
+    return openedRow(msg._link, await chrome.tabs.get(tab.id).catch(() => tab), row);
   }
 
   if (msg.type === 'navigate') {
@@ -6880,7 +6950,10 @@ async function handle(msg) {
       const skipped = found.length - matches.length;
       if (!matches.length)
         throw new Error(`all ${skipped} tab(s) matching "${msg.urlMatch}" are driven through another link — close --all only closes this link's tabs; nothing was closed`);
-      for (const tab of matches) assertNotReclaimed(tab.id, msg);
+      for (const tab of matches) {
+        assertNotReclaimed(tab.id, msg);
+        refuseOffLimitsTab(tab, msg); // by id, a tab the person never handed over
+      }
       await chrome.tabs.remove(matches.map((t) => t.id));
       return skipped ? { closed: matches.length, skipped, note: `${skipped} matching tab(s) driven through another link were left open` } : { closed: matches.length };
     }
@@ -7100,7 +7173,10 @@ async function handle(msg) {
 
   if (msg.type === 'shot') {
     const tab = await findTab(msg);
-    return await cmdShot(tab, msg);
+    await refuseOffLimitsFrame(tab.id, msg, FRAME_IN_SHOT);
+    const shot = await cmdShot(tab, msg);
+    await refuseOffLimitsFrame(tab.id, msg, FRAME_IN_SHOT); // one that loaded during the capture
+    return shot;
   }
 
   throw new Error(`unknown type "${msg.type}"`);

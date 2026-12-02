@@ -219,14 +219,15 @@ test('close --all validates every reclaim before removing any tab without markin
   const closeSource = source.slice(source.indexOf("  if (msg.type === 'close') {"), source.indexOf('  // Agent → human narration:'));
   const removed = [];
   const context = vm.createContext({
-    humanReclaimed: new Map([[8, Date.now()]]),
+    URL, humanReclaimed: new Map([[8, Date.now()]]),
     drivenTabs: new Set(), tabOwner: new Map(), links: new Map(),
     tabMatches: () => true,
     chrome: { tabs: { query: async () => [{ id: 7 }, { id: 8 }, { id: 9 }], remove: async (ids) => removed.push(...ids) } },
   });
   const guard = source.includes('function assertNotReclaimed(')
     ? source.slice(source.indexOf('function assertNotReclaimed('), source.indexOf('async function findTab(')) : '';
-  vm.runInContext(guard + '\nasync function close(msg) {' + closeSource + '}', context);
+  const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
+  vm.runInContext(offSource + guard + '\nasync function close(msg) {' + closeSource + '}', context);
   await assert.rejects(context.close({ type: 'close', all: true, urlMatch: 'example', _link: 'local' }), /human released/);
   assert.deepEqual(removed, []);
   context.humanReclaimed.clear();
@@ -254,6 +255,19 @@ test('close --all validates every reclaim before removing any tab without markin
   assert.deepEqual(removed, [7, 9]);
   await assert.rejects(context.close({ type: 'close', all: true, urlMatch: 'example', _link: 'cloud', _askTabs: [] }), /^Error: no tab matching "example" — already closed\?/);
   assert.deepEqual(removed, [7, 9]);
+  // By its id, the person's own tab on a blocked website (never handed over): not a cloud link's to close (P45).
+  removed.length = 0;
+  vm.runInContext('cloudBlocked = ["chase.com"]', context);
+  context.chrome.tabs.query = async () => [{ id: 7, url: 'https://secure.chase.com/accounts' }];
+  await assert.rejects(context.close({ type: 'close', all: true, urlMatch: 'id:7', _link: 'cloud' }), /^Error: this tab is on secure\.chase\.com, which is a website the user blocked for Cloud AI apps in their Cloud Bridge settings; nothing ran\./);
+  assert.deepEqual(removed, []);
+  assert.deepEqual({ ...(await context.close({ type: 'close', all: true, urlMatch: 'id:7', _link: 'local' })) }, { closed: 1 }, 'the local link keeps its reach');
+  // One the link drove there (a redirect) is its own to close.
+  removed.length = 0;
+  context.drivenTabs.add(7);
+  context.tabOwner.set(7, 'cloud');
+  assert.deepEqual({ ...(await context.close({ type: 'close', all: true, urlMatch: 'id:7', _link: 'cloud' })) }, { closed: 1 });
+  assert.deepEqual(removed, [7]);
 });
 
 test('cloud links reach public web pages only: no localhost, LAN, *.local or file: (S1, decision cloud-private-net)', () => {
@@ -385,6 +399,94 @@ test('cloud links can\'t use Cloud Bridge\'s own pages: an AI app that clicked t
   await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: {}, blockedDomains: [], settingsUrl: `${HUB}/app/settings?profile=a1` } });
   await flush();
   assert.throws(() => context.refuseOffLimits({ type: 'open', url: `${HUB}/app/settings?profile=a1`, _link: 'cloud' }), (e) => e.message === refusal);
+});
+
+function offLimitsContext(extra = {}) {
+  const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
+  const context = vm.createContext({ URL, setTimeout, drivenTabs: new Set(), tabOwner: new Map(), ...extra });
+  vm.runInContext(offSource + '\nconst ownerOf = (tabId) => (drivenTabs.has(tabId) ? tabOwner.get(tabId) || "local" : null);\ncloudBlocked = ["chase.com"];\nthis.FRAMES = { FRAME_IN_SHOT, FRAME_UNDER_INPUT, FRAME_UNDER_CHOOSER };', context);
+  return context;
+}
+
+test('cloud, a tab on an off-limits website: only the link that drives it can close it, send it elsewhere, release it or unemulate it (P45, review H5: the person\'s bank tab was closed by its id)', () => {
+  const context = offLimitsContext({ drivenTabs: new Set([7, 8]), tabOwner: new Map([[7, 'cloud'], [8, 'cloud-2']]) });
+  const bank = (id) => ({ id, url: 'https://secure.chase.com/accounts' });
+  const refused = /^Error: this tab is on secure\.chase\.com, which is a website the user blocked for Cloud AI apps in their Cloud Bridge settings; nothing ran\. Do the task without it, or ask the user to do this part themselves$/;
+  for (const type of ['close', 'navigate', 'release', 'unemulate']) {
+    assert.throws(() => context.refuseOffLimitsTab(bank(9), { type, _link: 'cloud' }), refused, `${type} on a tab nobody drives (the person opened it)`);
+    assert.throws(() => context.refuseOffLimitsTab(bank(8), { type, _link: 'cloud' }), refused, `${type} on another link's tab`);
+    assert.throws(() => context.refuseOffLimitsTab({ id: 9, url: 'http://192.168.1.1/' }, { type, _link: 'cloud' }), /this tab is on 192\.168\.1\.1, which is on this computer or its local network/, `${type} on a home-network tab`);
+    assert.doesNotThrow(() => context.refuseOffLimitsTab(bank(7), { type, _link: 'cloud' }), `${type} on the tab this link drove there`);
+    assert.doesNotThrow(() => context.refuseOffLimitsTab(bank(9), { type, _link: 'local' }), 'local agents keep their reach');
+    assert.doesNotThrow(() => context.refuseOffLimitsTab({ id: 9, url: 'https://example.com/' }, { type, _link: 'cloud' }), 'any tab on an allowed website');
+  }
+  // Tripwire: close --all and its question check each tab the same way (an id: match reaches a hidden tab).
+  assert.match(source, /assertNotReclaimed\(tab\.id, msg\);\n\s*refuseOffLimitsTab\(tab, msg\);[^\n]*\n\s*\}\n\s*await chrome\.tabs\.remove\(matches/);
+  assert.match(source, /if \(!mine\.length\) return;[^\n]*\n\s*for \(const t of mine\) refuseOffLimitsTab\(t, msg\);/);
+});
+
+test('cloud open: a new tab that landed on an off-limits website answers with its id and no address (P45, review H5: tabs hid the address, open\'s answer showed it)', () => {
+  const context = offLimitsContext();
+  const row = { id: 12, url: 'https://secure.chase.com/accounts?token=abc', loaded: true };
+  assert.deepEqual(plain(context.openedRow('cloud', { id: 12, url: row.url }, row)), {
+    id: 12, url: '', loaded: true,
+    offLimits: "the tab landed on secure.chase.com: a website the user blocked for Cloud AI apps, so they can't read or use it. Send it elsewhere (nav id:12 <another url>) or close it (close id:12)",
+  });
+  // Still on its way there: the pending address counts, and the one asked for is not echoed in its place.
+  assert.equal(context.openedRow('cloud', { id: 12, url: '', pendingUrl: 'http://localhost:8080/cb?code=1' }, { id: 12, url: 'https://t.example/r', loaded: false }).url, '');
+  assert.match(context.openedRow('cloud', { id: 12, url: 'http://10.0.0.1/' }, row).offLimits, /^the tab landed on 10\.0\.0\.1: on this computer or its local network, so Cloud AI apps can't read or use it\. /);
+  // Anywhere else, and for a local agent, the answer is unchanged.
+  const fine = { id: 12, url: 'https://example.com/', loaded: true };
+  assert.equal(context.openedRow('cloud', { id: 12, url: fine.url }, fine), fine);
+  assert.equal(context.openedRow('local', { id: 12, url: row.url }, row), row);
+  // Tripwire: open answers through it, with the tab as it is after the load wait.
+  const openSrc = source.slice(source.indexOf("  if (msg.type === 'open') {"), source.indexOf("  if (msg.type === 'navigate') {"));
+  assert.match(openSrc, /return openedRow\(msg\._link, await chrome\.tabs\.get\(tab\.id\)/);
+});
+
+test('cloud shot and trusted input: refused while the page holds a frame from an off-limits website, at any depth — a picture shows it, a point or the focus can be inside it (P45, review H5)', async () => {
+  let frames = [];
+  const calls = [];
+  const context = offLimitsContext({ chrome: { scripting: { executeScript: async (injection) => { calls.push(injection); return typeof frames === 'function' ? frames() : frames; } } } });
+  const { FRAME_IN_SHOT, FRAME_UNDER_INPUT, FRAME_UNDER_CHOOSER } = context.FRAMES;
+  const check = (link = 'cloud', outcome = FRAME_IN_SHOT) => context.refuseOffLimitsFrame(7, { type: 'shot', _link: link }, outcome);
+  const page = (...urls) => [{ frameId: 0, result: 'https://news.example/' }, ...urls.map((result, i) => ({ frameId: i + 1, result }))];
+  // Nothing off-limits in it: its own frames, other public websites, the page's own data:, about: and blob: frames.
+  frames = page('https://news.example/ad', 'https://www.youtube.com/embed/x', 'about:blank', 'about:srcdoc', 'data:text/html,<p>x', 'blob:https://news.example/0f1e');
+  await check();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(plain(calls[0].target), { tabId: 7, allFrames: true });
+  assert.equal(vm.runInNewContext('(' + calls[0].func + ')()', { location: { href: 'https://f.example/' } }), 'https://f.example/', 'each frame answers with its own address');
+  // A blocked website's frame, nested or not, with the words for each command.
+  frames = page('https://www.youtube.com/embed/x', 'https://secure.chase.com/accounts');
+  await assert.rejects(check(), (e) => e.offLimits && e.message === "this page holds a frame from secure.chase.com, a website the user blocked for Cloud AI apps. A picture would show such a frame, so none comes back. Read the page with snap or snap --text, which stay out of another website's frames");
+  await assert.rejects(check('cloud', FRAME_UNDER_INPUT), /^Error: this page holds a frame from secure\.chase\.com, a website the user blocked for Cloud AI apps\. Trusted input goes to a point on the screen or to whatever has the focus, and either can be inside such a frame, so nothing was sent\. Run it again without --trusted: it then acts only on the element you name$/);
+  await assert.rejects(check('cloud', FRAME_UNDER_CHOOSER), /so nothing was clicked\. Name the file input itself, without --chooser$/);
+  // A place on this computer or its network, and a blob: page of a blocked website.
+  frames = page('http://192.168.1.1/status');
+  await assert.rejects(check(), /^Error: this page holds a frame from 192\.168\.1\.1, a place on this computer or its local network, where Cloud AI apps don't reach\. /);
+  frames = page('blob:https://chase.com/0f1e');
+  await assert.rejects(check(), /a frame from chase\.com, a website the user blocked/);
+  // The tab's own address is findTab's to judge, not this check's.
+  frames = [{ frameId: 0, result: 'https://secure.chase.com/' }];
+  await check();
+  // No list is no proof: Chrome refusing the script or an empty answer refuses too, and so does a page that
+  // doesn't answer in 3 seconds (busy, or behind a dialog), in its own words (review).
+  const untold = ', so there is no telling whether it holds one from a place Cloud AI apps may not see or use. ' + FRAME_IN_SHOT;
+  for (const none of [() => { throw new Error('Cannot access contents of the page'); }, () => [], () => undefined]) {
+    frames = none;
+    await assert.rejects(check(), (e) => e.offLimits && e.message === "Chrome didn't list this page's frames (it can't ask a PDF or an error page)" + untold);
+  }
+  frames = () => new Promise(() => {});
+  const slow = vm.runInContext('(tabId, msg, outcome) => { const real = setTimeout; setTimeout = (fn, ms) => real(fn, ms === 3000 ? 5 : ms); return refuseOffLimitsFrame(tabId, msg, outcome).finally(() => { setTimeout = real; }); }', context);
+  await assert.rejects(slow(7, { type: 'shot', _link: 'cloud' }, FRAME_IN_SHOT), (e) => e.offLimits && e.message === "This page didn't answer within 3 seconds when asked for its frames (it is busy, still loading, or showing a dialog)" + untold);
+  // Local agents are never asked.
+  const before = calls.length;
+  frames = page('https://secure.chase.com/accounts');
+  await check('local');
+  assert.equal(calls.length, before);
+  // Tripwires: shot checks before the capture and again after it; each trusted dispatch and the chooser's click check first.
+  assert.match(source, /await refuseOffLimitsFrame\(tab\.id, msg, FRAME_IN_SHOT\);\n\s*const shot = await cmdShot\(tab, msg\);\n\s*await refuseOffLimitsFrame\(tab\.id, msg, FRAME_IN_SHOT\);/);
 });
 
 test('cloud policy (D3): arm/policy sets the rules, the blocked websites and the settings link; anything malformed counts as nothing set', async () => {
@@ -575,7 +677,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
   const gate = deferred();
   const commands = [];
   const resolutions = [];
-  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0 };
+  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0, frame: false, frameChecks: [] };
   const block = async (stage) => {
     if (pause !== stage) return;
     entered.resolve();
@@ -602,6 +704,13 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
       return await run();
     },
     findTab: async () => ({ id: 7 }), awaitMark: async () => {},
+    // The off-limits frame check (P45): state.frame stands for a page that holds such a frame.
+    cloudLink: () => true, FRAME_UNDER_INPUT: 'input', FRAME_UNDER_CHOOSER: 'chooser',
+    refuseOffLimitsFrame: async (tabId, _msg, outcome) => {
+      assert.equal(tabId, 7);
+      state.frameChecks.push(outcome);
+      if (state.frame) throw new Error('holds an off-limits frame: ' + outcome);
+    },
     trustedPointSrc: (target) => 'point:' + target,
     trustedFocusSrc: (target) => 'focus:' + target,
     MODAL_COUNT_SRC: 'modal-count', modalNoteSrc: () => 'modal-note', DEEPQ: '',
@@ -671,6 +780,30 @@ function assertCdpCleanup(harness) {
   assert.equal(harness.state.suppressed, false, 'banner suppression must be cleared');
   assert.equal(harness.state.intercept, false, 'chooser interception must be disabled');
   assert.equal(harness.context.chooserWaiters.size, 0, 'chooser waiter must be removed');
+}
+
+for (const action of cdpActions) {
+  test(`${action}: the off-limits frame check comes after aiming and before anything is sent (P45)`, async () => {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const msg = cdpActionMessage(action, false);
+    // A plain upload names its input and sets the files on it: no point on the screen, so no check.
+    if (action === 'upload') {
+      await runCdpAction(harness.context, msg);
+      assert.deepEqual(harness.state.frameChecks, []);
+      return;
+    }
+    harness.state.frame = true;
+    await assert.rejects(runCdpAction(harness.context, msg), action === 'chooser' ? /^Error: holds an off-limits frame: chooser$/ : /^Error: holds an off-limits frame: input$/);
+    assert.deepEqual(harness.mutations(), [], 'no mouse or key event was sent');
+    assert.ok(harness.resolutions.length, 'the target was resolved first, so a frame that arrives while aiming counts');
+    assertCdpCleanup(harness);
+    // Without such a frame the same command goes through, having looked once.
+    harness.state.frame = false;
+    harness.state.frameChecks.length = 0;
+    await runCdpAction(harness.context, msg);
+    assert.deepEqual(harness.state.frameChecks, [action === 'chooser' ? 'chooser' : 'input']);
+    assert.ok(harness.mutations().length);
+  });
 }
 
 for (const action of cdpActions) {
@@ -2068,6 +2201,9 @@ test('ask gate (D3b): nobody is asked about a command that can\'t run — no tab
     ['--diff', /is a flag, not a tab match/],
   ])
     await assert.rejects(h.context.askGate({ type: 'click', urlMatch, _link: 'cloud', _ask: QUESTION }), error, urlMatch);
+  // Backing out of an off-limits tab is for the link that drives it (P45): no question about the person's own tab.
+  for (const msg of [{ type: 'close' }, { type: 'navigate', url: 'https://example.com/' }, { type: 'close', all: true }])
+    await assert.rejects(h.context.askGate({ ...msg, urlMatch: 'id:10', _link: 'cloud', _ask: QUESTION }), /^Error: this tab is on localhost:3000/, JSON.stringify(msg));
   assert.equal(h.windows.length, 0);
 });
 
