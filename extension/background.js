@@ -5430,6 +5430,9 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
     // when nothing changed; with a visible change the verdict is the diff's,
     // and the wall is a note.
     const same = /^\(no changes since last snap\)/.test(snap);
+    // The diff proves an effect the page-side observer missed (a change beside the target, an async render): its
+    // retry hint would contradict any verdict that shows the diff ("blocked · clicked — … retry with --trusted — rate limit").
+    if (!same) actionResult = acted();
     const had = wall0?.captcha ? wall0.captcha.split(', ') : [];
     const captcha = wall.captcha && (same || wall.captcha.split(', ').some((name) => !had.includes(name)));
     const block = wall.block && (same || !wall0?.block);
@@ -5445,8 +5448,6 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
       why = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target';
     } else {
       status = 'succeeded';
-      // The diff proves an effect the page-side observer missed (async renders) — its retry hint would contradict the verdict.
-      actionResult = actionResult.replace(/ — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/, '');
       if (wall.captcha) why = `the page embeds ${wall.captcha}, as it did before this step, so that is not this step's result (if a challenge appears: wait <match> --human)`;
       else if (wall.block) why = "the page's text names a rate limit or a block, as it did before this step, so that is not this step's result";
     }

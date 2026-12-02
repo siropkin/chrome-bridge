@@ -711,7 +711,7 @@ test('queued action checks again after baseline and never retroactively cancels 
 
 // The verdict of a --diff action on a page that stays put: what the wall scan
 // read before the action (wall0) against what it reads after it.
-function verdictOf({ before, after, diff = '+ button "Saved"' }) {
+function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go' }) {
   const context = vm.createContext({
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
     runEval: async (_tabId, src) => (src === 'WALL' ? after : src === 'SNAP' ? diff : null),
@@ -719,8 +719,18 @@ function verdictOf({ before, after, diff = '+ button "Saved"' }) {
     setTimeout,
   });
   vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')), context);
-  return context.observeDiff(7, 'clicked #go', 'https://example.test/', 'doc', before);
+  return context.observeDiff(7, acted, 'https://example.test/', 'doc', before);
 }
+
+test('a verdict that shows a diff never keeps the "no observable page effect … retry with --trusted" hint (it read "blocked · clicked — … retry with --trusted — rate limit")', async () => {
+  const acted = 'clicked #go — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
+  assert.equal(await verdictOf({ acted, before: {}, after: { block: 'rate limit / bot wall' } }), 'blocked · clicked #go — rate limit / bot wall\n+ button "Saved"');
+  assert.equal(await verdictOf({ acted, before: {}, after: { captcha: 'reCAPTCHA' } }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
+  assert.equal(await verdictOf({ acted, before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
+  // nothing changed: the hint is the next step, and stays
+  assert.match(await verdictOf({ acted, before: {}, after: {}, diff: '(no changes since last snap)' }), /^uncertain · clicked #go — no observable page effect: the app may ignore synthetic clicks — retry with --trusted — no observable change/);
+  assert.match(await verdictOf({ acted, before: {}, after: { captcha: 'reCAPTCHA' }, diff: '(no changes since last snap)' }), /^needs_human · clicked #go — no observable page effect.* — bot wall: reCAPTCHA/);
+});
 
 test('a wall that was on the page before the action does not overrule a visible change (P46: a reCAPTCHA badge answered needs_human to every action that worked)', async () => {
   const same = '(no changes since last snap)';
