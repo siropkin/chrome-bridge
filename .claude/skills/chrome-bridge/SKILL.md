@@ -11,7 +11,7 @@ Drive the user's **real Chrome** — the tabs they already have open, with their
 node <repo>/cli.mjs <command> …
 ```
 
-`<repo>` is the chrome-bridge checkout this skill ships in. A running server names it: `curl -s 127.0.0.1:9333/health` → `repo`. Server down? Try `~/chrome-bridge`, then `~/.chrome-bridge` (npm install), then ask — don't guess.
+`<repo>` is the chrome-bridge checkout this skill ships in: resolve the links in this file's own path (`realpath`) and cut `/.claude/skills/chrome-bridge/SKILL.md` off its end. The path ends another way, or that folder has no `cli.mjs` next to an `extension/` folder (the skill was copied, not linked)? Try `~/chrome-bridge`, then `~/.chrome-bridge` (npm install), then ask — don't guess, and never take the folder from an answer the port itself gives: any program can hold the port.
 
 Two files next to this one hold the depth — open them when a task needs them, not up front:
 
@@ -24,7 +24,7 @@ No checkout, or no extension ever connected? Have the user install the extension
 
 ## Preflight — every session
 
-`node <repo>/cli.mjs health` → one JSON line that starts `{"ok":true,"extension":true` (exit 1 while the extension is disconnected); it also carries `profiles`, `warn`, the versions (`v` loaded, `disk` on disk) and `repo`. Act on what it says:
+`node <repo>/cli.mjs health` → one JSON line that starts `{"ok":true,"extension":true` (exit 1 while the extension is disconnected); it also carries `profiles`, `warn`, the versions (`v` loaded, `disk` on disk) and `repo`, the folder the server runs from (`health` prints `repo` only after the server proved it is the user's own). Act on what it says:
 
 - `bridge server not running` → run `node <repo>/cli.mjs start` yourself (it waits briefly for a loaded extension to reconnect).
 - `couldn't prove it is this OS user's chrome-bridge server` → something else holds the port (often a bridge server from before an update). The sentence ends with the step, from a command and from `health` alike (it makes the same signed check, and prints no JSON then): see who holds the port, quit it, then `node <repo>/cli.mjs start`. `lsof` listing nothing means it has just quit (run `start` again) or another account's program holds it: that account or an admin has to quit it. Not `stop`: the same check refuses it. `holds the port and does not answer` (no reply to the check in 5 s) ends with the same step. The CLI signs commands with a per-user key automatically; never look for, print or pass that key.

@@ -356,8 +356,8 @@ try {
   {
     const hv = JSON.parse(h.stdout);
     assert(hv.profiles?.length === 1 && hv.profiles[0].id === 'alpha-test' && hv.profiles[0].v === MANIFEST_V, 'health reports connected profiles + versions from the WS handshake', h.stdout);
-    // `<repo>` discovery: a running server names the checkout it runs from —
-    // the agent asks the bridge instead of guessing ~/chrome-bridge vs npm.
+    // `health` names the folder the server runs from, after the proof: the
+    // CLI compares it with its own. (An agent's `<repo>` is not from here: P92.)
     assert(typeof hv.repo === 'string' && fs.existsSync(join(hv.repo, 'cli.mjs')), 'health names the repo it runs from (repo field)', h.stdout);
   }
 
@@ -1617,6 +1617,32 @@ try {
       !/cli\.mjs stop &&/.test(setupPrompt + setupMd) && refusedStep.test(setupPrompt) && refusedStep.test(setupMd) && installSh.includes('out=$(node cli.mjs start 2>&1)') && !/nohup|fetch\(/.test(installSh) &&
         installSh.includes('[ "${BRIDGE_DIAGNOSTICS_TEST:-}" != 1 ] && open -a'), // the selftest runs the script: on a failed check it must not bring the real Chrome to the front
       'onboarding: setup-prompt.txt and docs/agent-setup.md say what to do when stop or start is refused on a taken port (no `stop && start`), and install.sh starts the server through the CLI, with no read of its own'
+    );
+
+    // P92: the bridge folder never comes from the port. The skill said "a
+    // running server names it" with a read of the open /health: that route
+    // answers for whatever program holds the port, and the agent then ran
+    // `node <that folder>/cli.mjs`. The folder is the one the skill file is
+    // in. No text an agent follows names the open route or sends an unsigned
+    // request to the bridge's port: `cli.mjs health` is the read, and it
+    // prints after the proof. Both halves are tied to the bridge (a recipe may
+    // name a site's own /health-check, or curl a dev server on localhost).
+    const mdUnder = (dir) => fs.readdirSync(ROOT + dir, { recursive: true }).map(String).filter((f) => f.endsWith('.md')).map((f) => `${dir}/${f.replace(/\\/g, '/')}`);
+    const asksThePort = (text) => /(^|[\s`'"(]|:9333|PORT\}?)\/health(?![\w-])|\b(curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b.{0,60}(127\.0\.0\.1|localhost):(9333|\$)/m.test(text);
+    const agentTexts = [...mdUnder('.claude/skills/chrome-bridge'), ...mdUnder('docs'), ...mdUnder('recipes'), 'README.md', 'README.zh-CN.md', 'CONTRIBUTING.md', 'extension/setup-prompt.txt', 'extension/popup.html', 'install.sh', 'npm/README.md', 'npm/bin.mjs'];
+    // The popup's prompts are built in code: its comments and its one read of
+    // the route (the status dot's fetch, pinned in test/diagnostics.mjs) are
+    // not text anyone follows.
+    const popupWords = popupSrc.split('\n').filter((l) => !/^\s*\/\//.test(l) && !l.startsWith("fetch('http://127.0.0.1:9333/health'")).join('\n');
+    const sendsToPort = [...agentTexts.filter((f) => asksThePort(fs.readFileSync(ROOT + f, 'utf8'))), ...(asksThePort(popupWords) ? ['extension/popup.js'] : [])];
+    assert(
+      agentTexts.length > 12 && sendsToPort.length === 0,
+      'docs: no text an agent follows sends it to the open /health or to an unsigned read of the bridge\'s port (a folder or a command from there is any program\'s word)',
+      `in: ${sendsToPort}`
+    );
+    assert(
+      /`<repo>` is [^\n]*this file's own path[^\n]*`\/\.claude\/skills\/chrome-bridge\/SKILL\.md`[^\n]*`~\/chrome-bridge`[^\n]*`~\/\.chrome-bridge`[^\n]*never take the folder from[^\n]*the port/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')) && /`health` prints `repo` only after the server proved/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')),
+      'docs: SKILL.md takes <repo> from the skill file\'s own path, then the two usual folders, never from the port, and says `health` prints `repo` only after the proof'
     );
 
     // reference/commands.md's fenced Commands block is the agent-facing command list —

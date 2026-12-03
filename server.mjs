@@ -688,8 +688,12 @@ const server = http.createServer((req, res) => {
         // compares v with its own version for the update banner.
         v: BOOT_VERSION,
         disk: readVersion('./package.json'),
-        // Where this server runs FROM — an agent's `<repo>` discovery: ask the
-        // live bridge instead of guessing ~/chrome-bridge vs an npm install.
+        // Where this server runs FROM. For the CLI: `health` prints it after
+        // the signed check and `uninstall` compares it with its own folder
+        // then; `update` compares it from an unproven answer on purpose and
+        // prints it only after the proof. Never where an agent learns its
+        // `<repo>`: this route is open, so any program on the port can name a
+        // folder here. The skill takes it from the skill file's own path (P92).
         repo: fileURLToPath(new URL('.', import.meta.url)),
         diagnostics: diagnostics.status(),
       })
