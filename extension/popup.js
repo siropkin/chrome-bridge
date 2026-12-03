@@ -29,10 +29,19 @@ if (ownVersion) $('version').textContent = 'v' + ownVersion;
 // the worker is dead or mid-reload). Both fetches race; render() redraws the
 // main view from whatever has arrived.
 let bridgeHealth = null;
+// /health answers whoever asks, and whoever holds the port answers it (or
+// Chrome's cache, or a connection an earlier program kept open). The popup
+// reads two booleans from it, `ok` and `extension`, which only pick a status
+// line (test/diagnostics.mjs pins that nothing else is read). What a prompt
+// says about the bridge (its folder, its versions: a command the person hands
+// to their agent) comes from `about`: the server's answer over the worker's
+// own link, the one it proved itself on. null = no such answer (the link is
+// down); { old: true } = a server from before 1.36.48, which does not know
+// the question.
+let about = null;
 let bridgeDown = false;
 let bridgeState;
 let lastKnownState = null;
-let updateNeeded = false;
 
 function setStatus(text, kind) {
   $('status-dot').className = kind ? 'dot ' + kind : 'dot';
@@ -123,10 +132,11 @@ function render() {
     return setStatus('Reconnecting to your AI agent…', '');
   }
   $('local-status').textContent = 'Connected: agents on this computer can use this browser';
-  // The update prompt quotes /health's folder: only from a server this
-  // profile verified (connected), never while the worker hasn't answered.
-  if (updateNeeded && bridgeState?.connected === true) {
-    renderBanner(updateInfo);
+  // The update prompt: only for a server this profile verified (connected),
+  // never while the worker hasn't answered.
+  const update = bridgeState?.connected === true ? updateInfo() : null;
+  if (update) {
+    renderBanner(update);
     setStatus('Update needed', 'warn');
   } else if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
   else setStatus('Ready for your AI agent', 'ok');
@@ -156,17 +166,19 @@ const AUTH_PROBLEMS = {
   failed: ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't start the bridge's native messaging helper"],
   missing: ["This browser can't reach Chrome Bridge on your computer yet.", "the bridge's local key was missing; the bridge recreates it when it runs"],
   other: ["This browser can't reach Chrome Bridge on your computer yet.", "the extension couldn't read the bridge's local key"],
-  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", `the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (if start says the port is taken, see who holds it: ${WHO_HOLDS})`, ' It may be an older Chrome Bridge, from before this extension was updated.', (v) => `First compare the chrome-bridge folder's version (package.json) with this extension's (${v}). If the folder is older, the bridge that is running can't prove itself to this extension, and its own update command can't reach it: move the folder to v${v} yourself (git fetch --tags origin, then git checkout v${v}; with no .git folder, download that release over it), quit the old server (${WHO_HOLDS} shows what holds the port; the new stop refuses a server it can't verify), then run node cli.mjs start and tell me whether the extension connected. Otherwise, in`],
+  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", `the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (see who holds the port: ${WHO_HOLDS})`, ' It may be an older Chrome Bridge, from before this extension was updated.', (v) => `First compare the chrome-bridge folder's version (package.json) with this extension's (${v}). If the folder is older, the bridge that is running can't prove itself to this extension, and its own update command can't reach it: move the folder to v${v} yourself (git fetch --tags origin, then git checkout v${v}; with no .git folder, download that release over it), quit the old server (${WHO_HOLDS} shows what holds the port; the new stop refuses a server it can't verify), then run node cli.mjs start and tell me whether the extension connected. Otherwise, in`],
 };
 for (const k of Object.keys(AUTH_PROBLEMS)) {
   const [plain, detail, more = '', older] = AUTH_PROBLEMS[k];
+  // The step health names for that state: stop is refused for a program that couldn't prove itself.
+  const usually = k === 'unverified' ? `here: see who holds the port with ${WHO_HOLDS}, quit it, then node cli.mjs start; stop is refused for a program that couldn't prove itself` : 'usually: node cli.mjs stop && node cli.mjs start';
   AUTH_PROBLEMS[k] = {
     plain: plain + more,
     status: plain,
     text: detail,
     button: 'Copy fix prompt',
     prompt: () =>
-      `My chrome-bridge extension (Chrome profile ${$('profile-name').textContent || 'this one'}) isn't connecting to the bridge on this computer: ${detail}. ${older && ownVersion ? older(ownVersion) : 'In'} the chrome-bridge folder, run node cli.mjs health and fix what its warnings say (usually: node cli.mjs stop && node cli.mjs start), then tell me whether the extension connected.`,
+      `My chrome-bridge extension (Chrome profile ${$('profile-name').textContent || 'this one'}) isn't connecting to the bridge on this computer: ${detail}. ${older && ownVersion ? older(ownVersion) : 'In'} the chrome-bridge folder, run node cli.mjs health and fix what its warnings say (${usually}), then tell me whether the extension connected.`,
   };
 }
 
@@ -187,32 +199,40 @@ function renderBanner(b, kind) {
 // Version drift: Chrome auto-updates a store extension, but the bridge on disk
 // (server, CLI, the agent's skill) only moves when someone runs `cli.mjs
 // update` — the human sees it here and hands the fix to their agent. No
-// version from the program on the port: nothing to compare, no banner.
+// word from the server over its proven link: nothing to compare, no banner.
 let updatePrompt = '';
-let updateInfo = null;
-function renderUpdate() {
-  const h = bridgeHealth;
-  if (!ownVersion || !h?.v) return;
+// A folder goes into a copied command only as plain text between double
+// quotes: a full path of letters, digits, spaces and a few marks. One that
+// holds a quote, $, a backtick, % or anything else a shell reads there is not
+// used at all: the words for "wherever it is" stand in.
+const ANY_CLI = 'node ~/chrome-bridge/cli.mjs (or ~/.chrome-bridge/cli.mjs if it was installed with npm)';
+const cliOf = (repo) => (typeof repo === 'string' && repo.length <= 260 && /^(\/|[A-Za-z]:[\\/])[\p{L}\p{M}\p{N} ._\-/\\:()@+,=~]*$/u.test(repo) ? `node "${repo.replace(/[\\/]$/, '')}/cli.mjs"` : null);
+const isVersion = (v) => typeof v === 'string' && /^\d{1,5}(\.\d{1,5}){1,3}$/.test(v);
+// A server from before 1.36.48 does not know the question: that alone says it
+// is older than this extension, so the prompt needs no version from /health
+// and names no folder.
+function updateInfo() {
+  const h = about;
+  if (!ownVersion || !(h?.old === true || isVersion(h?.v))) return null;
   // Precise versions go to the agent (the prompt) and the tooltip; the person
   // reads what it means and what to do.
   let text = null;
   let plain = null;
-  if (h.v !== ownVersion) {
-    text = `This extension is ${ownVersion}; the bridge on your computer is ${h.v}.`;
+  if (h.old === true || h.v !== ownVersion) {
+    text = `This extension is ${ownVersion}; the bridge on your computer is ${h.old === true ? 'older (from before 1.36.48)' : h.v}.`;
     plain = 'Chrome Bridge on your computer and this extension are different versions.';
-  } else if (h.disk && h.disk !== h.v) {
+  } else if (isVersion(h.disk) && h.disk !== h.v) {
     text = `The bridge on your computer was updated to ${h.disk} but still runs ${h.v}.`;
     plain = 'Chrome Bridge on your computer was updated but still runs the old version.';
   }
-  if (!text) return;
-  const cli = `${String(h.repo || '').replace(/[\\/]$/, '')}/cli.mjs`;
-  updateInfo = {
+  if (!text) return null;
+  const cli = cliOf(h.repo);
+  return {
     plain,
     text,
     button: 'Copy update prompt',
-    prompt: () => `My chrome-bridge is out of step: ${text} Run node "${cli}" update, then node "${cli}" health, and tell me what changed and whether anything still needs me (for example, reloading the extension at chrome://extensions).`,
+    prompt: () => `My chrome-bridge is out of step: ${text} Run ${cli || ANY_CLI} update, then ${cli || 'the same with'} health, and tell me what changed and whether anything still needs me (for example, reloading the extension at chrome://extensions).`,
   };
-  updateNeeded = true;
 }
 const copyTo = (text, out, done) =>
   navigator.clipboard.writeText(text).then(
@@ -225,17 +245,29 @@ const copyTo = (text, out, done) =>
   );
 $('copy-update').addEventListener('click', () => copyTo(updatePrompt, 'update-status', 'Copied ✓ — paste it to your agent'));
 
-fetch('http://127.0.0.1:9333/health', { signal: AbortSignal.timeout(4000) }) // 2s was tight enough to false-negative on a busy server mid-screenshot
+// no-store, no redirect: Chrome must ask the port, not hand back an answer
+// another program left in its cache or sent it elsewhere for.
+fetch('http://127.0.0.1:9333/health', { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(4000) }) // 2s was tight enough to false-negative on a busy server mid-screenshot
   .then((r) => r.json())
   .then((h) => {
     bridgeHealth = h;
-    renderUpdate();
     render();
   })
   .catch(() => {
     bridgeDown = true;
     render();
   });
+// The server's own word on its folder and versions, over the worker's proven
+// link (the worker refuses while that link is down).
+async function askAbout() {
+  let r = null;
+  try {
+    r = await chrome.runtime.sendMessage({ type: 'diagnostics', action: 'about' });
+  } catch {}
+  // An older server's refusal comes over the same proven link.
+  about = r?.ok === true && r.result && typeof r.result === 'object' ? r.result : r?.ok === false && /Unknown popup diagnostics action/.test(r.error) ? { old: true } : null;
+  render();
+}
 
 // The setup prompt: the main card while the bridge isn't running, and a
 // Settings row for connecting one more agent once it is.
@@ -274,6 +306,7 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
     ]);
     if (state?.error || !Number.isInteger(state?.count) || state.count < 0 || typeof state.active !== 'boolean') throw new Error(state?.error || 'Tab state unavailable');
     bridgeState = state;
+    if (state.connected !== true) about = null;
     renderCloud(state.cloud);
     if (typeof state.profile === 'string' && /^[a-z]+$/.test(state.profile)) {
       if (tab) ref = `id:${tab.id} --profile ${state.profile}`;
@@ -281,7 +314,10 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
       $('profile-name').textContent = state.profile;
       $('profile').hidden = false;
     }
-    render();
+    render(); // the status first
+    // Then the server's word on its folder and versions (the update prompt). Awaited, so that
+    // what a caller writes after this ("Released ✓", "Couldn't switch") is not drawn over.
+    if (state.connected === true) await askAbout();
   };
   refreshBridge = refreshState;
   $('release-tab').addEventListener('click', async () => {
@@ -495,8 +531,10 @@ for (const app of ['claude', 'chatgpt']) {
 // Remove Chrome Bridge: the agent removes the local side (cli.mjs uninstall —
 // it lists first and never deletes someone's work), then the extension removes
 // itself (uninstallSelf needs no permission; Chrome shows its own confirm).
-$('copy-uninstall').addEventListener('click', () => {
-  const cli = bridgeHealth?.repo ? `node "${String(bridgeHealth.repo).replace(/[\\/]$/, '')}/cli.mjs"` : 'node ~/chrome-bridge/cli.mjs (or ~/.chrome-bridge/cli.mjs if it was installed with npm)';
+$('copy-uninstall').addEventListener('click', async () => {
+  // The folder only from the server's answer over the proven link, asked now (P84).
+  await askAbout();
+  const cli = cliOf(about?.repo) || ANY_CLI;
   const prompt = `Uninstall chrome-bridge from this computer. Run ${cli} uninstall and show me what it lists. Once I agree, run it again with --yes, do the steps it prints for you (such as removing a line about chrome-bridge you added to your instructions file), and tell me what is left. I'll remove the Chrome extension myself.`;
   copyTo(prompt, 'remove-status', 'Copied ✓ — paste it into your AI agent');
 });

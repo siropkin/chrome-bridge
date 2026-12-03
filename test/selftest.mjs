@@ -327,6 +327,9 @@ try {
       ext.send({ type: 'diagnostics', requestId, action, ...extra });
     });
     assert((await popupRequest('status')).result.enabled === false, 'diagnostics: popup reads server settings over its existing socket');
+    // P84: the popup's prompts name the bridge folder from this answer (the proven link), never from the open /health.
+    const about = (await popupRequest('about')).result || {};
+    assert(about.v === PKG_V && about.disk === PKG_V && fs.existsSync(join(about.repo, 'cli.mjs')) && about.repo === JSON.parse(h.stdout).repo, 'popup: the server names its folder and versions over the extension\'s proven link', JSON.stringify(about));
     assert(!(await popupRequest('configure', { enabled: true, limitMiB: 101 })).ok, 'diagnostics: popup rejects invalid limits');
     assert((await popupRequest('configure', { enabled: true, limitMiB: 1 })).ok, 'diagnostics: popup can opt in');
     await popupRequest('clear');

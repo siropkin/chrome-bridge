@@ -24,10 +24,13 @@ const diagnostics = createDiagnostics(
 function diagnosticRequest(msg, meta) {
   switch (msg?.action) {
     case 'status': return diagnostics.status();
+    // What the popup's prompts name (the folder, the versions): asked over the
+    // extension's proven link, since /health is whatever holds the port.
+    case 'about': return { v: BOOT_VERSION, disk: readVersion('./package.json'), repo: fileURLToPath(new URL('.', import.meta.url)) };
     case 'configure': return diagnostics.configure(msg);
     case 'clear': return diagnostics.clear();
     case 'client': diagnostics.client(msg, meta); return { recorded: diagnostics.status().enabled };
-    default: throw new Error('Unknown diagnostics action. Use status, configure, clear, or client.');
+    default: throw new Error('Unknown diagnostics action. Use status, configure, clear, or client.'); // 'about' is the popup's
   }
 }
 
@@ -952,7 +955,7 @@ server.on('upgrade', (req, socket) => {
       if (msg?.type === 'diagnostics') {
         let response;
         try {
-          if (!['status', 'configure', 'clear'].includes(msg.action)) throw new Error('Unknown popup diagnostics action.');
+          if (!['status', 'about', 'configure', 'clear'].includes(msg.action)) throw new Error('Unknown popup diagnostics action.');
           response = { ok: true, result: diagnosticRequest(msg) };
         } catch (cause) {
           response = { ok: false, error: String(cause) };

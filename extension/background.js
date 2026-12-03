@@ -304,7 +304,10 @@ async function localAuthStep(link, s, msg) {
 const pendingJournal = [];
 const pendingDiagnostics = new Map();
 
-// Logging settings live on the local server (the one link with a disk).
+// Logging settings live on the local server (the one link with a disk). The
+// popup also asks it here where the bridge folder is and which version runs
+// (action 'about'): this link is the one the server proved itself on, and
+// /health answers for whatever program holds the port.
 function requestDiagnostics(msg) {
   const ws = links.get('local').socket;
   if (!linkOpen('local')) return Promise.resolve({ ok: false, error: 'Bridge not connected. Start the server and reopen settings.' });

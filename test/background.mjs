@@ -2175,6 +2175,11 @@ test('local auth: the server proves itself first, then we prove back; nothing is
   h.context.journal('boot');
   ws.open(false);
   assert.equal(h.context.linkOpen('local'), false, 'open is not up: no proof yet');
+  // An open socket that has proved nothing is not asked where the bridge folder is (P84: the popup's prompts).
+  // A race, since the harness's timers never fire: a question that was sent would wait for good.
+  const soon = () => new Promise((r) => setImmediate(() => r('still waiting')));
+  assert.deepEqual([JSON.parse(JSON.stringify(await Promise.race([h.context.requestDiagnostics({ action: 'about' }), soon()]))), ws.sent],
+    [{ ok: false, error: 'Bridge not connected. Start the server and reopen settings.' }, []]);
   await ws.recv({ id: 9, type: 'eval', code: 'document.cookie' }); // anything but the proof first
   assert.deepEqual(h.handled, [], 'a frame before the proof runs nothing');
   assert.deepEqual(ws.sent, [], 'and gets nothing back — not even the journal');
@@ -2194,9 +2199,22 @@ test('local auth: the server proves itself first, then we prove back; nothing is
   assert.equal(h2.context.linkOpen('local'), true);
   assert.deepEqual({ ...h2.context.localAuthState() }, { state: 'ok' });
   assert.deepEqual(s2.sent.map((e) => e.kind), ['boot'], 'the journal flushes only after the handshake');
+  // The popup's question about the folder and the versions rides this proven link (P84).
+  const about = h2.context.requestDiagnostics({ action: 'about' });
+  assert.deepEqual(JSON.parse(JSON.stringify(s2.sent.at(-1))), { type: 'diagnostics', requestId: 'req-1', action: 'about' });
+  await s2.recv({ type: 'diagnostics-result', requestId: 'req-1', ok: true, result: { v: '1.36.48', disk: '1.36.48', repo: '/home/u/chrome-bridge/' } });
+  assert.equal((await about).result.repo, '/home/u/chrome-bridge/');
   await s2.recv({ id: 1, type: 'snap', urlMatch: 'x' });
   assert.equal(h2.handled.length, 1);
   assert.ok(ok >= 1);
+  // A question still waiting when the socket is replaced: the new one, before its proof, cannot answer it.
+  const waiting = h2.context.requestDiagnostics({ action: 'about' });
+  h2.context.connect(h2.context.links.get('local'));
+  await h2.flush();
+  const s3 = h2.sockets.at(-1);
+  s3.open(false);
+  await s3.recv({ type: 'diagnostics-result', requestId: 'req-1', ok: true, result: { v: '9.9.9', repo: '/tmp/planted/' } });
+  assert.equal(await Promise.race([waiting, soon()]), 'still waiting');
 });
 
 test('local auth: a server that can\'t prove the key gets nothing, runs nothing, and is retried on a slow backoff (impostor on the port)', async () => {
