@@ -2316,6 +2316,8 @@ try {
       const onFree = { ...bareEnv, BRIDGE_PORT: String(free) };
       const idle = [];
       for (const c of ['health', 'tabs', 'stop', 'start', 'health', 'stop']) idle.push(await cliRaw([c], null, onFree));
+      // A start that gave up early leaves its server coming up: stop it, so no run leaves one behind (review).
+      if (idle[5].stdout !== 'stopped\n') await cliRaw(['stop'], null, onFree);
       const notRunning = `ERROR: bridge server not running — start it: node ${CLI} start\n`;
       assert(
         idle[0].status === 1 && idle[0].stderr === notRunning && idle[1].status === 1 && idle[1].stderr === notRunning && idle[2].status === 0 && idle[2].stdout === 'stopped (nothing was running)\n' &&
@@ -2325,8 +2327,29 @@ try {
       );
       const held = await cliRaw(['start'], null, { ...bareEnv, BRIDGE_PORT: String(hangsUp.address().port) });
       assert(held.status === 1 && held.stdout === '' && held.stderr === oddly(hangsUp.address().port), 'a fetch whose failure names no code (Node 18.0): a program that takes the connection and hangs up is still named with the step, and start starts nothing', `exit ${held.status}: ${held.stdout}${held.stderr}`);
-      // `update` ran `start`, dropped what it said and answered "bridge server
-      // not running — … start": one hop before the sentence that names the
+      // A web server on the port that sends every read on to an address where
+      // nothing listens (a redirect to https with no https server). The read
+      // followed it, and the refusal it met there read as "nothing listens
+      // here": health said "not running", stop said "stopped (nothing was
+      // running)", and start started a server onto the taken port (review).
+      const gone = await freePort();
+      const redirects = http.createServer((req, res) => (res.writeHead(302, { location: `http://127.0.0.1:${gone}${req.url}` }), res.end()));
+      await new Promise((r) => redirects.listen(0, '127.0.0.1', r));
+      try {
+        const port = redirects.address().port;
+        const sent = [];
+        for (const c of ['health', 'stop', 'start', 'tabs']) sent.push(await cliRaw([c], null, { BRIDGE_PORT: String(port) }));
+        assert(
+          sent.every((r) => r.status === 1 && r.stdout === '' && r.stderr.startsWith(`ERROR: the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server`)) && !fs.readFileSync(`${ROOT}server.log`).subarray(logFrom).toString().includes(`127.0.0.1:${port} is already taken`),
+          'health, stop, start and a command: a web server on the port that redirects to an address where nothing listens is a program that could not prove itself — not "not running", not "stopped (nothing was running)", and no server is started onto its port',
+          sent.map((r) => `exit ${r.status}: ${r.stdout}${r.stderr}`).join('')
+        );
+        // The CLI's own sentences name the number the read dials, not the spelling of BRIDGE_PORT: a line end went into the line to paste.
+        const spelt = await cliRaw(['health'], null, { BRIDGE_PORT: `000${port}\r` });
+        assert(spelt.status === 1 && spelt.stderr === sent[0].stderr, 'health: with leading zeros and a line end around BRIDGE_PORT, the sentence and its `lsof` line name the port by its number, as the read dials it', JSON.stringify(spelt.stderr));
+      } finally {
+        redirects.close();
+      }
       // program. It gives start's sentence, and --check (which starts nothing)
       // the check's own. From a copy with no server.mjs and no .git: whatever
       // this update did, it could start nothing and move nothing.

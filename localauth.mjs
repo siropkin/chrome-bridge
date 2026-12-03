@@ -283,13 +283,18 @@ export function portOf(text) {
 // could not start (P101). When the cause names no code, one plain connection
 // to the port says what fetch did not: its error becomes the cause (a refusal
 // is "nothing listens", one the system did not allow has its sentence), and a
-// connection that is made, or no word in a second, leaves the failure as it
-// was: a program is there.
+// connection that is made, or no word in 5 s, leaves the failure as it was: a
+// program is there. (The limit is the read's own, not a second: a system that
+// takes a second or two to say "refused" on its own address, as Windows is
+// said to, would never get to say it; a port that listens answers at once.)
+// Other failures name no code either, on every Node: an answer that is no
+// HTTP on Node 24, a redirect that leads nowhere. The look connects there and
+// changes nothing.
 const connectError = (host, port) =>
   new Promise((resolve) => {
     const socket = net.connect({ host, port });
     const done = (e) => (socket.destroy(), resolve(e));
-    socket.once('connect', () => done(null)).once('error', done).setTimeout(RECHECK_MS, () => done(null));
+    socket.once('connect', () => done(null)).once('error', done).setTimeout(AUTH_TIMEOUT_MS, () => done(null));
   });
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // The port: all that follows the host. "9333:8" is no port either: the URL
@@ -310,7 +315,10 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
     const limit = init.signal ? null : new AbortController();
     const timer = limit && setTimeout(() => limit.abort(), ms);
     try {
-      const r = await portFetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit.signal });
+      // No redirect is followed: a web server on the port that sent this read
+      // to an address where nothing listens read as a free port (the refusal
+      // was the second address's), so `start` started a server onto it (review).
+      const r = await portFetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit.signal, redirect: 'manual' });
       a = await r.json().catch((e) => {
         if (limit?.signal.aborted) throw e;
         return null;

@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget, versionNewer } from './drift.mjs';
-import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, portFetch, SEE_HOLDER, shellPath, stateDir } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
+import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, portFetch, portOf, SEE_HOLDER, shellPath, stateDir } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -19,7 +19,14 @@ const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, fil
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
-const PORT = process.env.BRIDGE_PORT || 9333;
+// The number, as every read dials it: a line end behind the value (a file with
+// Windows line ends) or leading zeros went into the sentences as typed, so the
+// `lsof` line to paste held a line end (review). One that is no port stays as
+// typed: the first read of the port says so.
+let PORT = process.env.BRIDGE_PORT || 9333;
+try {
+  PORT = portOf(PORT);
+} catch {}
 const BASE = `http://127.0.0.1:${PORT}`;
 let invocation = randomUUID();
 const diagnosticHeaders = () => ({
