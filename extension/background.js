@@ -3674,13 +3674,24 @@ const CHECK_RADIO_GUARD = `if (el.tagName === 'INPUT' && (el.type === 'checkbox'
 // is elementFromPoint that descends INTO same-origin frames (a cross-origin frame
 // is a wall, matching the "one frame line, not drivable" rule).
 const FRAME_SRC = `
+  // Where a frame's own viewport starts, in its parent's: the frame element's
+  // CONTENT corner, inside its border and padding (P76). Counted from the
+  // border corner, every point inside a frame with a 20 px border and 15 px
+  // of padding was 35 px up and left: a trusted click answered 'clicked' and
+  // landed beside the button, and shot --box drew its box beside it.
+  // ponytail: a frame under a CSS transform (scale, rotate) is not handled;
+  // DOMMatrix from the frame's computed transform if a page needs it.
+  const frameCorner = (f) => {
+    const r = f.getBoundingClientRect(), cs = f.ownerDocument.defaultView.getComputedStyle(f);
+    return [r.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0), r.top + f.clientTop + (parseFloat(cs.paddingTop) || 0)];
+  };
   const toTop = (el, x, y) => {
     let d = el.ownerDocument;
     while (d !== document) {
       const f = d.defaultView?.frameElement;
       if (!f) break;
-      const r = f.getBoundingClientRect();
-      x += r.left; y += r.top;
+      const [fx, fy] = frameCorner(f);
+      x += fx; y += fy;
       d = f.ownerDocument;
     }
     return [x, y];
@@ -3688,8 +3699,8 @@ const FRAME_SRC = `
   const pierceFromPoint = (x, y) => {
     let hit = document.elementFromPoint(x, y);
     while (hit && (hit.tagName === 'IFRAME' || hit.tagName === 'FRAME') && hit.contentDocument?.body) {
-      const r = hit.getBoundingClientRect();
-      x -= r.left; y -= r.top;
+      const [fx, fy] = frameCorner(hit);
+      x -= fx; y -= fy;
       hit = hit.contentDocument.elementFromPoint(x, y);
     }
     return hit;
@@ -4132,8 +4143,10 @@ const FIND_SRC = (scope, find) => `(async () => {
 // measure/grid: small evals that used to live in the CLI as page-JS strings
 // with a `label` back-channel for the pill — they're commands, so the source
 // lives here with every other page script and ACT_VERBS carries the label.
+// x and y are the window's, also for an element inside a same-origin frame
+// (toTop): what shot --crop takes. They were the frame's own until P76.
 const measureSrc = (sel) =>
-  `JSON.stringify((()=>{${DEEPQ}const s=${JSON.stringify(sel)};return s.startsWith('@') ? [mustQuery(s)] : deepAll(s, document);})().map(e=>{const r=e.getBoundingClientRect();const c=getComputedStyle(e);return{text:(e.textContent||'').trim().slice(0,30),x:Math.round(r.x),y:Math.round(r.y),w:Math.round(r.width),h:Math.round(r.height),display:c.display,alignItems:c.alignItems,justifyContent:c.justifyContent,textAlign:c.textAlign,gap:c.gap,padding:c.padding,margin:c.margin,border:c.border||(c.borderWidth+' '+c.borderStyle+' '+c.borderColor),radius:c.borderRadius,bg:c.backgroundColor,color:c.color,font:c.fontSize+'/'+c.fontWeight,family:c.fontFamily}}))`;
+  `JSON.stringify((()=>{${DEEPQ}${FRAME_SRC}const s=${JSON.stringify(sel)};return (s.startsWith('@') ? [mustQuery(s)] : deepAll(s, document)).map(e=>{const r=e.getBoundingClientRect();const [x,y]=toTop(e,r.x,r.y);const c=getComputedStyle(e);return{text:(e.textContent||'').trim().slice(0,30),x:Math.round(x),y:Math.round(y),w:Math.round(r.width),h:Math.round(r.height),display:c.display,alignItems:c.alignItems,justifyContent:c.justifyContent,textAlign:c.textAlign,gap:c.gap,padding:c.padding,margin:c.margin,border:c.border||(c.borderWidth+' '+c.borderStyle+' '+c.borderColor),radius:c.borderRadius,bg:c.backgroundColor,color:c.color,font:c.fontSize+'/'+c.fontWeight,family:c.fontFamily}});})())`;
 const GRID_SRC = `(()=>{const g=document.getElementById('bridge-grid');if(g){g.remove();return 'grid off'}const d=document.createElement('div');d.id='bridge-grid';d.style.cssText='position:fixed;inset:0;z-index:2147483647;pointer-events:none;background-image:repeating-linear-gradient(0deg,rgba(255,0,0,.25) 0 1px,transparent 1px 8px),repeating-linear-gradient(90deg,rgba(255,0,0,.25) 0 1px,transparent 1px 8px)';document.body.appendChild(d);return 'grid on'})()`;
 
 // perf: running animations grouped by what they animate. Anything but

@@ -919,6 +919,25 @@ test('a covered click still refuses, and names the way out when the cover can\'t
   assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, page), 'clear');
 });
 
+test('a point inside a frame is counted from the frame\'s content corner, inside its border and padding, both ways and through nested frames (P76: from the border corner a trusted click landed beside its button)', () => {
+  // One frame at 100,60 with a 20 px border and 15 px of padding: its own viewport starts at 135,95.
+  // A second one inside it, with no border and no padding, at 10,10 of the first.
+  const docOf = (frame, padding) => ({ body: {}, defaultView: { frameElement: frame, getComputedStyle: () => ({ paddingLeft: padding, paddingTop: padding }) }, elementFromPoint: (x, y) => ({ tagName: 'BUTTON', at: [x, y] }) });
+  const top = docOf(null, '15px'); // a document answers for the padding of the frame elements it holds
+  const outer = { tagName: 'IFRAME', clientLeft: 20, clientTop: 20, getBoundingClientRect: () => ({ left: 100, top: 60 }), ownerDocument: top };
+  outer.contentDocument = docOf(outer, '0px');
+  const inner = { tagName: 'IFRAME', clientLeft: 0, clientTop: 0, getBoundingClientRect: () => ({ left: 10, top: 10 }), ownerDocument: outer.contentDocument };
+  inner.contentDocument = docOf(inner, '0px');
+  top.elementFromPoint = () => outer;
+  const page = vm.createContext({ document: top, button: { ownerDocument: outer.contentDocument }, deep: { ownerDocument: inner.contentDocument } });
+  vm.runInContext(vm.runInContext('FRAME_SRC', loadWorker()) + '\nthis.toTop = toTop; this.pierceFromPoint = pierceFromPoint;', page);
+  assert.deepEqual([...page.toTop(page.button, 70, 42)], [205, 137], 'the middle of a button at 40,30 (60×24) in the frame');
+  assert.deepEqual(page.pierceFromPoint(205, 137).at, [70, 42], 'and the same point read back down is the button\'s middle');
+  outer.contentDocument.elementFromPoint = () => inner;
+  assert.deepEqual([...page.toTop(page.deep, 5, 5)], [150, 110]);
+  assert.deepEqual(page.pierceFromPoint(150, 110).at, [5, 5]);
+});
+
 const cdpActions = ['click', 'hover', 'drag', 'press', 'type', 'upload', 'chooser'];
 function cdpActionMessage(action, diff = true) {
   return {

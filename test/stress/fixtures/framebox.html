@@ -1,0 +1,32 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress framebox</title>
+<style>
+  html, body { margin: 0; background: #fff; }
+  /* content corner = 100 + 20 + 15, 60 + 20 + 15 = 135,95 */
+  #f { position: absolute; left: 100px; top: 60px; width: 300px; height: 160px; border: 20px solid #cfd8dc; padding: 15px; }
+  #out { position: absolute; left: 100px; top: 320px; }
+</style>
+</head>
+<body>
+  <!-- P76: a point inside a same-origin frame, in the top window's coordinates.
+       A frame's own viewport starts at its CONTENT corner: inside the border
+       and the padding. The button sits at 40,30 in the frame (60×24), so in
+       the window it is at 175,125 and its middle at 205,137. Counted from the
+       frame's border corner (the bug) the middle read 170,102: inside the
+       frame, 23 px above the button. Nothing here is red, so png.mjs can ask
+       for a box's red exactly where it must be. Every click is recorded: on
+       the button, or beside it. -->
+  <iframe id="f" srcdoc="<!doctype html><style>html, body { margin: 0; background: #fff; } #b { position: absolute; left: 40px; top: 30px; width: 60px; height: 24px; margin: 0; padding: 0; border: 0; background: #dde; font: 12px Arial, sans-serif; }</style><button id='b'>Inside</button>"></iframe>
+  <div id="out"></div>
+  <script>
+    window.__ev = [];
+    const rec = (s) => { window.__ev.push(s); document.getElementById('out').textContent = window.__ev.join(' '); };
+    document.getElementById('f').addEventListener('load', (e) =>
+      e.target.contentDocument.addEventListener('click', (ev) => rec((ev.target.id === 'b' ? 'button:' : 'beside:') + ev.isTrusted + '@' + ev.clientX + ',' + ev.clientY), true));
+  </script>
+</body>
+</html>

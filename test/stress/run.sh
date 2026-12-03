@@ -709,6 +709,25 @@ s_boxes() {
   "${CLI[@]}" doctor --profile "$P1" >"$L" 2>&1
   assert_ngrep "and leaves no debugger attached to it" "$L" 'csp.html'
   "${CLI[@]}" close "csp.html?x=boxes" --profile "$P1" >/dev/null 2>&1
+  # P76: a point inside a same-origin frame is counted from the frame's content
+  # corner. framebox.html's frame is at 100,60 with a 20 px border and 15 px of
+  # padding, and its button at 40,30 of the frame: 175,125 in the window, 60×24.
+  # Counted from the border corner everything was 35 px up and left: measure
+  # gave the frame's own 40,30, the trusted click answered "clicked" and landed
+  # beside the button, and the box was drawn beside it.
+  local B="framebox.html?x=boxes"
+  "${CLI[@]}" open "$FX/$B" --profile "$P1" >/dev/null 2>&1
+  front "$B" --profile "$P1"
+  "${CLI[@]}" measure "$B" '#b' --profile "$P1" >"$L" 2>/dev/null
+  assert_grep "measure inside a frame with a border answers in the window's coordinates" "$L" '^\[\{"text":"Inside","x":175,"y":125,"w":60,"h":24,'
+  "${CLI[@]}" click "$B" '#b' --trusted --profile "$P1" >"$L" 2>&1
+  r=$("${CLI[@]}" eval "$B" 'window.__ev.join(" ")' --profile "$P1" 2>/dev/null)
+  [ "$r" = "button:true@70,42" ] && ok "a trusted click inside a frame with a border lands on the button's middle" || bad "a trusted click inside a frame with a border lands on the button's middle (the page recorded: ${r:-nothing}; the click answered: $(head -1 "$L" | cut -c1-120))"
+  W=$("${CLI[@]}" eval "$B" 'innerWidth' --profile "$P1" 2>/dev/null)
+  "${CLI[@]}" shot "$B" "$OUT/box-frame.png" --max 0 --box '#b' --profile "$P1" >"$L" 2>&1
+  assert_grep "a box inside a frame names its element" "$L" '^boxed: 1 button "Inside"$'
+  pxok "a box inside a frame with a border is drawn around the element, not 35 px up and left of it" "$OUT/box-frame.png" "$W" red@169,137 red@241,137 red@205,119 red@205,155 clear@205,137 clear@134,102 clear@170,84 clear@206,102
+  "${CLI[@]}" close "$B" --profile "$P1" >/dev/null 2>&1
 }
 
 s_perf() {
@@ -1648,7 +1667,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html framebox.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue
