@@ -924,6 +924,11 @@ async function runCommand(cmdName, args) {
       try {
         h = await (await bridgeFetch(BASE, '/health')).json();
       } catch (e) {
+        // A port this program could not ask (a sandbox, a BRIDGE_PORT that is no
+        // port): no program on the port can cause that, so it holds nothing up,
+        // and going on deleted the bridge under a server that ran on, with a
+        // step ("run the command where…") for a command that was gone (review).
+        if (e?.code === 'blocked' || e?.code === 'badport') fail(e.message);
         if (e instanceof LocalAuthError)
           kept.push(
             e.code === 'unverified'

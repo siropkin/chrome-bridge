@@ -2316,14 +2316,55 @@ try {
     } finally {
       for (const srv of [hangsUp, noHttp, resets]) srv.close();
     }
-    // A connection that was never made says nothing about the port: a sandbox
-    // that allows no network fails `connect` with EPERM, and "a program holds
-    // the port … quit it" would send the reader to quit a healthy bridge. It
-    // reads as before (a preload stands in for the sandbox).
+    // A connection this program could not make says nothing about the port: a
+    // sandbox that allows no network fails `connect` with EPERM against a
+    // healthy server. Never "a program holds the port … quit it" (P91), and
+    // never "bridge server not running — start it" either (P96): `stop` said
+    // "stopped (nothing was running)" there and `start` went on to start a
+    // second server. A preload stands in for the sandbox, so every platform runs it.
     const sandbox = scratchFile('no-network.cjs');
-    fs.writeFileSync(sandbox, `globalThis.fetch = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect EPERM 127.0.0.1'), { code: 'EPERM', syscall: 'connect' }) }); };\n`);
-    const boxed = await cliRaw(['health'], null, { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${sandbox.replace(/\\/g, '/')}"`.trim() });
-    assert(boxed.status === 1 && !/holds the port|quit it/.test(boxed.stderr) && boxed.stderr.includes('bridge server not running'), 'health: a connection this program was not allowed to make (a sandbox with no network) is not read as a program on the port', boxed.stdout + boxed.stderr);
+    fs.writeFileSync(sandbox, `globalThis.fetch = async () => { const code = process.env.NO_CONNECT || 'EPERM'; throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ' + code + ' 127.0.0.1'), { code, syscall: 'connect' }) }); };\n`);
+    const boxEnv = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${sandbox.replace(/\\/g, '/')}"`.trim() };
+    const notAllowed = `this program is not allowed to connect to 127.0.0.1:${PORT} (EPERM), so the bridge server was not asked — it may be running. Next: run the command where local connections are allowed (outside the sandbox, or with 127.0.0.1:${PORT} allowed in it)`;
+    const boxed = [];
+    for (const args of [['health'], ['stop'], ['start'], ['profiles'], ['tabs']]) boxed.push(await cliRaw(args, null, boxEnv));
+    assert(
+      boxed.every((r) => r.status === 1 && r.stdout === '' && r.stderr.trim() === `ERROR: ${notAllowed}`) && JSON.parse((await cli('health')).stdout).ok === true,
+      'a connection this program was not allowed to make (a sandbox with no local network) gets its own sentence from health, stop, start and a command: not "not running — start it", not "stopped", not "a program holds the port … quit it", and the server runs on',
+      boxed.map((r) => r.status + ' ' + r.stdout + r.stderr).join(' | ')
+    );
+    // Any other failure to connect that is no refusal (a Linux sandbox with no network of its own): the same, in its own verb.
+    const unreachable = await cliRaw(['stop'], null, { ...boxEnv, NO_CONNECT: 'ENETUNREACH' });
+    const refusedOne = await cliRaw(['health'], null, { ...boxEnv, NO_CONNECT: 'ECONNREFUSED' });
+    assert(
+      unreachable.status === 1 && unreachable.stdout === '' && unreachable.stderr.includes(`this program could not connect to 127.0.0.1:${PORT} (ENETUNREACH), so the bridge server was not asked — it may be running.`) && refusedOne.status === 1 && refusedOne.stderr.includes('bridge server not running — start it'),
+      'a connection that failed for another reason than a refusal says so too, and only a refused one is "not running"',
+      unreachable.stdout + unreachable.stderr + refusedOne.stderr
+    );
+    // The real thing, where this computer has it (macOS) and this run is not inside a sandbox itself.
+    const deny = ['-p', '(version 1)(allow default)(deny network*)'];
+    if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec') && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0) {
+      const real = await new Promise((resolve) => {
+        const p = spawn('/usr/bin/sandbox-exec', [...deny, process.execPath, `${ROOT}/cli.mjs`, 'stop'], { env });
+        let out = '';
+        p.stdout.on('data', (c) => (out += c));
+        p.stderr.on('data', (c) => (out += c));
+        p.on('close', (status) => resolve({ status, out }));
+      });
+      assert(real.status === 1 && real.out.trim() === `ERROR: ${notAllowed}` && JSON.parse((await cli('health')).stdout).ok === true, 'stop inside a real sandbox with no network (sandbox-exec) says it was not allowed to connect, and stops nothing', real.out);
+    }
+    // A port that is no port: nothing was asked, so nothing is "not running" or "stopped".
+    const noPort = [];
+    for (const [args, port] of [[['health'], '99999'], [['stop'], '99999'], [['start'], '0'], [['tabs'], 'abc'], [['stop'], `${PORT}:8`], [['health'], `${PORT} `]]) noPort.push({ port, ...(await cliRaw(args, null, { BRIDGE_PORT: port })) });
+    // What the URL takes for this port still is this port: leading zeros, a line end behind it (a value out of a file with Windows line ends).
+    const spelled = [];
+    for (const port of [`000${PORT}`, `${PORT}\r`]) spelled.push(await cliRaw(['health'], null, { BRIDGE_PORT: port }));
+    assert(
+      noPort.every((r) => r.status === 1 && r.stdout === '' && r.stderr.trim() === `ERROR: ${JSON.stringify(r.port)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`),
+      'a BRIDGE_PORT that is no port number gets its own words from health, stop, start and a command (99999, 0, abc, 9333:8, a space behind it)',
+      noPort.map((r) => r.status + ' ' + r.stdout + r.stderr).join(' | ')
+    );
+    assert(spelled.every((r) => r.stdout.startsWith('{"ok":true')), 'a BRIDGE_PORT the URL reads as this port (leading zeros, a line end behind it) reaches the server as before', spelled.map((r) => r.stdout + r.stderr).join(' | '));
     // The setup texts tell their reader to look for "Next: see who holds the
     // port …" at the end of a refusal: every sentence that names that step
     // leads to it so (the one for a key other users can read did not). And
@@ -3349,6 +3390,9 @@ try {
         const u = (...a) => spawnSync(process.execPath, [join(plain, 'cli.mjs'), 'uninstall', ...a], { encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home, BRIDGE_STATE_DIR: lonely, BRIDGE_PORT: '1' } });
         const d = u();
         assert(d.status === 0 && d.stdout.includes(`remove the local key folder ${lonely}`) && fs.existsSync(join(lonely, 'key')), 'uninstall (dry run): lists the key folder when no other existing checkout uses it', d.stdout + d.stderr);
+        // A port it can't ask (P96): nothing is listed and nothing removed, with or without --yes — it went on and deleted the bridge under a server that might run on.
+        const noAsk = ['', '--yes'].map((flag) => spawnSync(process.execPath, [join(plain, 'cli.mjs'), 'uninstall', ...(flag ? [flag] : [])], { encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home, BRIDGE_STATE_DIR: lonely, BRIDGE_PORT: '99999' } }));
+        assert(noAsk.every((r) => r.status === 1 && r.stdout === '' && r.stderr.includes('"99999" is no port number')) && fs.existsSync(join(plain, 'cli.mjs')) && fs.existsSync(join(lonely, 'key')), 'uninstall: a port that can\'t be asked stops it before anything is listed or removed, --yes too', noAsk.map((r) => r.status + r.stdout + r.stderr).join(' | '));
         // Chrome's pointers to its helper live OUTSIDE the key folder: the last
         // checkout's uninstall removes them too, never another program's.
         const lonelyCopy = join(tmpU, 'chrome-bridge-lonely');

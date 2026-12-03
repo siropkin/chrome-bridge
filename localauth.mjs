@@ -78,7 +78,7 @@ export const SEE_HOLDER = (port) =>
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable'
+    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable' | 'blocked' (this program could not make the connection: nothing is known about the port) | 'badport'
   }
 }
 
@@ -226,10 +226,14 @@ export async function portFetch(url, init) {
 
 // Client side: fetch(base + path, init), signed — and only after the server
 // proved it holds this user's key. Of the read that asks for the proof, a
-// failure passes unchanged when no connection was made: a refused one, which
-// means nothing listens on the port, and one this program was not allowed to
-// make or could not address (a sandbox with no network, a port that is no
-// number), which says nothing about the port. Every other one is a program on
+// failure passes unchanged when the connection was refused: nothing listens
+// on the port, and every caller reads that as "not running". A connection
+// this program could not make for another reason says nothing about the port:
+// a sandbox with no local network fails `connect` with EPERM against a healthy
+// server, and "bridge server not running — start it" sent an agent to start a
+// second one, while `stop` said "stopped (nothing was running)" (P96). That
+// one, and a port that is no port number, are a LocalAuthError with their own
+// words. Every other failure is a program on
 // the port, and a LocalAuthError with the step (P91): one that took the
 // connection and hung up, or is not a web server, read as "nothing there", so
 // `health` said "not running", `stop` said "stopped (nothing was running)" and
@@ -237,7 +241,13 @@ export async function portFetch(url, init) {
 // request after the proof passes unchanged too: that server proved itself.
 // (A reset can carry the name of the connect call, on Node 24 after the error
 // above: that one is the program's doing.)
-const neverConnected = (e) => e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL' || (e?.cause?.syscall === 'connect' && e.cause.code !== 'ECONNRESET');
+// (A host with two addresses, such as localhost, fails with one error for all
+// tries: the name of the call is on each of them, not on the whole.)
+const neverConnected = (e) =>
+  e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL' || ((e?.cause?.syscall === 'connect' || (e?.cause?.errors?.length > 0 && e.cause.errors.every((x) => x?.syscall === 'connect'))) && e.cause.code !== 'ECONNRESET');
+// Of those, the one that says "nothing listens there". (An address that is no
+// URL passes too: the port is checked before, so that is a caller's own host.)
+const refused = (e) => e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL';
 // This user's own server drops a connection too, for a moment while it exits
 // (`stop`, then `start` right behind it: the connection lands on a process
 // that is going away). So the read asks again, twice: the port of a server
@@ -249,11 +259,18 @@ const HANGUP_PAUSE_MS = 150;
 // reason: a server that left refuses it, a program that never answers does not.
 const RECHECK_MS = 1000;
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
-  const where = base.replace(/^https?:\/\//, '');
-  const port = where.split(':')[1] || 9333;
-  // The number, as the server reads its own: the URL drops a tab or a line end
-  // from the value, and the nonce would keep it.
-  const cn = portNonce(Number(port));
+  // The port: all that follows the host, as the URL reads it (it drops a tab or
+  // a line end, and 019521 dials 19521). "9333:8" is no port either: the URL
+  // did not parse, and that read as "not running" (review).
+  const named = base.replace(/^https?:\/\//, '');
+  const at = named.indexOf(':');
+  const said = at < 0 ? '' : named.slice(at + 1).replace(/[\t\r\n]/g, '');
+  const port = /^\d+$/.test(said) ? Number(said) : NaN;
+  if (!(port >= 1 && port <= 65535))
+    throw new LocalAuthError('badport', `${JSON.stringify(said)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`);
+  const where = `${named.slice(0, at)}:${port}`;
+  // The nonce names the number, as the server reads its own, not the spelling of BRIDGE_PORT.
+  const cn = portNonce(port);
   const next = `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`;
   let a;
   for (let hangups = 0, ms = AUTH_TIMEOUT_MS; ; ) {
@@ -274,7 +291,20 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       if (limit?.signal.aborted) {
         if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);
         ms = RECHECK_MS;
-      } else if (init.signal?.aborted || neverConnected(e)) throw e;
+      } else if (init.signal?.aborted || refused(e)) throw e;
+      else if (neverConnected(e)) {
+        const code = e.cause.code;
+        // EPERM, EACCES: the system said no (macOS's sandbox, measured on Node 18 to 24).
+        // Any other: no way to the address from here, and why is a guess (a
+        // sandbox whose loopback is down; not measured). A sandbox with a
+        // loopback of its own that is up refuses like a free port: that one
+        // can't be told apart here, and still reads "not running".
+        const denied = code === 'EPERM' || code === 'EACCES';
+        throw new LocalAuthError(
+          'blocked',
+          `this program ${denied ? 'is not allowed to' : 'could not'} connect to ${where} (${code}), so the bridge server was not asked — it may be running. Next: run the command where local connections ${denied ? 'are allowed (outside the sandbox' : 'work (if this is a sandbox: outside it'}, or with ${where} allowed in it)`
+        );
+      }
       else if (hangups++ < HANGUP_RETRIES) await new Promise((r) => setTimeout(r, HANGUP_PAUSE_MS));
       else throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer like a chrome-bridge server (it closed the connection, or it is not a web server), ${next}`);
     } finally {
