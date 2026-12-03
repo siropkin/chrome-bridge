@@ -33,7 +33,8 @@ store_hint() { [[ $body =~ $STORE ]] && echo "  Chrome Web Store extension: run 
 
 if ! out=$(node cli.mjs start 2>&1); then
   # start's own sentence: it names who holds the port, or the log, and the next step.
-  echo "✗ server did not start — ${out##*ERROR: }"
+  out=${out##*ERROR: }
+  echo "✗ server did not start — ${out#the server did not start: }"
   echo "  once that is fixed, re-run ./install.sh (it starts the server)"
   exit 1
 elif [[ $out == *"already running"* ]]; then

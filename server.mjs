@@ -81,7 +81,7 @@ try {
   ensureKey();
   registerCheckout(REPO_DIR);
 } catch (e) {
-  console.error(`[bridge] can't use the local key folder ${stateDir()}: ${e.message}`);
+  console.error(`[bridge] this server did not start: it can't use the local key folder ${stateDir()} (${e.message}). Next: give this user that folder to write in, then run node ${CLI} start`); // "this server did not start: " is what `start` relays a line by
   process.exit(1);
 }
 const refuseUnsigned = (res) => {
@@ -1063,7 +1063,7 @@ server.on('upgrade', (req, socket) => {
 // 5 s for it (P103). One line, which `start` relays.
 server.on('error', (e) => {
   if (e?.code === 'EACCES') {
-    console.error(`[bridge] this server did not start: this account may not listen on 127.0.0.1:${PORT} (the system said EACCES). Next: ${PORT === 9333 ? 'allow this account to listen there (the extension connects to 9333 only)' : 'set BRIDGE_PORT to a port from 1024 to 65535, or unset it for 9333'}, then run node ${CLI} start`);
+    console.error(`[bridge] this server did not start: this account may not listen on 127.0.0.1:${PORT} (the system said EACCES). Next: ${PORT === 9333 ? 'allow this account to listen there (the extension connects to 9333 only)' : `set BRIDGE_PORT to ${PORT < 1024 ? 'a port from 1024 to 65535' : 'another port'}, or unset it for 9333`}, then run node ${CLI} start`); // 1024 and up: Windows says EACCES for a port in a range it has set aside
     process.exit(1);
   }
   if (e?.code !== 'EADDRINUSE') throw e;

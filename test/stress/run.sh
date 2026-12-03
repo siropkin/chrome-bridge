@@ -1421,7 +1421,7 @@ s_type() {
   for _ in 1 2 3 4 5; do "${CLI[@]}" paste "x=paste" '#plain' --profile "$P1" -- "$said" >>"$OUT/type-paste-plain.log" 2>&1; done
   "${CLI[@]}" eval "x=paste" "(document.getElementById('plain').textContent.split('$said').length - 1) + ' times, setTimeout ' + (/native code/.test(String(setTimeout)) ? 'is the page\'s own' : 'was left replaced')" --profile "$P1" >>"$OUT/type-paste-plain.log" 2>&1
   local plain_ms
-  plain_ms=$("${CLI[@]}" history -n 40 2>/dev/null | sed -nE 's/.* paste x=paste .*#plain · ok ([0-9.]+)s$/\1/p' | tail -5 | awk '{ s += $1; n++ } END { printf "%d pastes in %d ms", n, s * 1000 }')
+  plain_ms=$("${CLI[@]}" history "x=paste" -n 40 2>/dev/null | sed -nE 's/.* paste x=paste .*#plain · ok ([0-9.]+)s$/\1/p' | tail -5 | awk '{ s += $1; n++ } END { printf "%d pastes in %d ms", n, s * 1000 }')
   echo "$plain_ms" >>"$OUT/type-paste-plain.log"
   [ "$(grep -c '^pasted 56 chars into #plain$' "$OUT/type-paste-plain.log")" = 5 ] && grep -q "^5 times, setTimeout is the page's own$" "$OUT/type-paste-plain.log" && ok "five pastes into a plain editable box land once each, and the page has its own setTimeout back" || bad "five pastes into a plain editable box land once each, and the page has its own setTimeout back (see out/type-paste-plain.log: $(tail -2 "$OUT/type-paste-plain.log" | tr '\n' ' '))"
   case "$plain_ms" in
@@ -1451,6 +1451,15 @@ s_type() {
   "${CLI[@]}" eval "x=shadow" "inner('next').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "x=shadow" '#name' --profile "$P1" >"$OUT/type-shadow-click.log" 2>&1
   assert_grep "a click that moves the focus inside one component is an effect" "$OUT/type-shadow-click.log" '^clicked #name$'
+  # The click's own focus() on a component that delegates focus lands on the
+  # button inside it: that is not the page answering.
+  "${CLI[@]}" click "x=shadow" '#dead' --profile "$P1" >"$OUT/type-shadow-dead.log" 2>&1
+  assert_grep "a click on a component that does nothing still says so" "$OUT/type-shadow-dead.log" '^clicked #dead — no observable page effect'
+  # A field in a shadow root that is replaced on its first letter: type goes on in the new one.
+  "${CLI[@]}" type "x=shadow" '#swap' --profile "$P1" -- "abc" >"$OUT/type-shadow-swap.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "inner('swap').value" --profile "$P1" >>"$OUT/type-shadow-swap.log" 2>&1
+  assert_grep "type follows the caret into a field replaced inside a shadow root" "$OUT/type-shadow-swap.log" '^typed 3 chars into #swap$'
+  assert_grep "and the new field holds all of it" "$OUT/type-shadow-swap.log" '^abc$'
   "${CLI[@]}" close "x=shadow" --profile "$P1" >/dev/null 2>&1
 }
 

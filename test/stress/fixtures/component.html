@@ -13,16 +13,28 @@
      own listeners run.</p>
   <input id="outside" aria-label="Outside the component">
   <my-field></my-field>
+  <my-button id="dead"></my-button>
   <script>
     customElements.define('my-field', class extends HTMLElement {
       constructor() {
         super();
         const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
-        root.innerHTML = '<input id="name" aria-label="Name"><input id="next" aria-label="Next"><div id="note" contenteditable="true" aria-label="Note" style="min-height:1.4em;border:1px solid #999"></div><p id="keys"></p>';
+        root.innerHTML = '<input id="name" aria-label="Name"><input id="next" aria-label="Next"><input id="swap" aria-label="Swap"><div id="note" contenteditable="true" aria-label="Note" style="min-height:1.4em;border:1px solid #999"></div><p id="keys"></p>';
         // The field's own listeners: every key it gets is written down, and Enter in
         // #name moves the focus to #next (the host stays document.activeElement).
         for (const id of ['name', 'note']) root.getElementById(id).addEventListener('keydown', (e) => { root.getElementById('keys').textContent += id + ':' + e.key + ' '; });
         root.getElementById('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') root.getElementById('next').focus(); });
+        // #swap is replaced by a new input on its first letter, and the caret moves
+        // to the new one (a framework that re-renders the field it is typing in).
+        root.getElementById('swap').addEventListener('input', (e) => { const fresh = e.target.cloneNode(); fresh.value = e.target.value; e.target.replaceWith(fresh); fresh.focus(); }, { once: true });
+      }
+    });
+    // A design system's button: the host passes the focus to the real <button>
+    // inside it. Nothing listens here, so a click on it changes nothing.
+    customElements.define('my-button', class extends HTMLElement {
+      constructor() {
+        super();
+        this.attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<button>Does nothing</button>';
       }
     });
     window.inner = (id) => document.querySelector('my-field').shadowRoot.getElementById(id);

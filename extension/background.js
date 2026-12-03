@@ -1452,7 +1452,7 @@ async function cloudPollPairing() {
   cloudPolling = true;
   try {
     while (cloudCfg.pairing && Date.now() < cloudCfg.pairing.expires) {
-      await new Promise((r) => setTimeout(r, cloudCfg.pairing.interval * 1000));
+      await new Promise((r) => setTimeout(r, hubSeconds(cloudCfg.pairing.interval, 3, 60) * 1000)); // held here too: a pairing stored by 1.36.64 or older holds the hub's number as it came
       const p = cloudCfg.pairing;
       if (!p) return;
       let reply;
@@ -4005,8 +4005,11 @@ const clickSrc = (target, dbl) => `(async () => {
   // button read as clean 'clicked' purely because focus moved onto it (#50,
   // Gmail's Search button). Focus still counts when it lands ELSEWHERE (an
   // app handler ran) or when el takes text: there focus IS the click's job.
+  // On el is also inside el's own shadow tree: focus() on a component that
+  // delegates focus lands on the button inside it.
   const ae = focusNow();
-  const focusEffect = ae !== f0 && (ae !== el || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
+  const onEl = (a) => { for (; a; a = a.getRootNode?.().host) if (a === el) return true; return false; };
+  const focusEffect = ae !== f0 && (!onEl(ae) || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
   // A handler that swaps views hides the one el sits in: the mutations are
   // attributes on an ancestor and a sibling, which the filter above skips,
   // and focus falls back to <body>, where it was. The target no longer being
@@ -4243,14 +4246,38 @@ const pasteSrc = (target, value, html) => `(async () => {
   // whole one (P98, measured; 1 ms on 1.36.55). So the timers the page sets
   // while the paste runs are counted, and only a page that set one is waited
   // for. A timer of 0 runs at once in a background tab too (measured, Chrome
-  // 158), and one turn of those is always waited. A page that kept its own
-  // setTimeout from before, or adds the text some other way later, is not seen.
+  // 158), and two turns of those are always waited: a handler that gets to
+  // its timer of 0 through a promise or a MutationObserver sets it after the
+  // first of them. A page that kept its own setTimeout from before, or adds
+  // the text some other way later, is not seen.
+  // Counted on the field's window and on this script's own: an editor whose
+  // box is in a same-origin frame may have its code in the page around it.
+  // The count is a strict function that passes "this" on as it came: a plain
+  // setTimeout(f) in a frame's code has none, and a function of this window
+  // that filled it in set the frame's timer on this window, where the
+  // frame's clearTimeout no longer found it.
   let later = 0;
-  const timeout = W.setTimeout;
-  const counting = function (fn, ms) { if (ms >= 1) later++; return timeout.apply(this || W, arguments); };
+  const own = [W.setTimeout, window.setTimeout];
+  const undo = [...new Set([W, window])].map((win) => {
+    const real = win.setTimeout;
+    const counting = function (fn, ms) { 'use strict'; if (ms >= 1) later++; return real.apply(this, arguments); };
+    try { win.setTimeout = counting; } catch {}
+    // Two pastes on one tab at once: the second one wrapped this one's count,
+    // so what goes back is the first function down the line that is nobody's count.
+    return () => {
+      counting.over = real;
+      if (win.setTimeout !== counting) return;
+      let back = real;
+      while (back.over) back = back.over;
+      win.setTimeout = back;
+    };
+  });
+  // The wait is on the field's window, behind the page's own timers there. A
+  // frame that its paste handler took out of the page runs no timer any more
+  // (paste then had no answer): this script's window does.
+  const turn = (ms) => new Promise((r) => (el.ownerDocument.defaultView === W ? own[0].call(W, r, ms) : own[1].call(window, r, ms)));
   let handled = false;
   try {
-    try { W.setTimeout = counting; } catch {}
     // A handler that put the text in itself and cancelled nothing has still
     // taken the paste: a second insert would double it.
     const cancelled = !el.dispatchEvent(ev);
@@ -4266,12 +4293,12 @@ const pasteSrc = (target, value, html) => `(async () => {
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
     }
-    // What the handlers left for the next turn (a promise, a timer of 0) runs before this.
-    if (ce && !handled) await new Promise((r) => timeout.call(W, r, 0));
+    // What the handlers left for the next turn (a promise, a timer of 0, a timer of 0 set after a promise) runs before the second of these.
+    if (ce && !handled) for (let i = 0; i < 2; i++) await turn(0);
   } finally {
-    if (W.setTimeout === counting) W.setTimeout = timeout;
+    for (const back of undo) back();
   }
-  if (ce && !handled && later) await new Promise((r) => timeout.call(W, r, 30));
+  if (ce && !handled && later) await turn(30);
   const copies = gained(read());
   // The step is what worked in the chat box this was found in. It names what
   // type --trusted does with a line break, and type's own limit: a doubled

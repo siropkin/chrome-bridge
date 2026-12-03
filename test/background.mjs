@@ -928,7 +928,8 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
 // P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
 // hidden box, a composer that looks for pictures): the stress suite's type
 // section, fixtures/composer.html.
-function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => { el.textContent = el.textContent.replace(picked, '') + text; } } = {}) {
+// top: the window the script runs in, when the field is in a same-origin frame of it (else the field's own window).
+function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => { el.textContent = el.textContent.replace(picked, '') + text; }, top } = {}) {
   const worker = vm.createContext({ DEEPQ: '' });
   vm.runInContext(source.slice(source.indexOf('// Real-paste semantics'), source.indexOf('// snap --find: Nano-picked shortlist.')) + '\nglobalThis.pasteSrc = pasteSrc;', worker);
   const calls = [];
@@ -948,9 +949,9 @@ function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => 
   const getSelection = () => (picked ? { rangeCount: 1, anchorNode: el, getRangeAt: () => ({ toString: () => picked }) } : { rangeCount: 0 });
   // The page's own setTimeout: its handlers call this one, and every delay asked of it is kept (P98).
   const timers = [];
-  const view = { DataTransfer, ClipboardEvent, getSelection, setTimeout: (fn, ms) => { timers.push(ms); return setTimeout(fn, ms); } };
+  const view = { DataTransfer, ClipboardEvent, getSelection, setTimeout: (fn, ms) => { timers.push(ms); return view.gone ? 0 : setTimeout(fn, ms); } }; // gone: a frame taken out of the page runs no timer
   el.ownerDocument = { defaultView: view, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
-  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout: () => { throw new Error('the script waits on the field\'s own window, not on the one it runs in'); } });
+  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, window: top || view, setTimeout: () => { throw new Error('the script waits on the field\'s own window, not on the one it runs in'); } });
   return { el, calls, page, view, timers, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
 }
 
@@ -1021,12 +1022,12 @@ test('paste waits for the page\'s timers only when the page set one while the pa
   const plain = pasteBox();
   const mine = plain.view.setTimeout;
   assert.equal(await plain.paste(said), 'pasted 19 chars into #box');
-  assert.deepEqual(plain.timers, [0], 'one turn of timers that run at once, and no timer of 30 ms');
+  assert.deepEqual(plain.timers, [0, 0], 'two turns of timers that run at once, and no timer of 30 ms');
   assert.equal(plain.view.setTimeout, mine, 'the page has its own setTimeout back');
   // A handler that adds the text 1 ms later, as Quill 1 reads its hidden box: that one is waited for, and seen.
   const slow = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); el.ownerDocument.defaultView.setTimeout(() => { el.textContent += text; }, 1); });
   assert.match(await slow.paste(said), /^pasted 19 chars into #box — ⚠ the field now holds this text 2 times: /);
-  assert.deepEqual(slow.timers, [1, 0, 30]);
+  assert.deepEqual(slow.timers, [1, 0, 0, 30]);
   assert.equal(slow.el.textContent, 'Hi. ' + said + said);
   // The same when the timer is set a turn later (after a promise), and when it is set as the bridge's own insert lands (an input listener).
   const afterPromise = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); Promise.resolve().then(() => el.ownerDocument.defaultView.setTimeout(() => { el.textContent += text; }, 5)); });
@@ -1052,6 +1053,35 @@ test('paste waits for the page\'s timers only when the page set one while the pa
   field.page.InputEvent = class {}; field.page.Event = class {};
   assert.equal(await field.paste(said), 'pasted 19 chars into #box');
   assert.deepEqual([field.el.value, field.timers], [said, []]);
+});
+
+test('paste counts the page\'s timers without changing whose they are, sees a timer of 0 set after a promise and one set by the page around a frame, answers when the frame is gone, and two pastes at once leave the page its setTimeout (the reviews of P98)', async () => {
+  const said = 'Dinner is at seven.';
+  const adds = (set) => (ev, el) => { const text = ev.clipboardData.getData('text/plain'); set(el)(() => { el.textContent += text; }); };
+  // A plain setTimeout(f, 1) in a frame's code has no "this", and gets none from the count: a count that
+  // filled in its own window set the frame's timer there, and the frame's clearTimeout no longer found it.
+  const bare = pasteBox((ev, el) => { const set = el.ownerDocument.defaultView.setTimeout; set(() => {}, 1); });
+  const whose = [], first = bare.view.setTimeout;
+  bare.view.setTimeout = function (fn, ms) { whose.push(this); return first(fn, ms); };
+  await bare.paste(said);
+  assert.deepEqual([whose[0], whose.length > 1 && whose.slice(1).every((w) => w === bare.view)], [undefined, true], 'the page\'s call arrives as the page made it; the ones after it are the script\'s own waits, on the field\'s window');
+  // A handler that gets to its timer of 0 through a promise sets it after the script's first turn of 0.
+  const afterPromise = pasteBox(adds((el) => (fn) => Promise.resolve().then(() => el.ownerDocument.defaultView.setTimeout(fn, 0))));
+  assert.match(await afterPromise.paste(said), /⚠ the field now holds this text 2 times/);
+  // The box in a same-origin frame, the editor's code in the page around it: that page's timer counts too.
+  const topTimers = [];
+  const top = { setTimeout: (fn, ms) => { topTimers.push(ms); return setTimeout(fn, ms); } };
+  const topsOwn = top.setTimeout;
+  const around = pasteBox(adds(() => (fn) => top.setTimeout(fn, 5)), { top });
+  assert.match(await around.paste(said), /⚠ the field now holds this text 2 times/);
+  assert.deepEqual([top.setTimeout === topsOwn, around.timers, topTimers], [true, [0, 0, 30], [5]], 'both windows have their setTimeout back, and the waits were on the field\'s window');
+  // A paste handler that takes the frame out of the page: its window runs no timer again, and the script waits on its own.
+  const gone = pasteBox((ev, el) => { el.ownerDocument.defaultView.gone = true; el.ownerDocument.defaultView = null; }, { top });
+  assert.equal(await Promise.race([gone.paste(said), new Promise((r) => setTimeout(() => r('no answer in 300 ms'), 300))]), 'pasted 19 chars into #box');
+  // Two pastes on one tab at once: the second wraps the first one's count, and each puts back what is under its own.
+  const two = pasteBox(), theirs = two.view.setTimeout;
+  await Promise.all([two.paste(said), two.paste(said)]);
+  assert.equal(two.view.setTimeout, theirs, 'the page has its own setTimeout back, not the first paste\'s count');
 });
 
 test('a covered click still refuses, and names the way out when the cover can\'t be closed: the click from the page as a line that reaches the target, then a reload with what it costs (P62, P79: it said querySelector(\'<css>\'), which an agent with an @ref can\'t fill in and which stops at a shadow root and at a frame)', () => {
@@ -3619,6 +3649,13 @@ test('cloud: a pairing\'s two numbers from the hub are held to a range: 1 to 60 
     // The poll loop asks for that wait, and for no other: never 0, never "not a number".
     assert.deepEqual(h.timers.map((t) => t.ms).filter((ms) => !(ms >= 1000)), [], `no timer shorter than a second for ${JSON.stringify(sent)}`);
     assert.ok(h.timers.some((t) => t.ms === interval * 1000), `the first poll waits ${interval} s`);
+  }
+  // A pairing that 1.36.64 or older stored holds the hub's number as it came: the wait is held where it is used too.
+  for (const [stored, ms] of [['fast', 3000], [0, 1000], [1e9, 60000]]) {
+    const { h, polled } = await hubPair({ ...HUB_GOOD, pollToken: 'pt', interval: 3, expiresIn: 300 }, { status: 'pending' });
+    vm.runInContext(`cloudCfg.pairing.interval = ${JSON.stringify(stored)}`, h.context);
+    await polled();
+    assert.equal(h.timers.at(-1).ms, ms, `a stored interval of ${JSON.stringify(stored)} waits ${ms} ms`);
   }
 });
 

@@ -2463,6 +2463,29 @@ try {
       const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1 (the system said EACCES). Next: set BRIDGE_PORT to a port from 1024 to 65535, or unset it for 9333, then run node ${CLI} start\n`;
       assert(low.status === 1 && low.out === '' && low.err === `[bridge] ${lowWords('this server')}`, 'server: a port this account may not listen on (1) ends the server with one line and the step, no stack', `exit ${low.status}: ${low.out}${low.err.slice(0, 400)}`);
       assert(lowStart.status === 1 && lowStart.stdout === '' && lowStart.stderr === `ERROR: ${lowWords('the server')}` && lowStart.ms < 4500, 'start: a server that gives up is relayed at once, in the server\'s words — not "did not come up in 5s" after the 5 s', `${lowStart.ms} ms, exit ${lowStart.status}: ${lowStart.stdout}${lowStart.stderr}`);
+      // install.sh puts its own "server did not start" in front: the relayed line's same words are not said twice.
+      const lowInstall = await new Promise((resolve) => {
+        const p = spawn('bash', [`${ROOT}install.sh`], { env: { ...env, BRIDGE_PORT: '1' } });
+        let out = '';
+        p.stdout.on('data', (c) => (out += c));
+        p.stderr.on('data', (c) => (out += c));
+        const kill = setTimeout(() => p.kill(), 20000);
+        p.on('close', (status) => (clearTimeout(kill), resolve({ status, out })));
+      });
+      assert(lowInstall.status === 1 && lowInstall.out.includes('\n✗ server did not start — this account may not listen on 127.0.0.1:1 (the system said EACCES). Next: '), 'install.sh: a server that gives up is named once ("✗ server did not start — the server did not start: …" said it twice)', lowInstall.out);
+    }
+    // The third line a server gives up with: a key folder it can't use. It
+    // lacked the words `start` relays by, so `start` named the log instead.
+    {
+      const nowhere = `${ROOT}package.json/keys`; // under a file: no folder can be made there
+      const keyless = await cliRaw(['start'], null, { BRIDGE_PORT: String(await freePort()), BRIDGE_STATE_DIR: nowhere });
+      assert(
+        keyless.status === 1 && keyless.stdout === '' && keyless.stderr.startsWith(`ERROR: the server did not start: it can't use the local key folder ${nowhere} (`) && keyless.stderr.endsWith(`). Next: give this user that folder to write in, then run node ${CLI} start\n`),
+        'start: a server that can\'t use its key folder is relayed too, with the step — it said "server did not come up (it exited) — check server.log"',
+        `exit ${keyless.status}: ${keyless.stdout}${keyless.stderr}`
+      );
+      const serverSrc = fs.readFileSync(`${ROOT}server.mjs`, 'utf8');
+      assert(serverSrc.split('process.exit(1)').length === serverSrc.split(/this server did not start: .*\n +process\.exit\(1\)/).length, 'server: every line it gives up with holds "this server did not start: ", the words start relays it by');
     }
     // The setup texts tell their reader to look for "Next: see who holds the
     // port …" at the end of a refusal: every sentence that names that step
