@@ -209,6 +209,11 @@ function dropSeatPending(seat, error) {
   seat.pending.clear();
 }
 
+// A reply that never came. The second half is for the one cause the agent can
+// plan around: page work that outlasts any command (P66).
+const afterDispatch = (ms) =>
+  `extension timeout after dispatch — the command may have run before its reply was lost; inspect the tab or history before retrying; for page work longer than the ${ms / 1000} s this command gets, start it and wait for its flag (the skill's reference/recipes.md: "A job longer than one command")`;
+
 // One command to one seat. Same shape as the old single-seat sendToExt: the
 // MV3 service worker cycles, so a missing socket gets a brief reconnect grace.
 function ask(seat, msg, timeoutMs = CMD_TIMEOUT_MS, dispatch) {
@@ -230,13 +235,13 @@ function ask(seat, msg, timeoutMs = CMD_TIMEOUT_MS, dispatch) {
           return reject(
             new Error(
               dispatched
-                ? 'extension timeout after dispatch — the command may have run before its reply was lost; inspect the tab or history before retrying'
+                ? afterDispatch(timeoutMs)
                 : 'extension timeout before dispatch — the command did not run; retry after the extension reconnects'
             )
           );
         const t = setTimeout(() => {
           if (s.pending.delete(id))
-            reject(new Error('extension timeout after dispatch — the command may have run before its reply was lost; inspect the tab or history before retrying'));
+            reject(new Error(afterDispatch(timeoutMs)));
         }, left);
         // Cleared on settle: one live 70s timer per command is storm litter.
         s.pending.set(id, (m) => {

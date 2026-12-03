@@ -395,6 +395,13 @@ try {
     'server: post-dispatch timeout warns that the command may have run',
     JSON.stringify(timeoutReply)
   );
+  // …and names the way to do work that outlasts any command, by a heading the recipes really have (P66).
+  assert(
+    /; for page work longer than the [\d.]+ s this command gets, start it and wait for its flag \(the skill's reference\/recipes\.md: "A job longer than one command"\)$/.test(timeoutReply.error) &&
+      fs.readFileSync(`${ROOT}/.claude/skills/chrome-bridge/reference/recipes.md`, 'utf8').includes('\n## A job longer than one command\n'),
+    'server: a post-dispatch timeout names the recipe for a job longer than one command',
+    JSON.stringify(timeoutReply)
+  );
 
   // Client-supplied internal fields (_tabId/_pill) must never reach the
   // extension: the refusal's "no marking, no bookkeeping" guarantee and the
