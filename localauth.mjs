@@ -158,7 +158,8 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   if (!key || typeof a?.s !== 'string' || !same(a.p, mac(key, 'server', cn, a.s)))
     throw new LocalAuthError(
       'unverified',
-      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it — restart the bridge: node ${CLI} stop && node ${CLI} start (if start says the port is taken, see who holds it: ${WHO_HOLDS(where.split(':')[1] || 9333)})`
+      // No `stop && start` here: stop is refused by the same check, so the start after && never ran (P80).
+      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(where.split(':')[1] || 9333)}), quit it, then run node ${CLI} start`
     );
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;

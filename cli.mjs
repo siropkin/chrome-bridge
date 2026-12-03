@@ -839,11 +839,12 @@ async function runCommand(cmdName, args) {
           const said = (r) => (r.status ? r.stderr : r.stdout).trim().replace(/^ERROR: /, '') || 'nothing';
           // Two different states, each with its own next step: a stop that was
           // refused will be refused again, and after a stop that worked no
-          // server runs at all.
+          // server runs at all. A refused stop's own words end with that step
+          // (P80): it is not said twice.
           steps.push(
             start
               ? `server stopped but NOT started, so no bridge server runs now — start said: ${said(start)}. Next: node ${SELF} start`
-              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}. Next: see what holds the port (${WHO_HOLDS(PORT)}), quit it, then node ${SELF} start`
+              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}${said(stop).includes('Next: ') ? '' : `. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`}`
           );
           process.exitCode = 1;
         }

@@ -1762,7 +1762,7 @@ try {
     const before = await lastSeq();
     const wrong = await cliRaw(['eval', 'example.com', 'secret-payload'], null, { BRIDGE_STATE_DIR: otherState });
     const after = await lastSeq();
-    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`restart the bridge: node ${CLI} stop && node ${CLI} start (if start says`) && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
+    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${CLI} start`) && !wrong.stderr.includes('stop &&') && before === after, 'auth: a CLI holding another key refuses to send, nothing ran, and the step it names is not the stop the same check refuses (P80)', wrong.stderr);
 
     // health against this user's own server, from a CLI that reads another
     // key folder: the answer names that cause before "quit it" (the review).
@@ -1860,7 +1860,7 @@ try {
       const onWindows = WHO_HOLDS(port);
       Object.defineProperty(process, 'platform', { value: platform });
       assert(
-        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds it: lsof -i :${port})`))) &&
+        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port})`))) &&
           fs.readFileSync(`${ROOT}install.sh`, 'utf8').includes('find it: lsof -i :$PORT, on Windows: netstat -ano | findstr :$PORT)') &&
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -i :9333` (on Windows: `netstat -ano | findstr :9333`)') &&
           fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`'),
@@ -1871,6 +1871,29 @@ try {
       weird = true;
       const odd = await cliRaw(['tabs'], null, { BRIDGE_PORT: port });
       assert(odd.status === 1 && odd.stderr.includes("couldn't prove") && !odd.stderr.includes('dropped'), 'auth: a non-ASCII proof is refused as unproven', odd.stderr);
+
+      // P80: the refusal's own step, followed to the letter, ends with a running
+      // bridge. It said `stop && start`, and stop is refused by the same check
+      // (pinned above), so the start after && never ran and the agent got the
+      // same sentence again. The commands are taken from the sentence itself.
+      const step = /Next: see who holds the port \((.+)\), quit it, then run (node .+ start)\s*$/.exec(fill.stderr);
+      assert(step, 'auth: the refusal ends with a step: who holds the port, quit it, start', fill.stderr);
+      const sh = (line) => spawnSync(line, { shell: true, encoding: 'utf8', timeout: 20_000, env: { ...env, BRIDGE_PORT: port } });
+      // "see who holds the port": this process does (the impostor lives in it). Skipped where the tool is missing (a bare container).
+      const holder = sh(step[1]);
+      const named = holder.status !== 0 || new RegExp(`\\b${process.pid}\\b`).test(holder.stdout);
+      // "quit it"
+      impostor.closeAllConnections?.();
+      await new Promise((r) => impostor.close(r));
+      // "then run node … start"
+      const begun = sh(step[2]);
+      const then = await cliRaw(['health'], null, { BRIDGE_PORT: port });
+      const ended = await cliRaw(['stop'], null, { BRIDGE_PORT: port }); // before the assert: leave no detached server behind
+      assert(
+        named && begun.status === 0 && begun.stdout.startsWith('started') && then.stdout.startsWith('{"ok":true') && ended.stdout.trim() === 'stopped',
+        "auth: the refusal's own commands, run in order against the impostor (who holds the port, quit it, start), end with a running bridge",
+        [holder.stdout + holder.stderr, begun.stdout + begun.stderr, then.stdout + then.stderr, ended.stdout + ended.stderr].join('\n')
+      );
     } finally {
       impostor.close();
     }
@@ -2655,8 +2678,8 @@ try {
           p.on('close', (status) => resolve({ status, stdout, stderr }));
         });
         assert(
-          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see what holds the port \((lsof -i|netstat -ano \| findstr) :\d+\), quit it, then node .*cli\.mjs"? start"/.test(stuck.stdout) && !stuck.stdout.includes('server restarted'),
-          'update: a restart the server refused is reported as NOT restarted, with what stop said and a next step that is not the refused stop, and exits 1',
+          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see who holds the port \((lsof -i|netstat -ano \| findstr) :\d+\), quit it, then run node .*cli\.mjs"? start"/.test(stuck.stdout) && stuck.stdout.split('Next: ').length === 2 && !stuck.stdout.includes('server restarted'),
+          'update: a restart the server refused is reported as NOT restarted, with what stop said and a next step, said once, that is not the refused stop, and exits 1',
           stuck.stdout + stuck.stderr
         );
       } finally {
