@@ -918,6 +918,11 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   assert.equal(focused({ editContext: {} }), '<div>');
   assert.equal(focused({ isContentEditable: true }), '<div contenteditable>');
   assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
+  // P97: the caret in a component's open shadow root. activeElement is the host; the field is the root's own activeElement.
+  assert.equal(focused({ tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'INPUT' } } }), '<input>');
+  assert.equal(focused({ tagName: 'MY-APP', shadowRoot: { activeElement: { tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'DIV', isContentEditable: true } } } } }), '<div contenteditable>', 'a component inside a component');
+  assert.equal(focused({ tagName: 'IFRAME', contentDocument: { activeElement: { tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'TEXTAREA' } } } } }), '<textarea>', 'a component inside a same-origin frame');
+  assert.throws(() => focused({ tagName: 'MY-FIELD', shadowRoot: { activeElement: null } }), /no text field focused/, 'a host whose root holds no focus is no field');
 });
 
 // P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
@@ -943,7 +948,7 @@ function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => 
   const getSelection = () => (picked ? { rangeCount: 1, anchorNode: el, getRangeAt: () => ({ toString: () => picked }) } : { rangeCount: 0 });
   el.ownerDocument = { defaultView: { DataTransfer, ClipboardEvent, getSelection }, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
   const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout });
-  return { el, calls, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
+  return { el, calls, page, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
 }
 
 test('paste puts the text in once: a handler that put it in itself gets no second insert, cancelled or not, and the event is a real ClipboardEvent with a files list (P94: a chat box held a pasted sentence twice behind "pasted 57 chars")', async () => {
@@ -964,6 +969,12 @@ test('paste puts the text in once: a handler that put it in itself gets no secon
   const plain = pasteBox();
   assert.equal(await plain.paste(said, ''), 'pasted 19 chars into <div>');
   assert.deepEqual([plain.el.textContent, plain.calls[1]], ['Hi. ' + said, 'insertText']);
+  // P97: at the caret, with the box inside a component's open shadow root. document.activeElement is
+  // the host there, and every such paste said "no text field focused".
+  const inRoot = pasteBox();
+  inRoot.page.document.activeElement = { tagName: 'MY-FIELD', shadowRoot: { activeElement: inRoot.el } };
+  assert.equal(await inRoot.paste(said, ''), 'pasted 19 chars into <div>');
+  assert.equal(inRoot.el.textContent, 'Hi. ' + said);
   // A handler that changes the box and does not put the text in still gets the insert: one that takes the
   // selection out (Quill 1), and one that rewrites a digit the pasted "1" happens to be (the review's F4).
   const cuts = pasteBox((ev, el) => { el.textContent = ''; });

@@ -113,7 +113,7 @@ Always `fill`, never set `.value` in `eval` — `fill` uses the native value set
 
 ## Shadow DOM pages (MDN, Reddit, LinkedIn)
 
-`snap` walks open shadow roots and mints refs for their elements — refs are the main road, and they click/fill/type straight in. CSS selectors pierce open roots too (document-level match first, then a deep walk — `click <match> "faceplate-radio-input"` works; so do `measure` and `wait <match> "<css>"`). Closed shadow roots are invisible to both — drive the host element, or reach in with `eval` from the host (`host.shadowRoot.querySelector(…)`).
+`snap` walks open shadow roots and mints refs for their elements — refs are the main road, and they click/fill/type straight in. CSS selectors pierce open roots too (document-level match first, then a deep walk — `click <match> "faceplate-radio-input"` works; so do `measure` and `wait <match> "<css>"`). With the caret inside a component's open root, `paste`, `press` and `type --trusted` with no target go to the field there, as a person's keys do. Closed shadow roots are invisible to both — drive the host element, or reach in with `eval` from the host (`host.shadowRoot.querySelector(…)`).
 
 To READ text there, `snap <match> [css|@ref] --text` is enough: it walks open shadow roots and slots (MDN's code blocks come out as text). The helper below is for when you need the elements themselves.
 

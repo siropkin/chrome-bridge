@@ -1,0 +1,31 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress component</title>
+</head>
+<body>
+  <h1>Fields inside a component's shadow root (P97)</h1>
+  <p>A design system's text field is a custom element with an open shadow root and the real
+     <code>&lt;input&gt;</code> inside it. While the caret is in that input,
+     <code>document.activeElement</code> is the custom element: the field itself is
+     <code>shadowRoot.activeElement</code>. A key a person presses goes to the input, and its
+     own listeners run.</p>
+  <input id="outside" aria-label="Outside the component">
+  <my-field></my-field>
+  <script>
+    customElements.define('my-field', class extends HTMLElement {
+      constructor() {
+        super();
+        const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+        root.innerHTML = '<input id="name" aria-label="Name"><input id="next" aria-label="Next"><div id="note" contenteditable="true" aria-label="Note" style="min-height:1.4em;border:1px solid #999"></div><p id="keys"></p>';
+        // The field's own listeners: every key it gets is written down, and Enter in
+        // #name moves the focus to #next (the host stays document.activeElement).
+        for (const id of ['name', 'note']) root.getElementById(id).addEventListener('keydown', (e) => { root.getElementById('keys').textContent += id + ':' + e.key + ' '; });
+        root.getElementById('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') root.getElementById('next').focus(); });
+      }
+    });
+    window.inner = (id) => document.querySelector('my-field').shadowRoot.getElementById(id);
+  </script>
+</body>
+</html>

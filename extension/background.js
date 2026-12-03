@@ -3950,7 +3950,9 @@ const clickSrc = (target, dbl) => `(async () => {
   // is Chrome's to move back to <body>, at the next frame — which a
   // background tab may not get for minutes. Read it as <body> already, or
   // that late move counts as THIS action's effect and a dead control reads clean.
-  const focusNow = () => { const a = document.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  // Through open shadow roots (P97): document.activeElement stops at the host,
+  // so a focus that moved between two fields of one component read as no move.
+  const focusNow = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
   let shownAtClick = false;
@@ -4108,7 +4110,8 @@ const typeSrc = (target, text) => `(async () => {
       // (execCommand inserts there), so a caret that survived the rewrite in
       // a fresh sibling node beats aborting and dropping the rest of the
       // payload.
-      const a = document.activeElement;
+      let a = document.activeElement;
+      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; // the field may live in a component's shadow root (P97)
       if ((a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) || a?.isContentEditable) el = a;
       else {
         const an = window.getSelection()?.anchorNode;
@@ -4175,11 +4178,12 @@ const pasteSrc = (target, value, html) => `(async () => {
     el = mustQuery(sel);
     el.scrollIntoView({ block: 'center' });
   }
-  // Same iframe descent as trusted focus (#53): the caret can live in a
-  // same-origin editor iframe while top-frame activeElement is the <iframe>.
-  // Before any focus() — focusing the frame element resets its document's
-  // activeElement to <body>.
-  try { let inner; while (el && el.tagName === 'IFRAME' && el.contentDocument && (inner = el.contentDocument.activeElement)) el = inner; } catch {}
+  // Same descent as trusted focus (#53): the caret can live in a same-origin
+  // editor iframe while top-frame activeElement is the <iframe>, or in a
+  // component's open shadow root while it is the host (P97: every paste at
+  // the caret there said "no text field focused"). Before any focus():
+  // focusing the frame element resets its document's activeElement to <body>.
+  try { for (let inner; el && (inner = el.shadowRoot?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
   if (sel) el.focus?.();
   if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))
     throw new Error('no text field focused — pass an @ref|css target or click the field first');
@@ -4956,8 +4960,9 @@ const trustedFocusSrc = (target, key) => `(() => {
   // already holds the caret resets its activeElement to <body> (verified
   // live), so the focus lands on the descended field, not the frame element.
   // Cross-origin frames throw on contentDocument — keep the iframe and let
-  // the check fail.
-  try { let inner; while (el.tagName === 'IFRAME' && el.contentDocument && (inner = el.contentDocument.activeElement)) el = inner; } catch {}
+  // the check fail. The same for a component's open shadow root, whose host is
+  // all that activeElement names (P97).
+  try { for (let inner; (inner = el.shadowRoot?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
   if (sel) el.focus?.();
   const parts = keyIn.includes('+') && keyIn !== '+' ? keyIn.split('+') : [];
   const base = parts.length ? parts.pop() : keyIn;
@@ -5294,6 +5299,9 @@ const pressSrc = (keyIn, target) => `(async () => {
   ${DEEPQ}
   const sel = ${JSON.stringify(target || '')}, keyIn = ${JSON.stringify(keyIn)};
   let el = document.activeElement || document.body;
+  // A key goes to the field that holds the focus, also inside a component's
+  // open shadow root: sent to the host, the field's own listeners never saw it (P97).
+  while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   if (sel) {
     el = mustQuery(sel);
     el.focus?.();
@@ -5327,7 +5335,9 @@ const pressSrc = (keyIn, target) => `(async () => {
   // is Chrome's to move back to <body>, at the next frame — which a
   // background tab may not get for minutes. Read it as <body> already, or
   // that late move counts as THIS action's effect and a dead control reads clean.
-  const focusNow = () => { const a = document.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  // Through open shadow roots (P97): document.activeElement stops at the host,
+  // so a focus that moved between two fields of one component read as no move.
+  const focusNow = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, v0 = el.value, s0 = window.scrollY;
   // Same as click: a key handler that hides the panel el sits in (Escape)
   // mutates only an ancestor, and focus was never on a non-focusable el.

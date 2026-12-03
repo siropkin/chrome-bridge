@@ -1398,6 +1398,29 @@ s_type() {
   assert_grep "a text put in twice over a selected draft is named too" "$OUT/type-paste-over.log" '^pasted 56 chars into #late — ⚠ the field now holds this text 2 times: '
   assert_grep "and the box holds what the answer says" "$OUT/type-paste-over.log" "^$said$said\$"
   "${CLI[@]}" close "x=paste" --profile "$P1" >/dev/null 2>&1
+  # P97: the caret inside a component's open shadow root (a design system's
+  # text field). document.activeElement is the host there, so a paste at the
+  # caret said "no text field focused", a key with no target went to the host,
+  # past the field's own listener, and a click that moved the focus between
+  # two fields of one component read "no observable page effect".
+  "${CLI[@]}" open "$FX/component.html?x=shadow" --profile "$P1" >/dev/null 2>&1
+  : >"$OUT/type-shadow.log"
+  for id in note name; do
+    "${CLI[@]}" eval "x=shadow" "inner('$id').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
+    ans=$("${CLI[@]}" paste "x=shadow" --profile "$P1" -- "$said" 2>&1)
+    held=$("${CLI[@]}" eval "x=shadow" "inner('$id').value ?? inner('$id').textContent" --profile "$P1" 2>&1)
+    echo "$id: $ans | $held" >>"$OUT/type-shadow.log"
+  done
+  assert_grep "paste at the caret lands in an editable box inside a shadow root" "$OUT/type-shadow.log" "^note: pasted 56 chars into <div> \| $said\$"
+  assert_grep "and in an input inside a shadow root" "$OUT/type-shadow.log" "^name: pasted 56 chars into <input> \| $said\$"
+  "${CLI[@]}" press "x=shadow" Enter --profile "$P1" >"$OUT/type-shadow-key.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "inner('keys').textContent + '· focus on ' + document.querySelector('my-field').shadowRoot.activeElement?.id" --profile "$P1" >>"$OUT/type-shadow-key.log" 2>&1
+  assert_grep "a key with no target goes to the field in the shadow root" "$OUT/type-shadow-key.log" '^pressed Enter on <input>$'
+  assert_grep "and the field's own listener ran (it moved the focus on)" "$OUT/type-shadow-key.log" '^name:Enter · focus on next$'
+  "${CLI[@]}" eval "x=shadow" "inner('next').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "x=shadow" '#name' --profile "$P1" >"$OUT/type-shadow-click.log" 2>&1
+  assert_grep "a click that moves the focus inside one component is an effect" "$OUT/type-shadow-click.log" '^clicked #name$'
+  "${CLI[@]}" close "x=shadow" --profile "$P1" >/dev/null 2>&1
 }
 
 s_trusted() {
