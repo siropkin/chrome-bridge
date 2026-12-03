@@ -2275,6 +2275,14 @@ try {
     // write (nodejs/undici#6075), which ended the CLI with a stack from
     // node:net; older Nodes wait out the 5 s limit. Either sentence names it.
     const resets = await holder((socket) => (socket.resetAndDestroy ? socket.resetAndDestroy() : socket.destroy()));
+    // P101: Node 18.0's fetch names no code and no call in the cause of a
+    // failed connection, so a free port read as a program that hangs up:
+    // every command said "holds the port … quit it", and `start` could not
+    // start. A preload gives every Node that cause, as 18.0 does (measured).
+    // A free port is "not running" and takes a server; a holder keeps its sentence.
+    const bare = scratchFile('node-18-0.cjs');
+    fs.writeFileSync(bare, `const real = globalThis.fetch; globalThis.fetch = (...a) => real(...a).catch((e) => { if (e && e.cause) e.cause = new Error('[object Object]', { cause: undefined }); throw e; });\n`);
+    const bareEnv = { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${bare.replace(/\\/g, '/')}"`.trim() };
     try {
       for (const [what, srv] of [['hangs up', hangsUp], ['is not a web server', noHttp]]) {
         const port = srv.address().port;
@@ -2295,6 +2303,26 @@ try {
       // Nothing was started onto either port: a server that finds its port taken says so in server.log.
       const log = fs.readFileSync(`${ROOT}server.log`).subarray(logFrom).toString();
       assert(![hangsUp, noHttp, resets].some((srv) => log.includes(`127.0.0.1:${srv.address().port} is already taken`)), 'start: no server is started onto a port whose holder hangs up, resets or is not a web server', log.slice(-600));
+      // P101 (the preload is above): a free port is "not running" and takes a server.
+      const free = await new Promise((r) => {
+        const probe = net.createServer();
+        probe.listen(0, '127.0.0.1', () => {
+          const port = probe.address().port;
+          probe.close(() => r(port));
+        });
+      });
+      const onFree = { ...bareEnv, BRIDGE_PORT: String(free) };
+      const idle = [];
+      for (const c of ['health', 'tabs', 'stop', 'start', 'health', 'stop']) idle.push(await cliRaw([c], null, onFree));
+      const notRunning = `ERROR: bridge server not running — start it: node ${CLI} start\n`;
+      assert(
+        idle[0].status === 1 && idle[0].stderr === notRunning && idle[1].status === 1 && idle[1].stderr === notRunning && idle[2].status === 0 && idle[2].stdout === 'stopped (nothing was running)\n' &&
+          idle[3].status === 0 && idle[3].stdout.startsWith('started ') && idle[4].stdout.startsWith('{"ok":true') && idle[5].status === 0 && idle[5].stdout === 'stopped\n',
+        'a fetch whose failure names no code (Node 18.0): a free port is "not running" for health and a command, "nothing was running" for stop, and start starts a server there that health reads and stop stops — not "holds the port … quit it"',
+        idle.map((r) => `exit ${r.status}: ${r.stdout}${r.stderr}`).join('')
+      );
+      const held = await cliRaw(['start'], null, { ...bareEnv, BRIDGE_PORT: String(hangsUp.address().port) });
+      assert(held.status === 1 && held.stdout === '' && held.stderr === oddly(hangsUp.address().port), 'a fetch whose failure names no code (Node 18.0): a program that takes the connection and hangs up is still named with the step, and start starts nothing', `exit ${held.status}: ${held.stdout}${held.stderr}`);
       // `update` ran `start`, dropped what it said and answered "bridge server
       // not running — … start": one hop before the sentence that names the
       // program. It gives start's sentence, and --check (which starts nothing)
@@ -2344,14 +2372,19 @@ try {
     // The real thing, where this computer has it (macOS) and this run is not inside a sandbox itself.
     const deny = ['-p', '(version 1)(allow default)(deny network*)'];
     if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sandbox-exec') && spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true']).status === 0) {
-      const real = await new Promise((resolve) => {
-        const p = spawn('/usr/bin/sandbox-exec', [...deny, process.execPath, `${ROOT}/cli.mjs`, 'stop'], { env });
-        let out = '';
-        p.stdout.on('data', (c) => (out += c));
-        p.stderr.on('data', (c) => (out += c));
-        p.on('close', (status) => resolve({ status, out }));
-      });
+      const boxedStop = (extraEnv) =>
+        new Promise((resolve) => {
+          const p = spawn('/usr/bin/sandbox-exec', [...deny, process.execPath, `${ROOT}/cli.mjs`, 'stop'], { env: { ...env, ...extraEnv } });
+          let out = '';
+          p.stdout.on('data', (c) => (out += c));
+          p.stderr.on('data', (c) => (out += c));
+          p.on('close', (status) => resolve({ status, out }));
+        });
+      const real = await boxedStop();
       assert(real.status === 1 && real.out.trim() === `ERROR: ${notAllowed}` && JSON.parse((await cli('health')).stdout).ok === true, 'stop inside a real sandbox with no network (sandbox-exec) says it was not allowed to connect, and stops nothing', real.out);
+      // The same where fetch names no code (P101): the plain connection is refused by the system too, and says so.
+      const realBare = await boxedStop(bareEnv);
+      assert(realBare.status === 1 && realBare.out.trim() === `ERROR: ${notAllowed}`, 'stop inside a real sandbox says the same when the fetch names no code (Node 18.0): not "a program holds the port … quit it"', realBare.out);
     }
     // A port that is no port: nothing was asked, so nothing is "not running" or "stopped".
     const noPort = [];

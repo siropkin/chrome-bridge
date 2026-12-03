@@ -30,6 +30,7 @@
 // (the server re-registers its helper) and is refused.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -258,6 +259,21 @@ const HANGUP_PAUSE_MS = 150;
 // ends at the limit. One short read more before the sentence, for the same
 // reason: a server that left refuses it, a program that never answers does not.
 const RECHECK_MS = 1000;
+// Node 18.0's fetch says nothing about why a connection failed: the cause has
+// no code and no name of the call (its message is "[object Object]"; 18.1 is
+// the first that names them, measured). A free port then read as a program
+// that hangs up, so every command said "holds the port … quit it" and `start`
+// could not start (P101). When the cause names no code, one plain connection
+// to the port says what fetch did not: its error becomes the cause (a refusal
+// is "nothing listens", one the system did not allow has its sentence), and a
+// connection that is made, or no word in a second, leaves the failure as it
+// was: a program is there.
+const connectError = (host, port) =>
+  new Promise((resolve) => {
+    const socket = net.connect({ host, port });
+    const done = (e) => (socket.destroy(), resolve(e));
+    socket.once('connect', () => done(null)).once('error', done).setTimeout(RECHECK_MS, () => done(null));
+  });
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // The port: all that follows the host, as the URL reads it (it drops a tab or
   // a line end, and 019521 dials 19521). "9333:8" is no port either: the URL
@@ -288,6 +304,8 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       });
       break;
     } catch (e) {
+      clearTimeout(timer); // the look below has its own limit
+      if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError(named.slice(0, at), port)) ?? e.cause;
       if (limit?.signal.aborted) {
         if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);
         ms = RECHECK_MS;
