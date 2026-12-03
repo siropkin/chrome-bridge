@@ -46,6 +46,7 @@ const PKG_V = JSON.parse(fs.readFileSync(`${ROOT}package.json`, 'utf8')).version
 
 let passed = 0;
 let server;
+let unknownTypeLine = null; // set for one call: the fake extension answers `swlogs` with the worker's "unknown type" line
 function assert(cond, name, detail) {
   if (!cond) {
     console.error(`FAIL ${name}${detail ? `\n${detail}` : ''}`);
@@ -161,9 +162,17 @@ function cliRaw(args, input, extraEnv = {}) {
     let stderr = '';
     p.stdout.on('data', (c) => (stdout += c));
     p.stderr.on('data', (c) => (stderr += c));
-    p.on('close', (status) => resolve({ status, stdout, stderr }));
+    p.on('close', (status) => {
+      // P82: every stderr of the run is read for a bare `cli.mjs <command>` (checked once, at the end).
+      const bare = stderr.match(BARE_CLI);
+      if (bare) bareCli.push(`${args.join(' ')} → ${stderr.slice(Math.max(0, bare.index - 60), bare.index + 40)}`);
+      resolve({ status, stdout, stderr });
+    });
   });
 }
+// A `cli.mjs <command>` with no folder before it: it runs only from the checkout.
+const BARE_CLI = /(?<![\w/\\."'-])cli\.mjs [a-z]/;
+const bareCli = [];
 function cli(...args) {
   return cliRaw(args, null);
 }
@@ -222,6 +231,7 @@ try {
     if (msg.type === 'diagnostics-result') return;
     const respond = (result) => ext.send({ id: msg.id, ok: true, result });
     if (msg.type === 'ping') return respond('pong');
+    if (msg.type === 'swlogs' && unknownTypeLine) return ext.send({ id: msg.id, ok: false, error: 'Error: ' + unknownTypeLine }); // P82: what an extension older than the CLI answers
     if (msg.type === 'timeout-test') return; // regression: server must label post-dispatch uncertainty
     if (msg.type === 'strip-test') return respond(Object.keys(msg).filter((k) => k.startsWith('_')).join(',') || 'clean');
     if (msg.type === 'tabs')
@@ -1337,6 +1347,29 @@ try {
     for (const f of ['cli.mjs', 'drift.mjs', 'server.mjs'])
       assert(!/[`( ]cli\.mjs (update|extreload|stop|start|health)\b|checkout's cli\.mjs/.test(fs.readFileSync(ROOT + f, 'utf8').replace(/^\s*\/\/.*$/gm, '')), `${f}: no message names \`cli.mjs <command>\` without a path`);
     assert(serverSrc.includes('cli: CLI,'), 'server: the drift warnings get the CLI\'s own path');
+    // P82: the two pointers P67 left. The worker and the shared parser can't
+    // know the path, so their strings stay as they are (pinned: the worker's
+    // cloudWords and the hub's copy match them), and the CLI fills its own
+    // path in when it prints one. The worker's line is taken from its source.
+    {
+      const line = /throw new Error\(`(unknown type "\$\{msg\.type\}"[^`]+)`\)/.exec(bg)?.[1];
+      assert(
+        line?.endsWith('A CLI newer than the extension: match them with cli.mjs update (an unpacked extension: cli.mjs extreload)') && cmdSrc.split("fail('--profile needs an id or name (see: cli.mjs profiles)')").length === 3,
+        'ext: the worker\'s "unknown type" line and the parser\'s "(see: cli.mjs profiles)" are unchanged (the CLI rewrites them on the way out)',
+        String(line)
+      );
+      unknownTypeLine = line.replace('${msg.type}', 'swlogs').replace('${chrome.runtime.getManifest().version}', MANIFEST_V);
+      const older = await cli('swlogs');
+      unknownTypeLine = null;
+      const batchProfile = await cliStdin('--profile\n', 'batch');
+      assert(
+        older.status === 1 && older.stderr.includes(`unknown type "swlogs" — this extension (v${MANIFEST_V}) has no such command. A CLI newer than the extension: match them with node ${CLI} update (an unpacked extension: node ${CLI} extreload)`) &&
+          batchProfile.status === 1 && batchProfile.stderr.includes(`--profile needs an id or name (see: node ${CLI} profiles)`) &&
+          !BARE_CLI.test(older.stderr + batchProfile.stderr),
+        'cli: the worker\'s "unknown type" line and a batch line\'s "--profile needs …" print the CLI\'s own path, not a bare `cli.mjs <command>`',
+        older.stderr + batchProfile.stderr
+      );
+    }
     assert(!/see: cli\.mjs profiles|run: cli\.mjs profiles/.test((serverSrc + fs.readFileSync(`${ROOT}cli.mjs`, 'utf8')).replace(/^\s*\/\/.*$/gm, '')) && serverSrc.includes('(see: node ${CLI} profiles)'), 'server, cli: the pointer to `profiles` is a line that runs from any folder');
     // watch's boot-reset: actSeq resets on restart — without this check every
     // new line is filtered out after a server restart.
@@ -3007,6 +3040,9 @@ try {
   // pass a `health && …` preflight, which is the whole point of the exit code.
   assert(hUp.status !== 0 && JSON.parse(hUp.stdout).ok === true && JSON.parse(hUp.stdout).extension === false, 'health ok after start — but exit 1 while the extension is absent', hUp.stdout + hUp.stderr);
   await cli('stop'); // leave no detached server behind
+  // P82: P67's "no bare `cli.mjs <command>`" read three source files. This
+  // reads what the CLI printed on stderr in every call above.
+  assert(bareCli.length === 0, 'cli: nothing printed on stderr in this whole run names a bare `cli.mjs <command>`', bareCli.join('\n'));
 
   console.log(`\n${passed} checks passed`);
 } finally {

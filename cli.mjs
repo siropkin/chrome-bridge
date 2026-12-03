@@ -1308,6 +1308,14 @@ try {
   const [, , cmdName, ...args] = process.argv;
   await run(cmdName, args);
 } catch (cause) {
-  console.error(`ERROR: ${String(cause).replace(/^(Error:\s*)+/, '')}`);
+  // The worker and the shared parser can't know this file's path, so their
+  // pointers name a bare `cli.mjs <command>` (the worker's "unknown type …
+  // match them with cli.mjs update", the parser's "(see: cli.mjs profiles)"),
+  // and that runs only from the checkout. The CLI fills its own path in on the
+  // way out (P82), as the worker's cloudWords rewrites the same pointer for
+  // Cloud Bridge; the strings in the extension stay as they are. A name that
+  // already follows a folder or a quote is left alone.
+  const withPath = (text) => text.replace(/(?<![\w/\\."'-])(?:node )?cli\.mjs (?=[a-z])/g, () => `node ${SELF} `);
+  console.error(`ERROR: ${withPath(String(cause).replace(/^(Error:\s*)+/, ''))}`);
   process.exitCode = 1;
 }
