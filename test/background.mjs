@@ -4092,8 +4092,8 @@ function refPage(more = []) {
     querySelectorAll: () => [],
   });
   const one = el('BUTTON', 'Follow'), two = el('BUTTON', 'Mute');
-  const body = { ...el('BODY', ''), children: [one, two, ...more.map(([text, href]) => ({ ...el('A', text), href }))], querySelectorAll: () => [] };
-  const context = vm.createContext({ document: { body, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) });
+  const body = { ...el('BODY', ''), children: [one, two, ...more.map(([text, href, extra]) => ({ ...el('A', text), href, ...extra }))], querySelectorAll: () => [] };
+  const context = vm.createContext({ document: { body, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }), URL });
   context.window = context;
   vm.runInContext(source.slice(source.indexOf('const REFKEY_SRC = `'), source.indexOf('// --- eval machinery')) + '\nglobalThis.snapSrc = SNAP_SRC; globalThis.deepq = DEEPQ;', context);
   return {
@@ -4122,6 +4122,24 @@ test('snap --href gives a link\'s address whole; without the flag a nameless lin
   const links = (href) => page.snap(href).split('\n').filter((l) => l.includes('link'));
   assert.deepEqual(links(true), [`link "Playlist" @e3 ${long}`, `link @e4 ${long}`, `link "Export" @e5 ${data.slice(0, 57)}…`, 'link "Short" @e6 https://example.test/s', `link "Run" @e7 ${script.slice(0, 57)}…`]);
   assert.deepEqual(refPage([['Playlist', long], ['', long]]).snap().split('\n').filter((l) => l.includes('link')), ['link "Playlist" @e3', `link @e4 ${long.slice(0, 57)}…`], 'no flag: a named link has no address, a nameless one its first 57 characters');
+});
+
+test('snap names the address of a link inside an SVG, whole against the page\'s own address (P89: its href is an object, and the line read "[object SVGAnimatedString]")', () => {
+  const svg = (baseVal) => ({ baseVal, animVal: baseVal, toString: () => '[object SVGAnimatedString]' });
+  const at = { baseURI: 'https://example.test/reports/index.html' };
+  const long = 'year/' + 'a'.repeat(80);
+  const page = (href) => refPage([['Chart', svg('chart?year=2026'), at], ['', svg('#legend'), at], ['Old', svg('/old'), at], ['', svg(long), at], ['Empty', svg(''), at], ['Odd', svg('http://['), at], ['Nothing', {}, at]]).snap(href).split('\n').filter((l) => l.includes('link'));
+  assert.deepEqual(page(true), [
+    'link "Chart" @e3 https://example.test/reports/chart?year=2026',
+    'link @e4 https://example.test/reports/index.html#legend',
+    'link "Old" @e5 https://example.test/old',
+    `link @e6 https://example.test/reports/${long}`,
+    'link "Empty" @e7',
+    'link "Odd" @e8 http://[',
+    'link "Nothing" @e9',
+  ], 'an address that can\'t be made whole is printed as the page wrote it; none is none');
+  assert.deepEqual(page(false), ['link "Chart" @e3', 'link @e4 https://example.test/reports/index.html#legend', 'link "Old" @e5', `link @e6 ${('https://example.test/reports/' + long).slice(0, 57)}…`, 'link "Empty" @e7', 'link "Odd" @e8', 'link "Nothing" @e9'], 'no flag: only a link with no name shows its address, cut at 60 like an HTML link\'s');
+  assert.doesNotMatch(page(true).concat(page(false)).join('\n'), /\[object/);
 });
 
 test('a driven tab is grouped in its own window: a new group names the window, an existing one is looked up there (P72: with no window Chrome made it in the last-used one, and moved the tab)', async () => {

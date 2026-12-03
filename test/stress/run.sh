@@ -1211,6 +1211,18 @@ s_refs() {
   long=$(grep -m1 '^ *link "Long link"' "$OUT/refs-href.log" | grep -o '[a-z]*://[^ ]*$')
   case "$long" in *"refs-long&pad=aaaa"*"aEND") ok "snap --href prints a 300-character address whole" ;; *) bad "snap --href prints a 300-character address whole (got: $(grep -m1 '"Long link"' "$OUT/refs-href.log" | cut -c1-160))" ;; esac
   assert_grep "a data: link stays cut, with its mark" "$OUT/refs-href.log" '^ *link "Data link" @e[0-9]* data:text/plain,b{20,41}…$'
+  # P89: a link inside an SVG (a chart's label, an icon) answers .href with an
+  # object, and its line read "[object SVGAnimatedString]". It names its
+  # address now, whole against the page's own: with --href, and without it
+  # for a link that has no name, like any other link.
+  "${CLI[@]}" eval "$H" "const d = document.createElement('div'); d.innerHTML = '<svg width=\"300\" height=\"60\"><a role=\"link\" href=\"static.html?x=refs-svg\"><text x=\"0\" y=\"20\">Chart link</text></a><a role=\"link\" href=\"static.html?x=refs-bare\"><rect y=\"30\" width=\"20\" height=\"20\"></rect></a></svg>'; document.body.append(d); 'added'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" snap "$H" --href --profile "$P1" >"$OUT/refs-svg-href.log" 2>&1
+  "${CLI[@]}" snap "$H" --profile "$P1" >"$OUT/refs-svg.log" 2>&1
+  assert_grep "snap --href names an SVG link's address, whole" "$OUT/refs-svg-href.log" '^ *link "Chart link" @e[0-9]+ (file|http)://[^ ]*/static\.html\?x=refs-svg$'
+  assert_grep "without --href an SVG link that has a name shows none" "$OUT/refs-svg.log" '^ *link "Chart link" @e[0-9]+$'
+  assert_grep "and one with no name shows its address" "$OUT/refs-svg.log" '^ *link @e[0-9]+ (file|http)://[^ ]+$'
+  cat "$OUT/refs-svg-href.log" "$OUT/refs-svg.log" >"$OUT/refs-svg-both.log" 2>/dev/null
+  assert_ngrep "no SVG link prints an object's name" "$OUT/refs-svg-both.log" 'object SVGAnimatedString'
   "${CLI[@]}" nav "$H" "$long" --profile "$P1" >/dev/null 2>&1
   got=$("${CLI[@]}" eval "x=refs-long" "document.title + ' ' + location.search.length" --profile "$P1" 2>/dev/null)
   [ "$got" = "stress static 300" ] && ok "and the printed address, given to nav, opens the page" || bad "the printed address, given to nav, opens the page (title and query length: ${got:-nothing})"

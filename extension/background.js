@@ -3339,9 +3339,19 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
     // --href is the agent asking for the address, so it comes whole (P83: it
     // was cut at 60 like a nameless link's, and no flag gave it back). Not a
     // data: or javascript: link: that is a document, not an address.
-    if (role === 'link' && el.href && (${href ? 'true' : 'false'} || !name)) {
-      const whole = ${href ? 'true' : 'false'} && !/^(data|javascript):/i.test(el.href);
-      s.push(el.href.length > 60 && !whole ? el.href.slice(0, 57) + '…' : el.href);
+    // A link inside an SVG answers .href with an object, not a string, and
+    // the line read "[object SVGAnimatedString]" (P89). Its baseVal is the
+    // address as the page wrote it ("report?year=2026"), so it is made whole
+    // against the page's own address, as an HTML link's .href already is:
+    // nav takes it as printed.
+    let addr = role === 'link' ? el.href : '';
+    if (addr && typeof addr !== 'string') {
+      const raw = typeof addr.baseVal === 'string' ? addr.baseVal : '';
+      try { addr = raw && new URL(raw, el.baseURI).href; } catch { addr = raw; }
+    }
+    if (addr && (${href ? 'true' : 'false'} || !name)) {
+      const whole = ${href ? 'true' : 'false'} && !/^(data|javascript):/i.test(addr);
+      s.push(addr.length > 60 && !whole ? addr.slice(0, 57) + '…' : addr);
     }
     return s.length ? ' ' + s.join(' ') : '';
   }
