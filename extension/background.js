@@ -3780,8 +3780,28 @@ const COVERAGE_SRC = `
     // A reload clears a stuck menu, not a bar the page draws again, and it
     // loses what was typed. The refusal stays: it is what keeps a click from
     // going through a dialog. (Two string kinds, so the page code needs no escape.)
+    // The click from the page is a line the agent can type as it is (P79): it
+    // said querySelector('<css>'), and an agent that clicked by @ref has no
+    // selector, and querySelector stops at a shadow root and at a frame. One
+    // step per document or shadow root on the way to el: its id where that is
+    // a plain word and the only one, else its place among its tag. No
+    // character in it that a shell or a JS string reads (an id that needs
+    // escaping is not used). An element with no .click() (SVG) gets the event.
+    const step = (e, root) => {
+      if (e.id && /^[A-Za-z][\\w-]*$/.test(e.id) && root.querySelectorAll('#' + e.id).length === 1) return ".querySelector('#" + e.id + "')";
+      const tag = /^[a-z][a-z0-9-]*$/.test(e.localName) ? e.localName : '*';
+      return ".querySelectorAll('" + tag + "')[" + [...root.querySelectorAll(tag)].indexOf(e) + ']';
+    };
+    let way = typeof el.click === 'function' ? '.click()' : ".dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))";
+    for (let e = el; e; ) {
+      const root = e.getRootNode();
+      way = step(e, root) + way;
+      if (root.host) { way = '.shadowRoot' + way; e = root.host; }
+      else if (root !== document && root.defaultView?.frameElement) { way = '.contentDocument' + way; e = root.defaultView.frameElement; }
+      else e = null;
+    }
     throw new Error('click covered by <' + top.tagName.toLowerCase() + cls + '>' + (txt ? ' "' + txt + '"' : '') + ' — close the overlay or click that element first'
-      + "; if it can't be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> " + '"document.querySelector(' + "'<css>'" + ').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
+      + "; if it can't be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> " + '"document' + way + '"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
   }
 `;
 

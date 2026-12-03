@@ -997,10 +997,32 @@ s_edges() {
   assert_ngrep "CDP error no longer duplicates its own message" "$OUT/09.log" 'click covered by.*click covered by'
   # P62: the cover here has no close button, like a sticky bar or a stuck menu.
   # The refusal names the way out, and that click works under the cover.
-  assert_grep "a covered click names the way out when the cover can't be closed: a click from the page, then a reload with what it costs" "$OUT/09.log" "click covered by <div> \"cover\" — close the overlay or click that element first; if it can't be closed \(a sticky bar, a menu a hover left open\), click from the page: eval <match> \"document.querySelector\('<css>'\)\.click\(\)\"; a reload \(nav <match> <its url>\) also clears a stuck menu, and loses unsaved input"
+  assert_grep "a covered click names the way out when the cover can't be closed: a click from the page, then a reload with what it costs" "$OUT/09.log" "click covered by <div> \"cover\" — close the overlay or click that element first; if it can't be closed \(a sticky bar, a menu a hover left open\), click from the page: eval <match> \"document.querySelector\('#csp-btn'\)\.click\(\)\"; a reload \(nav <match> <its url>\) also clears a stuck menu, and loses unsaved input"
   "${CLI[@]}" eval csp.html "document.querySelector('#csp-btn').click(); document.getElementById('csp-out').textContent" --profile "$P1" >"$OUT/09-under.log" 2>&1
   assert_grep "and the click from the page lands under the cover" "$OUT/09-under.log" '^csp: clicked$'
   "${CLI[@]}" close csp.html --profile "$P1" >/dev/null 2>&1
+  # P79: the way out is a line the agent can type. It said
+  # document.querySelector('<css>'): an agent that clicked by @ref has no
+  # selector at hand, and querySelector stops at a shadow root and at a frame.
+  # covered.html's buttons have no id; each is clicked by its ref, and the
+  # line the refusal prints is run as it is.
+  local C="covered.html?x=edges" ctree cref cjs name r
+  "${CLI[@]}" open "$FX/$C" --profile "$P1" >/dev/null 2>&1
+  ctree=$("${CLI[@]}" snap "$C" --profile "$P1" 2>/dev/null)
+  : >"$OUT/09-covered.log"
+  for name in "Top second" "Shadow second" "Frame second"; do
+    cref=$(echo "$ctree" | grep -m1 "\"$name\"" | grep -o '@e[0-9]*')
+    "${CLI[@]}" click "$C" "$cref" --profile "$P1" >"$OUT/09-covered-one.log" 2>&1 && echo "NOT REFUSED: $name" >>"$OUT/09-covered.log"
+    cat "$OUT/09-covered-one.log" >>"$OUT/09-covered.log"
+    cjs=$(grep -o 'click from the page: eval <match> "[^"]*"' "$OUT/09-covered-one.log" | sed 's/^[^"]*"//; s/"$//')
+    [ -n "$cjs" ] && "${CLI[@]}" eval "$C" "$cjs" --profile "$P1" >>"$OUT/09-covered.log" 2>&1
+  done
+  r=$("${CLI[@]}" eval "$C" 'window.__ev.join(" ")' --profile "$P1" 2>/dev/null)
+  [ "$r" = "top shadow frame" ] && ok "the line a covered click prints, run as it is, clicks that button: in the page, in a shadow root, in a frame" || bad "the line a covered click prints, run as it is, clicks that button (the page recorded: ${r:-nothing}; see out/09-covered.log)"
+  assert_ngrep "each of the three was refused first" "$OUT/09-covered.log" '^NOT REFUSED'
+  assert_grep "the line goes through the shadow root" "$OUT/09-covered.log" "eval <match> \"document\.querySelectorAll\('div'\)\[0\]\.shadowRoot\.querySelectorAll\('button'\)\[1\]\.click\(\)\""
+  assert_grep "and through the frame, by its id" "$OUT/09-covered.log" "eval <match> \"document\.querySelector\('#f'\)\.contentDocument\.querySelectorAll\('button'\)\[1\]\.click\(\)\""
+  "${CLI[@]}" close "$C" --profile "$P1" >/dev/null 2>&1
   # snap --text (P44): the page's visible text, injected as a function. The
   # fixture's CSP lets no script run, so every string-built page script (the
   # tree included) falls back to the debugger there; --text must not. Always
@@ -1715,7 +1737,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html framebox.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html framebox.html covered.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue

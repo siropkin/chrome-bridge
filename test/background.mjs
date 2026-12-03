@@ -920,15 +920,42 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
 });
 
-test('a covered click still refuses, and names the way out when the cover can\'t be closed: click from the page first, a reload second with what it costs (P62)', () => {
+test('a covered click still refuses, and names the way out when the cover can\'t be closed: the click from the page as a line that reaches the target, then a reload with what it costs (P62, P79: it said querySelector(\'<css>\'), which an agent with an @ref can\'t fill in and which stops at a shadow root and at a frame)', () => {
   const cover = { tagName: 'DIV', className: ' bar sticky third ', innerText: ' Cookie \n bar ', contains: () => false, closest: () => null };
-  const el = { contains: () => false, getRootNode: () => ({}) };
-  const page = vm.createContext({ pierceFromPoint: () => cover, el, at: el, covX: 10, covY: 20, ShadowRoot: class {} });
-  assert.throws(() => vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}})()`, page), (e) => {
-    assert.equal(e.message, 'click covered by <div.bar.sticky> "Cookie bar" — close the overlay or click that element first; if it can\'t be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> "document.querySelector(\'<css>\').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
-    return true;
-  });
-  page.pierceFromPoint = () => el;
+  // A root (a document, a shadow root or a frame's document) that answers the two queries the line is built from.
+  const rootOf = (all, extra = {}) => ({ querySelectorAll: (q) => all.filter((e) => (q.startsWith('#') ? e.id === q.slice(1) : q === '*' || e.localName === q)), ...extra });
+  const mk = (localName, id = '', extra = {}) => ({ localName, id, contains: () => false, click() {}, ...extra });
+  const refusal = (el, document) => {
+    const page = vm.createContext({ pierceFromPoint: () => cover, el, at: el, covX: 10, covY: 20, ShadowRoot: class {}, document });
+    let message;
+    assert.throws(() => vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}})()`, page), (e) => { message = e.message; return true; });
+    return message;
+  };
+  const line = (el, document) => /click from the page: eval <match> "([^"]*)"; a reload/.exec(refusal(el, document))[1];
+  // In the page: an id that is a plain word and the only one; else the element's place among its tag.
+  const named = mk('button', 'go'), twin = mk('button', 'twin'), twin2 = mk('span', 'twin'), odd = mk('button', 'a:b'), third = mk('button'), svg = mk('path', '', { click: undefined }), custom = mk('Weird.Tag');
+  const doc = rootOf([named, twin, twin2, odd, third, svg, custom]);
+  for (const e of [named, twin, twin2, odd, third, svg, custom]) e.getRootNode = () => doc;
+  assert.equal(refusal(named, doc), 'click covered by <div.bar.sticky> "Cookie bar" — close the overlay or click that element first; if it can\'t be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> "document.querySelector(\'#go\').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
+  assert.equal(line(third, doc), "document.querySelectorAll('button')[3].click()", 'no id: its place among the buttons');
+  assert.equal(line(twin, doc), "document.querySelectorAll('button')[1].click()", 'an id two elements share is not used');
+  assert.equal(line(odd, doc), "document.querySelectorAll('button')[2].click()", 'nor one a shell or a JS string would read');
+  assert.equal(line(custom, doc), "document.querySelectorAll('*')[6].click()", 'nor a tag name that is not plain');
+  assert.equal(line(svg, doc), "document.querySelectorAll('path')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))", 'an element with no click() gets the event');
+  // Through an open shadow root, and through a same-origin frame whose host sits in that shadow root.
+  const host = mk('my-menu'), other = mk('my-menu');
+  const top = rootOf([other, host]);
+  for (const e of [host, other]) e.getRootNode = () => top;
+  const frame = mk('iframe', 'f'), inShadow = mk('button');
+  const shadow = rootOf([inShadow, frame], { host });
+  for (const e of [frame, inShadow]) e.getRootNode = () => shadow;
+  const inFrame = mk('button', 'ok');
+  const frameDoc = rootOf([inFrame], { defaultView: { frameElement: frame } });
+  inFrame.getRootNode = () => frameDoc;
+  assert.equal(line(inShadow, top), "document.querySelectorAll('my-menu')[1].shadowRoot.querySelectorAll('button')[0].click()");
+  assert.equal(line(inFrame, top), "document.querySelectorAll('my-menu')[1].shadowRoot.querySelector('#f').contentDocument.querySelector('#ok').click()");
+  for (const l of [line(third, doc), line(odd, doc), line(custom, doc), line(inFrame, top)]) assert.match(l, /^[A-Za-z0-9 .()'[\]#*{},:_-]+$/, 'nothing in the line that a shell reads inside double quotes');
+  const page = vm.createContext({ pierceFromPoint: () => named, el: named, at: named, covX: 10, covY: 20, ShadowRoot: class {}, document: doc });
   assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, page), 'clear');
 });
 

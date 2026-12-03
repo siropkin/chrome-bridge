@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress covered</title>
+</head>
+<body>
+  <!-- P79: buttons under a cover that can't be closed (a sticky bar, a menu a
+       hover left open). None of the three has an id, like most of what an
+       agent clicks by @ref: the second button of the page, one inside an open
+       shadow root, one inside a same-origin frame. A click on one is refused
+       ("click covered by …"), and the refusal prints the line that clicks
+       that very button from the page. Every click is recorded. -->
+  <h1>Under a cover</h1>
+  <button>Top first</button>
+  <button>Top second</button>
+  <div class="host"></div>
+  <iframe id="f" width="300" height="60" srcdoc="<button>Frame first</button><button>Frame second</button>"></iframe>
+  <div style="position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, .2)">cover</div>
+  <script>
+    window.__ev = [];
+    const rec = (name) => () => window.__ev.push(name);
+    document.querySelectorAll('button')[1].onclick = rec('top');
+    const root = document.querySelector('.host').attachShadow({ mode: 'open' });
+    root.innerHTML = '<button>Shadow first</button><span><button>Shadow second</button></span>';
+    root.querySelectorAll('button')[1].onclick = rec('shadow');
+    const wire = (f) => { const b = f.contentDocument.querySelectorAll('button')[1]; if (b) b.onclick = rec('frame'); };
+    wire(document.getElementById('f'));
+    document.getElementById('f').addEventListener('load', (e) => wire(e.target));
+  </script>
+</body>
+</html>
