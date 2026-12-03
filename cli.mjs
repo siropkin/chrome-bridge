@@ -580,13 +580,18 @@ async function runCommand(cmdName, args) {
       try {
         res = await bridgeFetch(BASE, '/health');
       } catch (e) {
+        // The key folder could not be read (a sandbox that hides it, a wrong
+        // owner): the server may well be running, so "not running" would lie.
+        if (!(e instanceof LocalAuthError) && e?.path) fail(`can't read this OS user's chrome-bridge key (${e.message}), so the bridge on port ${PORT} was not checked — it may be running. Give this user access to that folder, then run node ${SELF} health again`);
         if (!(e instanceof LocalAuthError)) fail(NOT_RUNNING);
         if (e.code !== 'unverified') fail(e.message);
-        const there = await fetch(`${BASE}/health`).then((r) => r.json()).catch(() => null);
+        const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
+        // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
+        const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
         const what =
-          there?.ok === true && /^\d+\.\d+\.\d+$/.test(String(there.v))
-            ? `Its /health reads like a chrome-bridge server's (version ${there.v}): one started by another OS user, or by code from before this user's key existed`
-            : 'Its /health does not read like a chrome-bridge server\'s: another program holds the port';
+          there?.ok === true && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(String(there.v))
+            ? `It answers like a chrome-bridge server (version ${there.v}): one started by another OS user, or by code from before this user's key existed${otherFolder}`
+            : 'It does not answer like a chrome-bridge server: another program holds the port';
         fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
       }
       try {
@@ -811,7 +816,12 @@ async function runCommand(cmdName, args) {
       const after = check ? before : pkgVersion();
       const serverDrift = (h.warn || []).some((w) => /^this server runs|^server code on disk/.test(w));
       const restart = serverHere && (changed || h.v !== after || serverDrift);
-      const elsewhere = h.repo ? `it runs from ${h.repo}; run node ${shellPath(join(h.repo, 'cli.mjs'))} update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
+      // The folder comes from /health, which anything on the port can answer:
+      // it becomes a line to paste only once that program has made the proof
+      // every command asks for (update itself still reads an unproven server:
+      // one from before the key must be updatable).
+      const proven = !serverHere && typeof h.repo === 'string' && (await bridgeFetch(BASE, '/health').then(() => true, () => false));
+      const elsewhere = proven ? `it runs from ${h.repo}; run node ${shellPath(join(h.repo, 'cli.mjs'))} update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
       if (check) {
         print({ repo, target, via: isGit ? 'git' : 'download', steps, restart: serverHere ? 'when anything changed or the server runs older code' : `no — ${elsewhere}`, ...(plan.note ? { note: plan.note } : {}) });
         break;

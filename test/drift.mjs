@@ -66,6 +66,9 @@ test('no warning names the CLI without its path, and a path with a space arrives
   const cli = shellPath('/Users/a b/chrome-bridge/cli.mjs');
   assert.equal(cli, '"/Users/a b/chrome-bridge/cli.mjs"');
   assert.equal(shellPath('/opt/cb/cli.mjs'), '/opt/cb/cli.mjs');
+  assert.equal(shellPath('C:\\Users\\me\\chrome-bridge\\cli.mjs'), 'C:\\Users\\me\\chrome-bridge\\cli.mjs');
+  // a bracket, a quote or a ; would end the name in a shell
+  for (const p of ['/Users/me/proj(old)/cli.mjs', "/Users/o'brien/cb/cli.mjs", '/tmp/x;id;/cli.mjs']) assert.equal(shellPath(p), JSON.stringify(p));
   assert.ok(CLI.replace(/^"|"$/g, '').endsWith('cli.mjs') && !/^cli\.mjs$/.test(CLI), CLI);
   const seats = [
     { pid: 'a', name: 'oak', v: '1.30.7', install: 'store' },

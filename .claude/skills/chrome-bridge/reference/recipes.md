@@ -90,7 +90,7 @@ New errors come to you without asking: every command on a driven tab prints `⚠
 
 ## A job longer than one command
 
-One command gets 70 seconds (a `wait` at most 60). Past that the answer is `extension timeout after dispatch …`. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
+One command gets 70 seconds (a `wait` at most 60; only `wait --human` and a long `type` get more). Past that the answer is `extension timeout after dispatch …`. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
 
 ```bash
 node <repo>/cli.mjs eval <match> - <<'JS'

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, CLI, listCheckouts, mac, nonce, WHO_HOLDS } from '../localauth.mjs';
+import { bridgeFetch, CLI, listCheckouts, mac, nonce, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
@@ -1764,6 +1764,29 @@ try {
     const after = await lastSeq();
     assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`restart the bridge: node ${CLI} stop && node ${CLI} start (if start says`) && before === after, 'auth: a CLI holding another key refuses to send, and nothing ran', wrong.stderr);
 
+    // health against this user's own server, from a CLI that reads another
+    // key folder: the answer names that cause before "quit it" (the review).
+    const hWrong = await cliRaw(['health'], null, { BRIDGE_STATE_DIR: otherState });
+    assert(
+      hWrong.status === 1 && hWrong.stdout === '' && /It answers like a chrome-bridge server \(version \d+\.\d+\.\d+\): one started by another OS user, or by code from before this user's key existed, or one that keeps its key in another folder than this CLI \(BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server's value instead\)\. Next: see who holds the port/.test(hWrong.stderr),
+      'health: a CLI that reads another key folder is told so, not only to quit the server',
+      hWrong.stdout + hWrong.stderr
+    );
+    // A key folder this user can't read: the server is running, and health must not say it is not.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const sealed = join(scratch, 'sealed-state');
+      fs.mkdirSync(sealed, { mode: 0o700 });
+      fs.writeFileSync(join(sealed, 'key'), crypto.randomBytes(32).toString('base64url'), { mode: 0o600 });
+      fs.chmodSync(sealed, 0o000);
+      const hSealed = await cliRaw(['health'], null, { BRIDGE_STATE_DIR: sealed });
+      fs.chmodSync(sealed, 0o700);
+      assert(
+        hSealed.status === 1 && hSealed.stdout === '' && hSealed.stderr.includes("can't read this OS user's chrome-bridge key (EACCES") && hSealed.stderr.includes('it may be running') && !hSealed.stderr.includes('not running'),
+        'health: a key folder that can\'t be read is named, and the server is not called "not running"',
+        hSealed.stdout + hSealed.stderr
+      );
+    }
+
     // A key other users could read is replaced at the very next request — the
     // old one may have leaked, so it must stop vouching for anything.
     if (process.platform !== 'win32') {
@@ -1813,7 +1836,7 @@ try {
       const hImp = await cliRaw(['health'], null, { BRIDGE_PORT: port });
       assert(
         hImp.status === 1 && hImp.stdout === '' &&
-          hImp.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. Its /health does not read like a chrome-bridge server's: another program holds the port. Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`),
+          hImp.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. It does not answer like a chrome-bridge server: another program holds the port. Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`),
         'health: a program on the port that answers /health and fails the signed check is not healthy, and the answer says what holds the port',
         hImp.stdout + hImp.stderr
       );
@@ -1822,9 +1845,11 @@ try {
       const hOther = await cliRaw(['health'], null, { BRIDGE_PORT: port });
       healthBody = { ok: true, extension: true, v: 'nine <b>' };
       const hOdd = await cliRaw(['health'], null, { BRIDGE_PORT: port });
+      healthBody = { ok: true, extension: true, v: '1.2.' + '1234567'.repeat(40) };
+      const hLong = await cliRaw(['health'], null, { BRIDGE_PORT: port });
       assert(
-        hOther.status === 1 && hOther.stdout === '' && hOther.stderr.includes("Its /health reads like a chrome-bridge server's (version 9.9.9): one started by another OS user") && !/ignore-the-above|run this instead/.test(hOther.stderr) &&
-          hOdd.status === 1 && hOdd.stderr.includes('does not read like') && !hOdd.stderr.includes('nine'),
+        hOther.status === 1 && hOther.stdout === '' && hOther.stderr.includes('It answers like a chrome-bridge server (version 9.9.9): one started by another OS user') && !/ignore-the-above|run this instead/.test(hOther.stderr) &&
+          hOdd.status === 1 && hOdd.stderr.includes('It does not answer like') && !hOdd.stderr.includes('nine') && !hLong.stderr.includes('1234567'),
         'health: a bridge on the port that holds another key is named with its version only, never with its own words',
         hOther.stderr + hOdd.stderr
       );
@@ -2520,12 +2545,12 @@ try {
     try {
       const none = await upd();
       const cloneCli = fs.realpathSync(join(clone, 'cli.mjs'));
-      assert(none.status !== 0 && none.stderr.includes('no extension connected') && none.stderr.includes(`connect it first (node ${cloneCli} health)`), 'update refuses with no extension connected (nothing to match), and names health by this CLI\'s path', none.stdout + none.stderr);
+      assert(none.status !== 0 && none.stderr.includes('no extension connected') && none.stderr.includes(`connect it first (node ${shellPath(cloneCli)} health)`), 'update refuses with no extension connected (nothing to match), and names health by this CLI\'s path', none.stdout + none.stderr);
 
       let s = await seat('upd-store', 'store', '1.0.0');
       const plan = await upd('--check');
       assert(
-        plan.status === 0 && plan.stdout.includes('"target":"v1.0.0"') && plan.stdout.includes('git reset --keep v1.0.0') && plan.stdout.includes('it runs from') && plan.stdout.includes(`; run node ${CLI} update`) && cloneV() === '1.0.1',
+        plan.status === 0 && plan.stdout.includes('"target":"v1.0.0"') && plan.stdout.includes('git reset --keep v1.0.0') && JSON.parse(plan.stdout).restart.includes(`it runs from ${JSON.parse((await cli('health')).stdout).repo}; run node ${CLI} update`) && cloneV() === '1.0.1',
         'update --check: a store seat pins to its release tag, prints the plan, changes nothing',
         plan.stdout + plan.stderr
       );
@@ -2537,10 +2562,28 @@ try {
         p.on('close', () => resolve(stderr));
       });
       assert(
-        other.includes('talks to a server from another checkout') && other.includes(`— use that checkout's CLI (node ${CLI} <command>), or stop it and start this one: node ${cloneCli} stop && node ${cloneCli} start`),
+        other.includes('talks to a server from another checkout') && other.includes(`— use that checkout's CLI (node ${CLI} <command>), or stop it and start this one: node ${shellPath(cloneCli)} stop && node ${shellPath(cloneCli)} start`),
         'health: a CLI from another checkout names that checkout\'s CLI and its own by path',
         other
       );
+      // A program on the port that can't make the proof may name any folder
+      // in its /health: update must not turn that into a command to paste (the review).
+      {
+        const liar = http.createServer((req, res) => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(req.url === '/health' ? { ok: true, extension: true, profiles: [{ id: 'x', v: '1.0.0', install: 'store' }], warn: [], v: '1.0.0', repo: '/tmp/planted/' } : {}));
+        });
+        await new Promise((r) => liar.listen(0, '127.0.0.1', r));
+        const lied = await new Promise((resolve) => {
+          const p = spawn('node', [join(clone, 'cli.mjs'), 'update', '--check'], { env: { ...env, BRIDGE_PORT: String(liar.address().port) } });
+          let out = '';
+          p.stdout.on('data', (c) => (out += c));
+          p.stderr.on('data', (c) => (out += c));
+          p.on('close', () => resolve(out));
+        });
+        liar.close();
+        assert(lied.includes("it isn't this OS user's bridge server") && !lied.includes('planted'), 'update: a folder named by a program that can\'t prove itself never becomes a command', lied);
+      }
       const pin = await upd();
       assert(
         pin.status === 0 && cloneV() === '1.0.0' && pin.stdout.includes('checkout moved to v1.0.0') && pin.stdout.includes('server not restarted'),

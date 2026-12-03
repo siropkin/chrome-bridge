@@ -49,7 +49,10 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 // The CLI's own path, for every "run this next" line: `node cli.mjs start`
 // works only from the checkout, and an agent's shell is rarely there. Quoted
 // when it holds a space: the line is pasted into a shell.
-export const shellPath = (p) => (/\s/.test(p) ? JSON.stringify(p) : p);
+// ponytail: double quotes for anything a shell could read as more than a name
+// (a space, a bracket, a quote, ; or &). A $ or a backtick in a folder's name
+// stays live inside them: single quotes would fix sh and break cmd.exe.
+export const shellPath = (p) => (/[^\w./\\:@%+=,-]/.test(p) ? JSON.stringify(p) : p);
 export const CLI = shellPath(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
 
 // The command that shows who holds a port, for this computer: Windows has no lsof.
