@@ -345,6 +345,12 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     --max caps the long edge (default 1280, sized for agent
                                     reading; 0 = native res — use it for any screenshot a
                                     human will see: PRs, issues, chat, docs);
+                                    --scale N multiplies the picture's size, never past the
+                                    --max cap (0.5 = half). Above 1 with --crop or --full,
+                                    Chrome draws the page again that much bigger, so text
+                                    gets sharper: --crop x,y,w,h --scale 2 --max 0. A plain
+                                    viewport shot above 1 only gets bigger pixels, no detail:
+                                    for that, emulate <match> <w> <h> dsf=2, then --max 0;
                                     --diff compares against the previous --diff shot and, on
                                     change, saves ONLY the changed region (canvas/pixel changes
                                     the tree can't see); --crop takes a measure rect (CSS px,

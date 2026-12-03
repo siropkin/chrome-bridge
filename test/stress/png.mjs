@@ -7,6 +7,8 @@
 //   clear@x,y  the pixel is not red
 //   nored      the picture holds no red pixel at all
 //   taller@h   the picture is taller than h (CSS px): a legend was added
+//   edges@y,n  the row at y holds at least n hard edges (a dark pixel beside a
+//              light one): fine stripes came out as stripes, not as a blur
 // x,y are CSS px of the picture (cssWidth is how many CSS px its width holds,
 // so the same check reads a 1x and a 2x capture); a negative y counts from the
 // bottom edge. Prints "ok", or each check that failed with what it found.
@@ -49,6 +51,11 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
       if (n) bad.push(`nored: ${n} red pixels`);
     } else if (kind === 'taller') {
       if (!(img.height > Number(arg) * k + 1)) bad.push(`taller@${arg}: the picture is ${img.height} px tall, ${Math.round(img.height / k)} CSS px`);
+    } else if (kind === 'edges') {
+      const [cy, want] = arg.split(',').map(Number), y = Math.round(cy * k);
+      let n = 0;
+      for (let x = 1; x < img.width; x++) if (Math.abs(img.at(x, y)[0] - img.at(x - 1, y)[0]) > 128) n++;
+      if (n < want) bad.push(`edges@${arg}: ${n} hard edges in the ${img.width} px of row ${y}`);
     } else {
       const [cx, cy] = arg.split(',').map(Number);
       const x = Math.round(cx * k), y = Math.round(cy < 0 ? img.height + cy * k : cy * k);

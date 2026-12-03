@@ -660,6 +660,15 @@ s_boxes() {
   "${CLI[@]}" shot "$U" "$OUT/box-crop.png" --max 0 --crop 80,60,400,200 --box '#save' --box '#total' --profile "$P1" >"$L" 2>&1
   assert_grep "--crop with boxes answers" "$L" '^boxed: 1 button "Save changes" · 2 heading "Total: 42"$'
   pxok "--crop: the boxes sit where the elements are inside the crop" "$OUT/box-crop.png" 400 red@14,40 red@166,40 red@14,155 clear@90,40
+  # P64: --scale above 1 with --crop is a real redraw, not an enlarged copy.
+  # #fine holds stripes a quarter of a CSS px wide; at --scale 4 they come out
+  # as stripes (hundreds of hard edges in one row), which no copy of the native
+  # capture could hold: that one is 100 or 200 px across
+  "${CLI[@]}" shot "$U" "$OUT/fine-1.png" --max 0 --crop 600,200,100,20 --profile "$P1" >"$L" 2>&1
+  "${CLI[@]}" shot "$U" "$OUT/fine-4.png" --max 0 --crop 600,200,100,20 --scale 4 --profile "$P1" >>"$L" 2>&1
+  r=$(node -e "const w = (f) => require('fs').readFileSync(f).readUInt32BE(16); console.log(w('$OUT/fine-4.png') / w('$OUT/fine-1.png'))" 2>&1)
+  [ "$r" = 4 ] && ok "--crop with --scale 4 saves a picture 4 times as wide" || bad "--crop with --scale 4: the picture is $r times as wide, not 4"
+  pxok "--crop with --scale 4 draws the page again: quarter-px stripes come out as stripes" "$OUT/fine-4.png" 100 edges@10,300
   # --full: an element 2600 px down the page is in the picture, and boxed there
   "${CLI[@]}" shot "$U" "$OUT/box-full.png" --max 0 --full --box '#far' --label "Far below" --profile "$P1" >"$L" 2>&1
   assert_grep "--full boxes an element far below the screen" "$L" '^boxed: 1 <p> "Far below"$'
