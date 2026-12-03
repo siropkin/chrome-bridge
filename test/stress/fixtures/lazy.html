@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress lazy</title>
+<style>
+  #shelf { width: 300px; }
+  #shelf p { height: 40px; margin: 0; }
+</style>
+</head>
+<body>
+  <!-- P59: a page that loads only when it is seen. The shelf fills when an
+       IntersectionObserver first reports it (a lazy list). Chrome draws no
+       frames for a hidden tab, so in one that was opened in the background
+       that never happens: the shelf stays empty and 0 px high. Nothing else
+       here changes (on Linux a background tab whose page keeps changing draws
+       only a few frames a second, also under focus emulation). -->
+  <h1>Lazy fixture</h1>
+  <div id="shelf"></div>
+  <script>
+    new IntersectionObserver((entries, io) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      io.disconnect();
+      document.getElementById('shelf').innerHTML = '<p>Shelf loaded</p><p>Second row</p>';
+    }).observe(document.getElementById('shelf'));
+  </script>
+</body>
+</html>

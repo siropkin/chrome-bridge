@@ -915,8 +915,9 @@
   }
 
   // Warnings that ride the reply envelope itself, in print order: server
-  // hygiene (stale extension code, version drift — #63), then page errors new
-  // since the previous command (page text: control chars stripped).
+  // hygiene (stale extension code, version drift — #63), then the command's
+  // own line (measure on a hidden tab), then page errors new since the
+  // previous command (page text: control chars stripped).
   function replyWarnings(reply) {
     const lines = [];
     if (Array.isArray(reply?.warn)) for (const w of reply.warn) lines.push('⚠ ' + w);

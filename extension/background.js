@@ -384,7 +384,10 @@ async function runCommand(link, msg, ask) {
     }
     // A separate field, never merged into result: eval output stays byte-identical for scripts parsing it.
     const pageErrors = off ? null : await pageErrorsFor(msg);
-    return { ok: true, result, ...(pageErrors ? { pageErrors } : {}) };
+    // msg._aside: a ⚠ line about the answer that is not part of it (measure on
+    // a hidden tab). It rides the envelope's `warn`, next to the server's own
+    // lines: the CLI prints those to stderr, the cloud arm under the result.
+    return { ok: true, result, ...(msg._aside ? { warn: [msg._aside] } : {}), ...(pageErrors ? { pageErrors } : {}) };
   } catch (err) {
     failed = true;
     let wrapped = wrapErr(err); // raw Chrome tab-gone noise → named cause + recovery
@@ -4908,6 +4911,59 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
 // is seen (read receipts, autoplay).
 const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front while no tab or window comes forward; Chrome's debugging bar stays until unemulate <match>). Only if that changes nothing: activate <match> (it takes the person's tab and raises Chrome over their other apps).";
 
+// What a hidden tab does to a page, for the two reads that answer as if
+// nothing were wrong (P59): a wait that ran out of time, and measure. Chrome
+// draws no frames for a hidden page, so what waits for one never happens.
+// Measured 2026-12-02 on Chrome 158, macOS, in a background tab: no
+// IntersectionObserver or ResizeObserver callback, no animation frame, no
+// scroll event, no <dialog> close event, smooth scrolling moved nothing, CSS
+// animations and transitions stayed at their first frame (a popover that
+// opens from scale 0.8 measured 160 px of its 200), and a 50 ms timer ran
+// about once a second. Said only: the bridge never switches the emulation on
+// by itself (QUIET_FRONT).
+const HIDDEN_PAUSED = 'a hidden page pauses lazy loading and animations and slows its timers';
+// '' for a page that counts as in front (or one that can't be asked); for a
+// hidden one 'hidden', or 'moving' when it holds an animation of its own (the
+// pill's are the bridge's: every driven tab has one). A function, not a string
+// for runEval: a strict-CSP page would attach the debugger for it.
+const hiddenTab = (tabId) =>
+  injectMain(tabId, () => {
+    if (document.visibilityState !== 'hidden') return '';
+    const ours = (t) => !t || !!t.closest?.('[id^="bridge-"]') || /^bridge-/.test(t.getRootNode?.().host?.id || '');
+    return document.getAnimations().some((a) => !ours(a.effect?.target)) ? 'moving' : 'hidden';
+  }).then((r) => r?.[0]?.result || '', () => '');
+// wait's three page waits (not --human: that one is the person's).
+async function waitOnPage(tab, msg) {
+  try {
+    if (msg.pixel) return await waitPixel(tab, msg);
+    if (typeof msg.js === 'string' && msg.js) return await runEval(tab.id, waitJsSrc(msg), msg.world);
+    return await runEval(tab.id, waitSrc(msg));
+  } catch (e) {
+    if (!/timeout after \d+ms/.test(errText(e)) || !(await hiddenTab(tab.id))) throw e;
+    // On the first line: a strict-CSP page's error carries a stack under it.
+    const [head, ...stack] = errText(e).split('\n');
+    throw new Error([`${head}. This tab is hidden, and ${HIDDEN_PAUSED}, so what this waits for may never come here. ${QUIET_FRONT}`, ...stack].join('\n'));
+  }
+}
+// The sizes stay the answer; the line goes beside it (msg._aside, see
+// runCommand), and only with a reason to doubt them: nothing matched, a size
+// of 0, or an animation on the page. Background tabs are the usual place to
+// work, and a line on every measure there would send agents to attach the
+// debugger for sizes that are right.
+async function cmdMeasure(tab, msg) {
+  const out = await runEval(tab.id, measureSrc(msg.selector));
+  const state = await hiddenTab(tab.id);
+  let doubt = state === 'moving';
+  if (state === 'hidden') {
+    try {
+      const rects = JSON.parse(out);
+      doubt = !rects.length || rects.some((r) => !r.w || !r.h);
+    } catch {}
+  }
+  if (doubt) msg._aside = `tab is hidden — ${HIDDEN_PAUSED}, so a size here can be 0, or the one an animation starts from, not what a person would see. ${QUIET_FRONT}`;
+  return out;
+}
+
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
   // CDP Input.dispatch* on a hidden tab fires ZERO page events while the
   // command would still report success — and the coords trustedPointSrc
@@ -7460,7 +7516,7 @@ async function handle(msg) {
 
   if (msg.type === 'measure') {
     const tab = await findTab(msg);
-    return await runEval(tab.id, measureSrc(msg.selector));
+    return await cmdMeasure(tab, msg);
   }
 
   if (msg.type === 'grid') {
@@ -7547,9 +7603,7 @@ async function handle(msg) {
   if (msg.type === 'wait') {
     const tab = await findTab(msg);
     if (msg.human) return await waitHuman(tab, msg);
-    if (msg.pixel) return await waitPixel(tab, msg);
-    if (typeof msg.js === 'string' && msg.js) return await runEval(tab.id, waitJsSrc(msg), msg.world);
-    return await runEval(tab.id, waitSrc(msg));
+    return await waitOnPage(tab, msg);
   }
 
   if (msg.type === 'console') {

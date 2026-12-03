@@ -1495,6 +1495,68 @@ test('wait --js timeout names the last value or the last error', async () => {
   await assert.rejects(vm.runInContext(waitJsSrc({ js: 'n', timeout: 50 }), page), /\(last value: 0\)/);
 });
 
+// P59: the two reads that answered as if nothing were wrong on a hidden tab.
+// hidden: false, true, 'moving' (a hidden page that holds an animation), 'pill' (one whose only animations are the bridge's own) or 'gone' (a tab that can't be asked).
+function hiddenHarness({ hidden, waitError, rects = '[{"w":300,"h":40}]' }) {
+  const asked = [];
+  const on = (inBridge, host) => ({ effect: { target: { closest: () => (inBridge ? {} : null), getRootNode: () => ({ host }) } } });
+  const animations = { moving: [on(true), on(false)], pill: [on(true), on(false, { id: 'bridge-banner' }), { effect: null }] }[hidden] || [];
+  const page = { document: { visibilityState: hidden ? 'hidden' : 'visible', getAnimations: () => animations } };
+  const context = vm.createContext({
+    errText: (e) => String(e?.message || e),
+    waitSrc: () => 'WAIT', waitJsSrc: () => 'WAITJS', measureSrc: () => 'MEASURE',
+    waitPixel: async () => { throw new Error(waitError); },
+    // The visibility read is a function injected into the page: run it against the fake one.
+    injectMain: async (tabId, func) => {
+      asked.push('visibility');
+      if (hidden === 'gone') throw new Error('No tab with id: 7.');
+      return [{ result: vm.runInContext(`(${func})()`, vm.createContext(page)) }];
+    },
+    runEval: async (tabId, code) => {
+      asked.push(code);
+      if (code === 'MEASURE') return rects;
+      if (waitError) throw new Error(waitError);
+      return 'found #x';
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('const QUIET_FRONT ='), source.indexOf('async function trustedInput(')), context);
+  return { context, asked };
+}
+
+test('a wait that ran out of time on a hidden tab says the page is paused there and names emulate focus first; on a page in front, and for any other error, the answer is unchanged (P59)', async () => {
+  const timeout = 'async: timeout after 1500ms waiting for #x — if the page is still loading, wait again; otherwise snap the tab to see what it shows instead';
+  const said = '. This tab is hidden, and a hidden page pauses lazy loading and animations and slows its timers, so what this waits for may never come here. Run emulate <match> focus, then this command again (';
+  for (const msg of [{}, { js: 'ready' }, { pixel: true }]) // a selector or text, --js, --pixel-change
+    await assert.rejects(hiddenHarness({ hidden: true, waitError: timeout }).context.waitOnPage({ id: 7 }, msg), (e) => e.message.startsWith(timeout + said) && / Only if that changes nothing: activate <match> \(.*\)\.$/.test(e.message), JSON.stringify(msg));
+  await assert.rejects(hiddenHarness({ hidden: false, waitError: timeout }).context.waitOnPage({ id: 7 }, {}), (e) => e.message === timeout, 'a page that counts as in front: the timeout alone');
+  await assert.rejects(hiddenHarness({ hidden: 'gone', waitError: timeout }).context.waitOnPage({ id: 7 }, {}), (e) => e.message === timeout, 'a tab that can no longer be asked: the timeout alone');
+  // A strict-CSP page's error carries a stack: the sentence goes on the first line, where it is read.
+  const csp = 'cdp: Uncaught (in promise) Error: timeout after 500ms waiting for the --js condition (last value: false)';
+  await assert.rejects(hiddenHarness({ hidden: true, waitError: csp + '\n    at <anonymous>:12:9' }).context.waitOnPage({ id: 7 }, { js: 'x' }), (e) => e.message.startsWith(csp + said) && e.message.endsWith('\n    at <anonymous>:12:9'));
+  const other = hiddenHarness({ hidden: true, waitError: 'released mid-watch — the tab was released' });
+  await assert.rejects(other.context.waitOnPage({ id: 7 }, { pixel: true }), (e) => e.message === 'released mid-watch — the tab was released');
+  assert.ok(!other.asked.includes('visibility'), 'an error that is no timeout asks the page nothing more');
+  assert.equal(await hiddenHarness({ hidden: true }).context.waitOnPage({ id: 7 }, {}), 'found #x', 'a wait that found its target says nothing about the tab');
+});
+
+test('measure on a hidden tab answers with the sizes alone, and puts the hidden-tab line beside them only with a reason to doubt them: nothing matched, a size of 0, an animation on the page (P59)', async () => {
+  const line = /^tab is hidden — a hidden page pauses lazy loading and animations and slows its timers, so a size here can be 0, or the one an animation starts from, not what a person would see\. Run emulate <match> focus, then this command again .* activate <match> /;
+  const measured = async (opts) => {
+    const msg = { selector: '#x' };
+    const out = await hiddenHarness(opts).context.cmdMeasure({ id: 7 }, msg);
+    assert.equal(out, opts.rects ?? '[{"w":300,"h":40}]', 'the answer stays the JSON a script parses');
+    return msg._aside;
+  };
+  assert.match(await measured({ hidden: true, rects: '[{"w":300,"h":0}]' }), line, 'a lazy shelf that never loaded');
+  assert.match(await measured({ hidden: true, rects: '[{"w":300,"h":40},{"w":0,"h":0}]' }), line, 'one of several');
+  assert.match(await measured({ hidden: true, rects: '[]' }), line, 'nothing matched: the content may not be there yet');
+  assert.match(await measured({ hidden: 'moving' }), line, 'sizes that look fine on a page with an animation, which a hidden tab holds at its first frame');
+  assert.equal(await measured({ hidden: true }), undefined, 'a laid-out element on a still page: background tabs are the usual place to work, no line');
+  assert.equal(await measured({ hidden: 'pill' }), undefined, 'the pill\'s own animations (every driven tab has them) are not the page\'s');
+  assert.equal(await measured({ hidden: false, rects: '[{"w":0,"h":0}]' }), undefined, 'a size of 0 on a page in front is the page\'s own');
+  assert.equal(await measured({ hidden: 'gone', rects: '[]' }), undefined, 'a tab that can\'t be asked gets no guess');
+});
+
 // --- Ask (D3b): the question window, with fake chrome.windows and the page's messages.
 const askSource = source.slice(source.indexOf('// --- Ask: the person'), source.indexOf('// --- Commands ---'));
 function askFakes({ create } = {}) {
@@ -1839,6 +1901,13 @@ test('links: every link strips caller _fields, tags _link and replies on the rec
   await local.recv({ id: 1, type: 'snap', urlMatch: 'x', _tabId: 99, _pill: true, _markedByMe: true, _warn: 'forged', _link: 'cloud', _ask: { command: 'snap' }, _askAt: { tabId: 99, host: 'x' }, _askTabs: [99] });
   assert.deepEqual(h.handled[0], { id: 1, type: 'snap', urlMatch: 'x', _link: 'local' });
   assert.deepEqual(local.sent, [{ id: 1, ok: true, result: 'ok' }], 'a forged _warn never reaches the reply');
+  // A command's own line beside its answer (P59: measure on a hidden tab) rides the envelope as `warn`; a caller can't forge one.
+  const aside = linksHarness({ handle: (msg) => { if (msg.type === 'measure') msg._aside = 'tab is hidden — …'; return '[]'; } });
+  await aside.flush();
+  await aside.sockets[0].open();
+  await aside.sockets[0].recv({ id: 1, type: 'measure', urlMatch: 'x', selector: '#a' });
+  await aside.sockets[0].recv({ id: 2, type: 'snap', urlMatch: 'x', _aside: 'forged' });
+  assert.deepEqual(aside.sockets[0].sent, [{ id: 1, ok: true, result: '[]', warn: ['tab is hidden — …'] }, { id: 2, ok: true, result: '[]' }]);
   // A second link runs at the same time and keeps its own replies.
   h.context.addLink({ id: 'cloud', label: 'cloud', url: 'wss://hub.test/arm', retry: [1000, 30000], dial: async () => 'wss://hub.test/arm' });
   h.context.connect(h.context.links.get('cloud'));

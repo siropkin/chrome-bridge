@@ -453,6 +453,28 @@ s_waits() {
   assert_grep "page error line carries the message" "$OUT/05-err.log" 'error STRESS-PAGEERR'
   "${CLI[@]}" snap "change.html?x=wait" >"$OUT/05-err2.log" 2>&1
   assert_ngrep "a reported page error is not repeated" "$OUT/05-err2.log" 'STRESS-PAGEERR'
+  # P59: a hidden tab pauses the page, and the two reads that answered as if
+  # nothing were wrong say so. lazy.html fills its shelf when an
+  # IntersectionObserver first fires: never, in a tab opened in the background.
+  local Z="lazy.html?x=wait"
+  "${CLI[@]}" open "$FX/$Z" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "$Z" --text 'Shelf loaded' --timeout 1500 --profile "$P1" >"$OUT/05-hidden.log" 2>&1 && bad "a lazy page in a hidden tab must not load" || true
+  assert_grep "a wait that ran out of time on a hidden tab says the page is paused there, and names emulate focus first, activate second" "$OUT/05-hidden.log" 'timeout after 1500ms waiting for "Shelf loaded" — if the page is still loading, wait again; otherwise snap the tab to see what it shows instead\. This tab is hidden, and a hidden page pauses lazy loading .* emulate <match> focus.* activate <match>'
+  "${CLI[@]}" measure "$Z" '#shelf' --profile "$P1" >"$OUT/05-measure.log" 2>"$OUT/05-measure.err"
+  assert_grep "measure on a hidden tab still answers with the sizes alone (the unloaded shelf is 0 px high)" "$OUT/05-measure.log" '^\[\{"text":"","x":[0-9]+,"y":[0-9]+,"w":300,"h":0,.*\}\]$'
+  assert_grep "and says beside them that a hidden page is paused, with emulate focus first, activate second" "$OUT/05-measure.err" '^⚠ tab is hidden — a hidden page pauses lazy loading .* emulate <match> focus.* activate <match>'
+  "${CLI[@]}" measure "$Z" 'h1' --profile "$P1" >"$OUT/05-measure.log" 2>"$OUT/05-measure.err"
+  assert_grep "an element that is laid out measures the same on the hidden tab" "$OUT/05-measure.log" '^\[\{"text":"Lazy fixture",.*"h":[1-9]'
+  assert_ngrep "with no line: a size that is there on a still page is not doubted" "$OUT/05-measure.err" 'tab is hidden'
+  "${CLI[@]}" emulate "$Z" focus --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "$Z" --text 'Shelf loaded' --timeout 10000 --profile "$P1" >"$OUT/05-hidden.log" 2>&1
+  assert_grep "under emulate focus the same wait finds the lazy content" "$OUT/05-hidden.log" '^found text "Shelf loaded"$'
+  "${CLI[@]}" measure "$Z" '#shelf' --profile "$P1" >"$OUT/05-measure.log" 2>"$OUT/05-measure.err"
+  assert_grep "and measure reads the loaded shelf" "$OUT/05-measure.log" '"w":300,"h":80,'
+  assert_ngrep "with no hidden-tab line" "$OUT/05-measure.err" 'tab is hidden'
+  "${CLI[@]}" wait "$Z" --text 'Never there' --timeout 500 --profile "$P1" >"$OUT/05-hidden.log" 2>&1 || true
+  assert_ngrep "a wait that runs out of time on a page that counts as in front does not blame the tab" "$OUT/05-hidden.log" 'tab is hidden'
+  "${CLI[@]}" close "$Z" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 6
@@ -1598,7 +1620,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue

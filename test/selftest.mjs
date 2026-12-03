@@ -2336,7 +2336,8 @@ try {
   // predates any checkout deterministically; a fresh boot and store installs
   // stay quiet.
   {
-    const reply = (ext) => ext.onMessage((msg) => ext.send({ id: msg.id, ok: true, result: null }));
+    // A measure answers with a line of its own beside the result (P59: a hidden tab).
+    const reply = (ext) => ext.onMessage((msg) => ext.send({ id: msg.id, ok: true, result: msg.type === 'measure' ? '[]' : null, ...(msg.type === 'measure' ? { warn: ['tab is hidden — the page is paused'] } : {}) }));
     const extStale = await wsClient(PORT, 'stale-dev', 'stale-seat', 'dev', undefined, 1000);
     reply(extStale);
     const extFresh = await wsClient(PORT, 'fresh-dev', 'fresh-seat', 'dev', undefined, Date.now());
@@ -2358,6 +2359,12 @@ try {
       'stale-code warning rides every /cmd reply (tabs still succeeds)',
       tw.stdout + tw.stderr
     );
+    // The reply's own line is kept beside the server's (the server used to overwrite `warn`), and comes after it; stdout stays the result.
+    const mw = await cli('measure', 'x', '.a', '--profile', 'stale-dev');
+    const iStale = mw.stderr.indexOf('⚠ extension code on disk changed'), iOwn = mw.stderr.indexOf('⚠ tab is hidden — the page is paused');
+    assert(mw.status === 0 && mw.stdout.trim() === '[]' && iStale >= 0 && iOwn > iStale, "a reply's own warning line reaches stderr after the server's, stdout untouched", mw.stdout + mw.stderr);
+    const mf = await cli('measure', 'x', '.a', '--profile', 'fresh-dev');
+    assert(mf.status === 0 && mf.stdout.trim() === '[]' && mf.stderr.trim() === '⚠ tab is hidden — the page is paused', "a reply's own warning line is the only one when the server has none", mf.stdout + mf.stderr);
     const tf = await cli('tabs', '--profile', 'fresh-dev');
     assert(!tf.stderr.includes('fresh-seat'), 'a fresh-boot dev seat is never the one named in the warn', tf.stderr);
     for (const e of [extStale, extFresh, extStaleStore]) e.socket.destroy();

@@ -788,7 +788,8 @@ const server = http.createServer((req, res) => {
       const warns = currentDrift()
         .filter((w) => !w.pid || !dispatch.profile || w.pid === dispatch.profile)
         .map((w) => w.text);
-      if (warns.length && out && typeof out === 'object') out.warn = warns;
+      // A reply can bring a line of its own (measure on a hidden tab): it follows the server's.
+      if (warns.length && out && typeof out === 'object') out.warn = [...warns, ...(Array.isArray(out.warn) ? out.warn : [])];
       diagnostics.finish(diagnosticToken, { ...msg, profile: dispatch.profile }, out, dispatch.extensionVersion);
       res.end(JSON.stringify(out));
     });
