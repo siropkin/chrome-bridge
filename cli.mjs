@@ -96,6 +96,35 @@ const imgDims = (b) => {
 // works from the checkout, and an agent's shell is rarely there.
 const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`;
 
+// /health, read only after the program on the port made the proof every
+// command asks for (`health` since P68; `profiles`, `start` and `uninstall`
+// since P81). Answering /health proves nothing: another program on the port
+// read as a healthy bridge, and what it listed as profiles was printed into
+// an agent's context. What an unproven program says about itself is never
+// printed: only whether it answers like a bridge.
+// null: nothing answers on the port.
+async function provenHealth() {
+  let res;
+  try {
+    res = await bridgeFetch(BASE, '/health');
+  } catch (e) {
+    // The key folder could not be read (a sandbox that hides it, a wrong
+    // owner): the server may well be running, so "not running" would lie.
+    if (!(e instanceof LocalAuthError) && e?.path) fail(`can't read this OS user's chrome-bridge key (${e.message}), so the bridge on port ${PORT} was not checked — it may be running. Give this user access to that folder, then run node ${SELF} health again`);
+    if (!(e instanceof LocalAuthError)) return null;
+    if (e.code !== 'unverified') fail(e.message);
+    const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
+    // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
+    const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
+    const what =
+      there?.ok === true && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(String(there.v))
+        ? `It answers like a chrome-bridge server (version ${there.v}): one started by another OS user, or by code from before this user's key existed${otherFolder}`
+        : 'It does not answer like a chrome-bridge server: another program holds the port';
+    fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
+  }
+  return res.json().catch(() => null);
+}
+
 // soft: return { error } instead of exiting — for callers that translate a
 // known server-side failure into their own advice (extreload's bootstrap).
 let lastStop = null; // the last command's needs_human or blocked verdict: `batch` stops at one
@@ -572,30 +601,9 @@ async function runCommand(cmdName, args) {
     }
 
     case 'health': {
-      // The signed check `start` makes (P68). Answering /health proves nothing:
-      // another program on the port read as a healthy bridge until the first
-      // command was refused. What it says about itself is not printed (it is
-      // not this user's program): only whether it answers like a bridge.
-      let res;
+      const h = await provenHealth();
+      if (!h) fail(NOT_RUNNING);
       try {
-        res = await bridgeFetch(BASE, '/health');
-      } catch (e) {
-        // The key folder could not be read (a sandbox that hides it, a wrong
-        // owner): the server may well be running, so "not running" would lie.
-        if (!(e instanceof LocalAuthError) && e?.path) fail(`can't read this OS user's chrome-bridge key (${e.message}), so the bridge on port ${PORT} was not checked — it may be running. Give this user access to that folder, then run node ${SELF} health again`);
-        if (!(e instanceof LocalAuthError)) fail(NOT_RUNNING);
-        if (e.code !== 'unverified') fail(e.message);
-        const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
-        // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
-        const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
-        const what =
-          there?.ok === true && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(String(there.v))
-            ? `It answers like a chrome-bridge server (version ${there.v}): one started by another OS user, or by code from before this user's key existed${otherFolder}`
-            : 'It does not answer like a chrome-bridge server: another program holds the port';
-        fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
-      }
-      try {
-        const h = await res.json();
         print(h);
         // Stale-extension-code warnings, precomputed by the server (#63).
         for (const w of h.warn || []) console.error('⚠ ' + w);
@@ -648,13 +656,11 @@ async function runCommand(cmdName, args) {
 
     case 'profiles': {
       // Connected Chrome profiles (one WS seat each): id and name for --profile, version.
-      try {
-        const res = await fetch(`${BASE}/health`);
-        const h = await res.json();
-        print(h.profiles || []);
-      } catch {
-        fail(NOT_RUNNING);
-      }
+      // The names are the profiles' own words and land in an agent's context:
+      // only a server that made the proof is asked for them (P81).
+      const h = await provenHealth();
+      if (!h) fail(NOT_RUNNING);
+      print(h.profiles || []);
       break;
     }
 
@@ -662,20 +668,13 @@ async function runCommand(cmdName, args) {
       // Self-heal: an agent whose health check failed can bring the server up
       // itself instead of asking the user (the extension still needs a human
       // click at chrome://extensions — nothing here can do that).
-      // The body-shape check matters, not just any 200: a foreign server
-      // squatting on 9333 must not read as "bridge already running" (the
-      // spawned child would die on EADDRINUSE and start would lie 'started').
-      const bridgeHealth = () => fetch(`${BASE}/health`).then((r) => r.json()).then((h) => (h?.ok === true ? h : null)).catch(() => null);
-      const up = await bridgeHealth();
+      // Only a server that made the proof is "already running" (P81): a program
+      // that can't prove it holds this OS user's key (another account's
+      // bridge, or no bridge at all) is refused on every command, and a key
+      // folder that can't be read proves nothing either. Both fail here with
+      // their own next step; before, the second read "already running".
+      const up = await provenHealth();
       if (up) {
-        // Answering /health proves nothing: a program that can't prove it holds
-        // this OS user's key (another account's, or no bridge at all) isn't "already running" — the
-        // CLI refuses it on every command, and its error points here.
-        try {
-          await bridgeFetch(BASE, '/health');
-        } catch (e) {
-          if (e instanceof LocalAuthError) fail(`port ${PORT} is taken by a program that can't prove it is this OS user's chrome-bridge server — see who holds it (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
-        }
         // A bare 'already running' reads as fully ready while the extension
         // is disconnected — the fresh-start path below says it, this one too.
         print(up.extension ? 'already running — extension connected' : 'already running — extension not connected (if it was already loaded, run health again in a moment; else load extension/ at chrome://extensions)');
@@ -693,7 +692,7 @@ async function runCommand(cmdName, args) {
       let health = null;
       for (let i = 0; i < 20 && !health; i++) {
         await new Promise((r) => setTimeout(r, 250));
-        health = await bridgeHealth();
+        health = await provenHealth();
       }
       if (!health) fail('server did not come up in 5s — check ' + logPath);
       // The server accepts HTTP before the MV3 worker observes its socket's
@@ -703,7 +702,7 @@ async function runCommand(cmdName, args) {
       // chrome://extensions reload.
       for (let i = 0; i < 8 && !health.extension; i++) {
         await new Promise((r) => setTimeout(r, 250));
-        health = await bridgeHealth();
+        health = await provenHealth();
       }
       const started = 'started (log: ' + logPath + ')';
       print(
@@ -870,11 +869,15 @@ async function runCommand(cmdName, args) {
       const kept = [];
       // The server — only one running from THIS folder (another checkout's
       // server is someone else's install).
-      const h = await fetch(`${BASE}/health`).then((r) => r.json()).catch(() => null);
+      // The folder it names is printed, so it is read from a server that made
+      // the proof (P81); a program that can't is left alone, in fixed words.
+      const answers = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((x) => x?.ok === true, () => false);
+      const h = answers ? await bridgeFetch(BASE, '/health').then((r) => r.json()).catch(() => null) : null;
       const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
       if (h?.ok && (!h.repo || samePath(String(h.repo).replace(/[\\/]$/, ''), repo)))
         actions.push(['stop the bridge server', () => stopServer()]);
       else if (h?.ok) kept.push(`the running bridge server belongs to another folder (${h.repo}) — left running`);
+      else if (answers) kept.push(`the program on port ${PORT} answers like a bridge server and couldn't prove it is this OS user's — left running (${WHO_HOLDS(PORT)} shows what holds the port)`);
       // The agent skill: our symlink, or a copy of our skill.
       const skill = join(homedir(), '.claude', 'skills', 'chrome-bridge');
       let st = null;
