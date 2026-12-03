@@ -60,9 +60,11 @@ export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano
 
 // The step's first half, whole. Without sudo, lsof lists this account's programs
 // only: for another account's program it prints nothing, and the step could not
-// be followed (P86). netstat -ano lists every account's.
+// be followed (P86). It prints nothing too when the program has quit since, so
+// the clause names both and the step goes on to `start`. netstat -ano lists
+// every account's.
 export const SEE_HOLDER = (port) =>
-  `see who holds the port (${WHO_HOLDS(port)}${process.platform === 'win32' ? '' : " — nothing listed: another account's program holds it, and that account or an admin has to quit it"})`;
+  `see who holds the port (${WHO_HOLDS(port)}${process.platform === 'win32' ? '' : " — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it"})`;
 
 export class LocalAuthError extends Error {
   constructor(code, message) {
@@ -168,18 +170,24 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   const cn = nonce();
   const where = base.replace(/^https?:\/\//, '');
   const port = where.split(':')[1] || 9333;
-  // A caller's own limit stands (the one there is, is shorter).
-  const limit = init.signal ? null : AbortSignal.timeout(AUTH_TIMEOUT_MS);
+  // A caller's own limit stands (the one there is, is shorter). A timer of
+  // our own, not AbortSignal.timeout: that one does not keep the process alive,
+  // and on Node 18 a connection the program closed at once left nothing that
+  // did, so the CLI ended with no word at all (exit 13).
+  const limit = init.signal ? null : new AbortController();
+  const timer = limit && setTimeout(() => limit.abort(), AUTH_TIMEOUT_MS);
   let a;
   try {
-    const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit });
+    const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit.signal });
     a = await r.json().catch((e) => {
-      if (limit?.aborted) throw e;
+      if (limit?.signal.aborted) throw e;
       return null;
     });
   } catch (e) {
-    if (!limit?.aborted) throw e;
+    if (!limit?.signal.aborted) throw e;
     throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
+  } finally {
+    clearTimeout(timer);
   }
   let key;
   try {

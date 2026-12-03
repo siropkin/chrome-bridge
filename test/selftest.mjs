@@ -1612,9 +1612,10 @@ try {
     // the refusal's own step now, and install.sh asks the CLI (`start`), whose
     // refusal carries that step, in place of its own unsigned read.
     const installSh = fs.readFileSync(`${ROOT}install.sh`, 'utf8');
-    const refusedStep = / message ends with ["`]Next: see who holds the port …["`]/;
+    const refusedStep = / message ends with ["`]Next: see who holds the port …["`].* take the line marked `?LISTEN`? and look at that process's command line/;
     assert(
-      !/cli\.mjs stop &&/.test(setupPrompt + setupMd) && refusedStep.test(setupPrompt) && refusedStep.test(setupMd) && installSh.includes('out=$(node cli.mjs start 2>&1)') && !/nohup|fetch\(/.test(installSh),
+      !/cli\.mjs stop &&/.test(setupPrompt + setupMd) && refusedStep.test(setupPrompt) && refusedStep.test(setupMd) && installSh.includes('out=$(node cli.mjs start 2>&1)') && !/nohup|fetch\(/.test(installSh) &&
+        installSh.includes('[ "${BRIDGE_DIAGNOSTICS_TEST:-}" != 1 ] && open -a'), // the selftest runs the script: on a failed check it must not bring the real Chrome to the front
       'onboarding: setup-prompt.txt and docs/agent-setup.md say what to do when stop or start is refused on a taken port (no `stop && start`), and install.sh starts the server through the CLI, with no read of its own'
     );
 
@@ -1997,7 +1998,7 @@ try {
       const instOwn = await run('bash', [`${ROOT}install.sh`], {});
       assert(
         instImp.status === 1 && !/already running|already connected|setup complete/.test(instImp.stdout) &&
-          instImp.stdout.includes(`✗ server did not start — the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server`) && instImp.stdout.includes(`then run node ${CLI} start\n  after that step, re-run ./install.sh`),
+          instImp.stdout.includes(`✗ server did not start — the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server`) && instImp.stdout.includes(`then run node ${CLI} start\n  once that is fixed, re-run ./install.sh (it starts the server)`),
         'install.sh: a program on the port that fails the signed check is not "server already running", and setup is not "complete": it ends with the step',
         instImp.stdout + instImp.stderr
       );
@@ -2011,12 +2012,20 @@ try {
       // refused. It makes the signed check and says what that found.
       const taken = await run('node', [`${ROOT}server.mjs`], { BRIDGE_PORT: port });
       const takenOwn = await run('node', [`${ROOT}server.mjs`], {});
+      // The review: a holder that closes each connection (no web server) got "nothing answers there now — run … start", the command that had just failed.
+      const closer = net.createServer((socket) => (socket.resume(), socket.end()));
+      await new Promise((r) => closer.listen(0, '127.0.0.1', r));
+      const closerPort = closer.address().port;
+      const takenOdd = await run('node', [`${ROOT}server.mjs`], { BRIDGE_PORT: String(closerPort) });
+      closer.close();
       assert(
         taken.status === 1 && taken.stderr.includes(`[bridge] 127.0.0.1:${port} is already taken, so this server did not start: the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server`) &&
           taken.stderr.includes(`quit it, then run node ${CLI} start`) && !/another bridge server owns it|cli\.mjs"? stop/.test(taken.stderr) &&
-          takenOwn.status === 1 && takenOwn.stderr.includes(`[bridge] 127.0.0.1:${PORT} is already taken, so this server did not start: this OS user's bridge server already runs there (use it, or stop it first: node ${CLI} stop)`),
-        "server: on a taken port its line says who holds it by the signed check (this user's server, or a program that couldn't prove it, with the step), not a guess",
-        taken.stderr + takenOwn.stderr
+          takenOwn.status === 1 && takenOwn.stderr.includes(`[bridge] 127.0.0.1:${PORT} is already taken, so this server did not start: this OS user's bridge server already runs there (use it, or stop it first: node ${CLI} stop)`) &&
+          // (Node 18's fetch does not settle on such a holder: there the 5 s limit names it, with the same step.)
+          takenOdd.status === 1 && takenOdd.stderr.includes(`[bridge] 127.0.0.1:${closerPort} is already taken, so this server did not start: `) && takenOdd.stderr.includes(`Next: ${SEE_HOLDER(closerPort)}, quit it, then run node ${CLI} start`) && !takenOdd.stderr.includes('nothing answers'),
+        "server: on a taken port its line says who holds it by the signed check (this user's server, a program that couldn't prove it, or one that is no web server, each with its step), not a guess",
+        taken.stderr + takenOwn.stderr + takenOdd.stderr
       );
       healthBody = { ok: true, result: 'forged' };
       // Windows has no lsof (P46): the CLI and the auth error name the command for this computer (install.sh prints the CLI's sentence since P85); the READMEs name both.
@@ -2027,12 +2036,12 @@ try {
       const onWindowsStep = SEE_HOLDER(port); // netstat -ano lists every account's programs: no clause there
       Object.defineProperty(process, 'platform', { value: platform });
       assert(
-        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port} — nothing listed: another account's program holds it, and that account or an admin has to quit it), quit it, then run`))) &&
+        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port} — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it), quit it, then run`))) &&
           onWindowsStep === `see who holds the port (netstat -ano | findstr :${port})` &&
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -i :9333` (on Windows: `netstat -ano | findstr :9333`)') &&
           fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`') &&
-          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes("If `lsof` lists nothing, another account's program holds the port") && fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof` 什么也没列出') &&
-          fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/SKILL.md`, 'utf8').includes("`lsof` listing nothing means another account's program holds it"),
+          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes("If `lsof` lists nothing, the program has just quit (run `start` again) or another account's program holds the port") && fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof` 什么也没列出') &&
+          fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/SKILL.md`, 'utf8').includes("`lsof` listing nothing means it has just quit (run `start` again) or another account's program holds it"),
         'who holds the port: netstat on Windows, lsof elsewhere and what its empty list means, in the CLI, the auth error, the skill and both READMEs',
         onWindows + '\n' + fill.stderr
       );
@@ -2082,25 +2091,26 @@ try {
   // that drops the first connection, so start finds "nothing there", and
   // answers /health like a bridge from then on) is not "started".
   {
+    // The first connection is dropped once its request has arrived: closed as
+    // it is accepted, Node 18's fetch never settles and the CLI ends with exit 13.
     let first = true;
     const late = http.createServer((req, res) => {
+      if (first) return (first = false), req.socket.destroy();
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(req.url.startsWith('/auth') ? JSON.stringify({ s: nonce(), p: nonce() + nonce() }) : JSON.stringify({ ok: true, extension: true, v: '9.9.9' }));
-    });
-    late.on('connection', (socket) => {
-      if (first) socket.destroy();
-      first = false;
     });
     await new Promise((r) => late.listen(0, '127.0.0.1', r));
     try {
       const port = late.address().port;
+      // Only what this start adds to server.log counts: an earlier run may have had the same port number.
+      const logFrom = fs.statSync(`${ROOT}server.log`, { throwIfNoEntry: false })?.size ?? 0;
       const st = await cliRaw(['start'], null, { BRIDGE_PORT: String(port) });
       // That start did spawn a server: its line about the taken port lands in server.log (the same sentence, from the same check).
       const logged = `[bridge] 127.0.0.1:${port} is already taken, so this server did not start: the program on 127.0.0.1:${port} couldn't prove`;
       let log = '';
       for (let i = 0; i < 40 && !log.includes(logged); i++) {
         await new Promise((r) => setTimeout(r, 250));
-        log = fs.readFileSync(`${ROOT}server.log`, 'utf8').slice(-4000);
+        log = fs.readFileSync(`${ROOT}server.log`).subarray(logFrom).toString();
       }
       assert(
         st.status === 1 && st.stdout === '' && st.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server`) && st.stderr.includes('It answers like a chrome-bridge server (version 9.9.9)') && log.includes(logged),
@@ -3030,7 +3040,7 @@ try {
         for (const socket of muteHeld) socket.destroy();
         mute.close();
         assert(
-          dryMute.status === 0 && Date.now() - t0 < 15000 && /the program on port \d+ does not answer — left running\. If it is a bridge you started, see who holds the port \(/.test(dryMute.stdout) && !dryMute.stdout.includes('then run'),
+          dryMute.status === 0 && Date.now() - t0 < 15000 && /the program on port \d+ does not answer — left running\. If it is a bridge you started, quit it: see who holds the port \(/.test(dryMute.stdout) && !dryMute.stdout.includes('then run'),
           'uninstall (dry run): a program on the port that never answers does not hold it up, and is left running in its own words',
           `${Date.now() - t0} ms | ${dryMute.stdout}`
         );
@@ -3040,7 +3050,7 @@ try {
           `${asked.join(', ')} | ${yesImp.stdout}`
         );
         assert(
-          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, see who holds the port ("),
+          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it: see who holds the port ("),
           'uninstall (dry run): a program on the port that fails the signed check is left running, and the folder it names is not printed',
           dryImp.stdout
         );

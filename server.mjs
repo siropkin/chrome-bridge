@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDiagnostics } from './diagnostics.mjs';
 import { driftWarnings } from './drift.mjs';
-import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
+import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, registerCheckout, same, SEE_HOLDER, stateDir, UNAUTHENTICATED } from './localauth.mjs';
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
@@ -1034,7 +1034,8 @@ server.on('upgrade', (req, socket) => {
 // A second server on the same port used to die as an unhandled 'error' event
 // — a multi-line crash dump at the top of server.log. One clean line instead
 // (cli start health-checks first, so this only fires on a race or a manual
-// node server.mjs while one is running). Who holds the port is asked the way
+// node server.mjs while one is running, or when a program that is no web
+// server holds the port: `start` reads that as a free one). Who holds the port is asked the way
 // every command asks (the signed check): the line said "another bridge server
 // owns it (use the running one, or: … stop)", a guess, and a stop that a
 // program which can't make the proof is refused (P85).
@@ -1043,7 +1044,15 @@ server.on('error', (e) => {
   bridgeFetch(`http://127.0.0.1:${PORT}`, '/health')
     .then(
       () => `this OS user's bridge server already runs there (use it, or stop it first: node ${CLI} stop)`,
-      (err) => (err instanceof LocalAuthError ? err.message : `nothing answers there now — run node ${CLI} start`)
+      // Refused: the holder left between the two calls, and start is right.
+      // Anything else (it closed the connection, it speaks no HTTP) is a
+      // program on the port, and "run start" was the command that just failed.
+      (err) =>
+        err instanceof LocalAuthError
+          ? err.message
+          : err?.cause?.code === 'ECONNREFUSED'
+            ? `nothing answers there now — run node ${CLI} start`
+            : `a program holds the port and does not answer like a bridge server. Next: ${SEE_HOLDER(PORT)}, quit it, then run node ${CLI} start`
     )
     .then((who) => {
       console.error(`[bridge] 127.0.0.1:${PORT} is already taken, so this server did not start: ${who}`);

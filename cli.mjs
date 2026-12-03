@@ -120,7 +120,7 @@ async function provenHealth() {
     res = await bridgeFetch(BASE, '/health');
   } catch (e) {
     if (!(e instanceof LocalAuthError)) return null;
-    if (e.code !== 'unverified') fail(e.message); // a key folder that can't be read, or one other OS users can: each names its own step
+    if (e.code !== 'unverified') fail(e.message); // a program that never answers, a key folder that can't be read, or one other OS users can: each names its own step
     const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
     // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
     const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
@@ -742,7 +742,7 @@ async function runCommand(cmdName, args) {
           return null;
         }
       };
-      const getHealth = () => fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((x) => (x?.ok === true ? x : null)).catch(() => null);
+      const getHealth = () => fetch(`${BASE}/health`, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).then((x) => (x?.ok === true ? x : null)).catch(() => null);
       let h = await getHealth();
       if (!h && !check) {
         runCli('start');
@@ -896,9 +896,9 @@ async function runCommand(cmdName, args) {
         if (e instanceof LocalAuthError)
           kept.push(
             e.code === 'unverified'
-              ? `the program on port ${PORT} couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, ${SEE_HOLDER(PORT)} and quit it`
+              ? `the program on port ${PORT} couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it: ${SEE_HOLDER(PORT)}`
               : e.code === 'silent' // its own words: the sentence of a command ends with "then run … start"
-                ? `the program on port ${PORT} does not answer — left running. If it is a bridge you started, ${SEE_HOLDER(PORT)} and quit it`
+                ? `the program on port ${PORT} does not answer — left running. If it is a bridge you started, quit it: ${SEE_HOLDER(PORT)}`
                 : `the server on port ${PORT} is left running — ${e.message}`
           );
       }

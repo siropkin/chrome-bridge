@@ -20,7 +20,8 @@ health() { node cli.mjs health 2>/dev/null || true; }
 
 # The extension hardcodes port 9333 (extension/background.js WS_URL) — a custom
 # BRIDGE_PORT would split the stack and leave the extension dialing nothing.
-# (BRIDGE_DIAGNOSTICS_TEST: the selftest runs this script against its own port.)
+# (BRIDGE_DIAGNOSTICS_TEST: the selftest runs this script against its own port,
+# and the script then never opens Chrome.)
 if [[ -n ${BRIDGE_PORT+x} && $PORT != 9333 && ${BRIDGE_DIAGNOSTICS_TEST:-} != 1 ]]; then
   echo "✗ BRIDGE_PORT=$PORT: the extension connects to 9333 only — unset BRIDGE_PORT or edit extension/background.js WS_URL to match"
   exit 1
@@ -32,10 +33,10 @@ store_hint() { [[ $body =~ $STORE ]] && echo "  Chrome Web Store extension: run 
 
 if ! out=$(node cli.mjs start 2>&1); then
   # start's own sentence: it names who holds the port, or the log, and the next step.
-  echo "✗ server did not start — ${out#ERROR: }"
-  echo "  after that step, re-run ./install.sh"
+  echo "✗ server did not start — ${out##*ERROR: }"
+  echo "  once that is fixed, re-run ./install.sh (it starts the server)"
   exit 1
-elif [[ $out == already* ]]; then
+elif [[ $out == *"already running"* ]]; then
   echo "✓ server already running (localhost:$PORT)"
   # The running server is the one from when it was started — if the repo was
   # upgraded since, it's old code with a passing health check. Say so.
@@ -59,7 +60,7 @@ else
   echo "  3. Load unpacked → $ROOT/extension/"
   echo "  (installed from the Chrome Web Store? skip this — the store copy connects on its own:"
   echo "   https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg)"
-  [ "$(uname)" = "Darwin" ] && open -a "Google Chrome" "chrome://extensions" || true
+  [ "$(uname)" = "Darwin" ] && [ "${BRIDGE_DIAGNOSTICS_TEST:-}" != 1 ] && open -a "Google Chrome" "chrome://extensions" || true
 fi
 
 echo
