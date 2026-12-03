@@ -604,7 +604,10 @@ test('popup local auth: a refused or unproven local link says so in plain words 
     assert.ok(!p.element('local-status').textContent.includes('older'), `${name}: the status line stays one sentence`);
     // The closing step is the one health names (P80, P84): stop is refused for a program that couldn't prove itself,
     // and start never says "the port is taken" (P81).
-    assert.equal(copied.includes('(here: see who holds the port with lsof -i :9333, quit it, then node cli.mjs start; stop is refused for a program that couldn\'t prove itself)'), old, name);
+    // What an empty list means, as in the CLI's sentence (P88: lsof lists nothing for another account's program, and the step could not be followed).
+    const NONE = 'nothing listed: it has just quit, or another account\'s program holds it, and that account or an admin has to quit it';
+    assert.equal(copied.includes(`(here: see who holds the port with lsof -i :9333 (${NONE}), quit it, then node cli.mjs start; stop is refused for a program that couldn\'t prove itself)`), old, name);
+    assert.equal(p.element('update-text').title.endsWith(`so the extension refused it (see who holds the port: lsof -i :9333 — ${NONE})`), old, name);
     assert.equal(copied.includes('(usually: node cli.mjs stop && node cli.mjs start)'), !old, name);
     assert.ok(!/is taken/.test(copied + p.element('update-text').title), name);
   }
@@ -616,6 +619,8 @@ test('popup local auth: a refused or unproven local link says so in plain words 
   await win.element('copy-update').handlers.click();
   await win.settle();
   assert.ok(copied.includes('quit the old server (netstat -ano | findstr :9333 shows what holds the port;') && !copied.includes('lsof'), copied);
+  // netstat -ano lists every account's programs: no clause about an empty list there.
+  assert.ok(copied.includes('(here: see who holds the port with netstat -ano | findstr :9333, quit it, then node cli.mjs start;') && !/nothing listed/.test(copied + win.element('update-text').title), copied);
   // Still connecting (or a blip after it was fine): no alarm, no banner.
   for (const localAuth of [{ state: 'connecting' }, { state: 'ok' }]) {
     const p = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: false, local: true, localAuth } : {}), { tab: { id: 7 }, health: { ok: true, extension: true } });

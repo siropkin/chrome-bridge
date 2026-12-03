@@ -159,19 +159,24 @@ function renderRelease(n) {
 // that it may be that, and the agent gets the way out (the old bridge's own
 // update can't reach this extension, and the new stop refuses the old server).
 // What shows who holds the port, for this computer: Windows has no lsof (P46).
-const WHO_HOLDS = /^Win/.test(globalThis.navigator?.platform || '') ? 'netstat -ano | findstr :9333' : 'lsof -i :9333';
+// And what an empty list means, as the CLI's sentence says (P86, here P88):
+// without sudo lsof lists this account's programs only, and a program that
+// has just quit is not listed either. netstat -ano lists every account's.
+const ON_WINDOWS = /^Win/.test(globalThis.navigator?.platform || '');
+const WHO_HOLDS = ON_WINDOWS ? 'netstat -ano | findstr :9333' : 'lsof -i :9333';
+const NONE_LISTED = ON_WINDOWS ? '' : "nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it";
 const AUTH_PROBLEMS = {
   'not-found': ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't find the bridge's native messaging helper (the bridge registers it when it starts)"],
   forbidden: ['This copy of the extension isn\'t the one Chrome Bridge on your computer set up.', 'Chrome refused this extension the bridge\'s helper: it was loaded from a folder no bridge on this computer started from — start the bridge from the checkout whose extension/ folder Chrome loaded'],
   failed: ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't start the bridge's native messaging helper"],
   missing: ["This browser can't reach Chrome Bridge on your computer yet.", "the bridge's local key was missing; the bridge recreates it when it runs"],
   other: ["This browser can't reach Chrome Bridge on your computer yet.", "the extension couldn't read the bridge's local key"],
-  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", `the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (see who holds the port: ${WHO_HOLDS})`, ' It may be an older Chrome Bridge, from before this extension was updated.', (v) => `First compare the chrome-bridge folder's version (package.json) with this extension's (${v}). If the folder is older, the bridge that is running can't prove itself to this extension, and its own update command can't reach it: move the folder to v${v} yourself (git fetch --tags origin, then git checkout v${v}; with no .git folder, download that release over it), quit the old server (${WHO_HOLDS} shows what holds the port; the new stop refuses a server it can't verify), then run node cli.mjs start and tell me whether the extension connected. Otherwise, in`],
+  unverified: ["Something else is answering for Chrome Bridge on your computer, so this browser isn't using it.", `the program on 127.0.0.1:9333 couldn't prove it is this OS user's chrome-bridge server, so the extension refused it (see who holds the port: ${WHO_HOLDS}${NONE_LISTED && ' — ' + NONE_LISTED})`, ' It may be an older Chrome Bridge, from before this extension was updated.', (v) => `First compare the chrome-bridge folder's version (package.json) with this extension's (${v}). If the folder is older, the bridge that is running can't prove itself to this extension, and its own update command can't reach it: move the folder to v${v} yourself (git fetch --tags origin, then git checkout v${v}; with no .git folder, download that release over it), quit the old server (${WHO_HOLDS} shows what holds the port; the new stop refuses a server it can't verify), then run node cli.mjs start and tell me whether the extension connected. Otherwise, in`],
 };
 for (const k of Object.keys(AUTH_PROBLEMS)) {
   const [plain, detail, more = '', older] = AUTH_PROBLEMS[k];
   // The step health names for that state: stop is refused for a program that couldn't prove itself.
-  const usually = k === 'unverified' ? `here: see who holds the port with ${WHO_HOLDS}, quit it, then node cli.mjs start; stop is refused for a program that couldn't prove itself` : 'usually: node cli.mjs stop && node cli.mjs start';
+  const usually = k === 'unverified' ? `here: see who holds the port with ${WHO_HOLDS}${NONE_LISTED && ` (${NONE_LISTED})`}, quit it, then node cli.mjs start; stop is refused for a program that couldn't prove itself` : 'usually: node cli.mjs stop && node cli.mjs start';
   AUTH_PROBLEMS[k] = {
     plain: plain + more,
     status: plain,

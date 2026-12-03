@@ -1394,9 +1394,24 @@ async function cloudSignOut() {
   if (await cloudForget({ pairing: null, notice: '' })) return { ok: true, ...cloudState() };
   return { ok: true, ...cloudState(), notice: "Signed out here. Cloud Bridge couldn't be reached, so AI apps may list this profile until it can be; chrome-bridge keeps trying." };
 }
+// What a hub answers is shown to the person: a message on the popup's Cloud AI
+// apps line, the code on its line, on the toolbar icon and in its tooltip. The
+// person chose the hub, and it is still another computer's text (P88): a
+// message is one line of 200 characters at most, a code is shown only in the
+// shape Cloud Bridge makes (ABCD-2345), the page to confirm it on is a web
+// page, and an answer that is no JSON object counts as an empty one.
+const HUB_TEXT_MAX = 200;
+function hubText(raw) {
+  const chars = typeof raw === 'string' ? [...raw.slice(0, HUB_TEXT_MAX * 8).replace(/\p{Cf}/gu, '').replace(/[\p{Cc}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()] : [];
+  return chars.length > HUB_TEXT_MAX ? chars.slice(0, HUB_TEXT_MAX - 1).join('') + '…' : chars.join('');
+}
+const hubCode = (raw) => (typeof raw === 'string' && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(raw) ? raw : '');
+const hubPage = (raw) => (typeof raw === 'string' && raw.length <= 2000 && /^https?:\/\/[^\s]+$/.test(raw) ? raw : '');
+const HUB_NO_CODE = "That address answered, but not with a Cloud Bridge code. Check the address, or use the public Cloud Bridge.";
 async function hubPost(hub, path, body) {
   const res = await fetch(new URL(path, hub).href, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  return { status: res.status, body: await res.json().catch(() => ({})) };
+  const answer = await res.json().catch(() => null);
+  return { status: res.status, body: answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {} };
 }
 async function cloudPair(hubInput) {
   let hub;
@@ -1411,11 +1426,13 @@ async function cloudPair(hubInput) {
   // Only a hub that answered becomes this profile's hub: a typo must not
   // point the current token at another host.
   const { status, body } = await hubPost(hub.origin, '/pair/start', { kind: 'chrome', name: PROFILE_NAME });
-  if (!body.code) return { ok: false, error: body.message || `The hub answered ${status}. Check the URL.` };
+  if (!body.code) return { ok: false, error: hubText(body.message) || `The hub answered ${status}. Check the URL.` };
+  const code = hubCode(body.code), page = hubPage(body.verificationUri);
+  if (!code || !page) return { ok: false, error: HUB_NO_CODE };
   // The previous token's record goes (now or on a later retry), or AI apps would list this profile twice.
   cloudForget({}).then(() => cloudRevokePending());
-  await saveCloud({ hub: hub.origin, token: '', enabled: false, notice: '', pairing: { code: body.code, pollToken: body.pollToken, verificationUri: body.verificationUri, interval: body.interval || 3, expires: Date.now() + (body.expiresIn || 600) * 1000 } });
-  chrome.tabs.create({ url: body.verificationUri }).catch(() => {});
+  await saveCloud({ hub: hub.origin, token: '', enabled: false, notice: '', pairing: { code, pollToken: body.pollToken, verificationUri: page, interval: body.interval || 3, expires: Date.now() + (body.expiresIn || 600) * 1000 } });
+  chrome.tabs.create({ url: page }).catch(() => {});
   cloudPollPairing();
   return { ok: true, ...cloudState() };
 }
@@ -1450,7 +1467,7 @@ async function cloudPollPairing() {
         connect(links.get('cloud'));
         return;
       }
-      await saveCloud({ pairing: null, notice: reply.body.message || 'Pairing ended. Start again.' });
+      await saveCloud({ pairing: null, notice: hubText(reply.body.message) || 'Pairing ended. Start again.' });
       return;
     }
     if (cloudCfg.pairing) await saveCloud({ pairing: null, notice: 'The pairing code expired. Start again.' });

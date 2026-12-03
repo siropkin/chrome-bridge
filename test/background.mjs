@@ -3458,6 +3458,43 @@ test('cloud: pairing starts a device code, opens the approval tab, polls, then d
   assert.deepEqual(plain(arm?.protocols), ['cloud-bridge.v1', 'cbtoken.cba_new.' + 'y'.repeat(43)]);
 });
 
+// P88: what a hub answers is another computer's text. The person chose the
+// hub; it still fills the popup's line, the code line and the toolbar tooltip.
+const HUB_LONG = 'Too many codes. ' + 'x'.repeat(5000);
+const HUB_GOOD = { code: 'ABCD-2345', pollToken: 'pt', verificationUri: 'http://localhost:8787/pair?code=ABCD-2345', interval: 3, expiresIn: 600 };
+async function hubPair(start, poll) {
+  const fetchImpl = async (url) => ({ status: 200, json: async () => (new URL(url).pathname === '/pair/start' ? start : poll) });
+  const h = linksHarness({ fetchImpl });
+  await h.flush();
+  const answer = plain(await h.context.cloudPair('http://localhost:8787'));
+  const polled = async () => { h.fire(3000); for (let i = 0; i < 4; i++) await h.flush(); return h.storage.cloud; };
+  return { h, answer, polled };
+}
+
+test('cloud: a hub\'s message is one line of 200 characters at most before a person sees it, as an error and as the notice (P88: 5,000 characters filled the popup)', async () => {
+  const refused = (await hubPair({ message: HUB_LONG })).answer;
+  assert.deepEqual([refused.ok, refused.error.length, refused.error.slice(0, 20), refused.error.slice(-3)], [false, 200, 'Too many codes. xxxx', 'xx…']);
+  assert.equal((await hubPair({ message: 'Line one\n‮line\u0000 two  ' })).answer.error, 'Line one line two', 'one line, and what can\'t be seen is taken out');
+  assert.equal((await hubPair({ message: { not: 'text' } })).answer.error, 'The hub answered 200. Check the URL.', 'a message that is no text is no message');
+  // The message that ends a pairing is the notice on the popup's Cloud AI apps line.
+  const ended = await hubPair(HUB_GOOD, { status: 'denied', message: HUB_LONG });
+  assert.deepEqual([ended.answer.ok, ended.answer.pairing.code, plain(ended.h.created)], [true, 'ABCD-2345', [{ url: HUB_GOOD.verificationUri }]]);
+  const cloud = await ended.polled();
+  assert.deepEqual([cloud.pairing, cloud.notice.length, ended.h.context.cloudState().notice.slice(-2)], [null, 200, 'x…']);
+});
+
+test('cloud: a code is shown only in the shape Cloud Bridge makes, with a web page to confirm it on; anything else is "not a Cloud Bridge code" and opens nothing (P88)', async () => {
+  for (const start of [{ ...HUB_GOOD, code: HUB_LONG }, { ...HUB_GOOD, code: 'abcd-2345' }, { ...HUB_GOOD, code: 'ABCD-2345 and a sentence' }, { ...HUB_GOOD, code: 12345678 }, { ...HUB_GOOD, verificationUri: 'chrome://settings' }, { ...HUB_GOOD, verificationUri: 'javascript:alert(1)' }, { ...HUB_GOOD, verificationUri: undefined }]) {
+    const { h, answer } = await hubPair(start);
+    assert.deepEqual(answer, { ok: false, error: 'That address answered, but not with a Cloud Bridge code. Check the address, or use the public Cloud Bridge.' }, JSON.stringify(start).slice(0, 80));
+    // Not on the toolbar icon or in its tooltip, no tab, nothing saved.
+    assert.deepEqual([plain(h.created), h.storage.cloud?.pairing ?? null, h.badge.filter(([k, v]) => (k === 'title' && v !== 'chrome-bridge') || (k === 'text' && v))], [[], null, []]);
+  }
+  // An answer that is no JSON object counts as an empty one, at the start and while polling.
+  for (const start of [null, 'a string', ['a list']]) assert.equal((await hubPair(start)).answer.error, 'The hub answered 200. Check the URL.');
+  assert.equal((await (await hubPair(HUB_GOOD, 'not an object')).polled()).notice, 'Pairing ended. Start again.');
+});
+
 test('cloud: pairing keeps polling through a busy hub (429 slow_down: 5s slower) or a failing one (5xx) — either used to end it', async () => {
   const polls = [];
   const replies = [
