@@ -21,7 +21,20 @@
   <!-- A menu that closes on the press, whose item does nothing on click: the
        item being hidden must not read as the click's effect. -->
   <div id="menu"><span id="dead">Dead item</span></div>
+  <!-- P78: a handler that writes somewhere else on the page (a counter in a
+       header, a result list): #far-out is no ancestor of #far and not inside
+       it. And a clock that the page changes by itself, all the time: what it
+       writes is not the effect of any click or key (the dead item above must
+       still read as dead while it ticks). -->
+  <p id="far" tabindex="0">Far</p>
+  <div><span id="far-out">0</span></div>
+  <div><span id="tick"></span></div>
   <script>
+    let far = 0;
+    const farOut = () => { document.getElementById('far-out').textContent = String(++far); };
+    document.getElementById('far').onclick = farOut;
+    document.getElementById('far').onkeydown = (e) => { if (e.key === 'Enter') farOut(); };
+    setInterval(() => { document.getElementById('tick').textContent = String(Date.now()); }, 40);
     let open = false;
     const list = document.getElementById('list');
     const render = () => {

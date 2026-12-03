@@ -3812,6 +3812,52 @@ const modalNoteSrc = (before) => `(async () => {
   return bridgeModalNote(${before});
 })()`;
 
+// What a synthetic click or key press changed (#23, #50), shared by both.
+// Requires el; sets mutated. Two rules, by when the change comes:
+// - While the event's own handlers run (the dispatch, then the microtasks
+//   they queued: React 19, Vue and Svelte render there), nothing else on the
+//   page can run, so a node or text change anywhere is theirs (P78: a handler
+//   that wrote a counter elsewhere on the page, or into the page around its
+//   frame, answered 'no observable page effect … retry with --trusted' for a
+//   control that had worked). afterDispatch() ends that time.
+// - After it the page's own life goes on (a clock, a poll), so only a change
+//   around or inside el counts, or one at the top of a document (a portal).
+// Attributes count only ON/INSIDE el, in both: ancestor class/style churn is
+// ambient on SPA shells (Gmail's app container mutates constantly, masking
+// the no-op), and a menu that closes on the press must not read as its dead
+// item's effect. Ceiling: a click whose SOLE effect is a class toggle
+// elsewhere (a theme switch on <html>) warns. Bridge UI traffic (cursor
+// ripple teardown, pill ticker) is excluded.
+// el in a same-origin frame: its own document is watched, and each one
+// around it up to this one (an observer sees one document, and only this one
+// was watched), where the frame element stands for el.
+const EFFECT_SRC = `
+  let mutated = false, ownTime = true;
+  const chain = [el];
+  for (let d = el.ownerDocument, f; d !== document && (f = d.defaultView?.frameElement); d = f.ownerDocument) chain.push(f);
+  const bridgeUi = (n) => !!(n.nodeType === 1 ? n : n.parentElement)?.closest?.('#bridge-banner, #bridge-cursor, #bridge-grid');
+  const seen = (ms) => {
+    for (const m of ms) {
+      const moved = [...m.addedNodes, ...m.removedNodes];
+      if (moved.some((n) => n.nodeType === 1 && /^(bridge-banner|bridge-cursor|bridge-grid)$/.test(n.id || ''))) continue;
+      const t = m.target;
+      if (m.type === 'attributes' && !el.contains(t)) continue;
+      if (ownTime && !bridgeUi(t)) { mutated = true; break; }
+      // A handler that re-rendered el's container took el out of the page before
+      // this callback ran (t no longer contains it): the removal is the effect.
+      if (el.contains(t) || t === t.ownerDocument.body || t === t.ownerDocument.documentElement
+        || chain.some((n) => t.contains?.(n) || [...m.removedNodes].some((r) => r === n || r.contains?.(n)))) { mutated = true; break; }
+    }
+  };
+  const mo = new MutationObserver(seen);
+  for (const n of chain) mo.observe(n.ownerDocument.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  const afterDispatch = async () => {
+    for (let i = 0; i < 4; i++) await null;
+    seen(mo.takeRecords());
+    ownTime = false;
+  };
+`;
+
 const clickSrc = (target, dbl) => `(async () => {
   ${DEEPQ}
   ${FRAME_SRC}
@@ -3830,10 +3876,9 @@ const clickSrc = (target, dbl) => `(async () => {
   showCursor(covX, covY, true);
   // Effect observation (#23): a synthetic click an app ignores is
   // indistinguishable from success AT DISPATCH (LinkedIn rows take --trusted
-  // only) — but a real click almost always moves SOMETHING: a mutation near
-  // the target (or a body-level portal), focus, value/checked, the URL.
+  // only) — but a real click almost always moves SOMETHING: the page's nodes
+  // or text (EFFECT_SRC), focus, value/checked, the URL.
   // Watch briefly and say when nothing did, naming the --trusted remedy.
-  // Bridge UI traffic (cursor ripple teardown, pill ticker) is excluded.
   // Focus left on an element that is no longer shown (the last click hid it)
   // is Chrome's to move back to <body>, at the next frame — which a
   // background tab may not get for minutes. Read it as <body> already, or
@@ -3842,22 +3887,8 @@ const clickSrc = (target, dbl) => `(async () => {
   const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
   let shownAtClick = false;
-  let mutated = false, navigating = false;
-  const mo = new MutationObserver((ms) => {
-    for (const m of ms) {
-      if ([...m.addedNodes, ...m.removedNodes].some((n) => n.nodeType === 1 && /^(bridge-banner|bridge-cursor|bridge-grid)$/.test(n.id || ''))) continue;
-      const t = m.target;
-      // Ancestor class/style churn is ambient on SPA shells (Gmail's app
-      // container mutates constantly, masking the no-op) — only attributes
-      // ON/INSIDE the target count. Ceiling: a click whose SOLE effect is a
-      // class toggle on an ancestor (theme switch on <html>) now warns.
-      if (m.type === 'attributes' && !el.contains(t)) continue;
-      // A handler that re-rendered el's container took el out of the page before
-      // this callback ran (t no longer contains it): the removal is the effect.
-      if (el.contains(t) || t === document.body || t === document.documentElement || t.contains?.(el) || [...m.removedNodes].some((n) => n === el || n.contains?.(el))) { mutated = true; break; }
-    }
-  });
-  mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  let navigating = false;
+  ${EFFECT_SRC}
   // A navigating click tears this context down mid-wait — answer first.
   // pagehide fires only at COMMIT: a form POST or link whose server answers
   // slowly (an OAuth consent → localhost callback) stays provisional far past
@@ -3887,6 +3918,7 @@ const clickSrc = (target, dbl) => `(async () => {
   pair(1);
   ${dbl ? `pair(2);
   el.dispatchEvent(new MouseEvent('dblclick', { ...o, detail: 2 }));` : ''}
+  await afterDispatch();
   setTimeout(unarm, 350);
   await navSeen;
   mo.disconnect();
@@ -3905,7 +3937,13 @@ const clickSrc = (target, dbl) => `(async () => {
   // (and whose item then ignores the synthetic click) must keep its warning.
   const hid = shownAtClick && !shown();
   const effect = mutated || hid || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
-  return 'clicked ' + sel + dblNote + (effect ? '' : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted') + bridgeModalNote(m0);
+  // A frame from another website is one element here: the click event stays
+  // on this page, and nothing inside that frame can be watched from it.
+  const otherSite = (el.tagName === 'IFRAME' || el.tagName === 'FRAME') && !el.contentDocument;
+  const noEffect = otherSite
+    ? " — <" + el.tagName.toLowerCase() + "> holds a page from another website: a synthetic click stays on this page, and what changes inside the frame can't be seen from here — click inside it with --trusted"
+    : ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
+  return 'clicked ' + sel + dblNote + (effect ? '' : noEffect) + bridgeModalNote(m0);
 })()`;
 
 const fillSrc = (target, value) => `(() => {
@@ -5175,20 +5213,9 @@ const pressSrc = (keyIn, target) => `(async () => {
   // mutates only an ancestor, and focus was never on a non-focusable el.
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
   const shown0 = shown();
-  let mutated = false;
-  const mo = new MutationObserver((ms) => {
-    for (const m of ms) {
-      if ([...m.addedNodes, ...m.removedNodes].some((n) => n.nodeType === 1 && /^(bridge-banner|bridge-cursor|bridge-grid)$/.test(n.id || ''))) continue;
-      const t = m.target;
-      // Same ambient-churn filter as click: ancestor class/style mutations
-      // are constant on SPA shells — only attributes ON/INSIDE el count.
-      if (m.type === 'attributes' && !el.contains(t)) continue;
-      // A handler that re-rendered el's container took el out of the page before
-      // this callback ran (t no longer contains it): the removal is the effect.
-      if (el.contains(t) || t === document.body || t === document.documentElement || t.contains?.(el) || [...m.removedNodes].some((n) => n === el || n.contains?.(el))) { mutated = true; break; }
-    }
-  });
-  mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  // The same watch as click's: what the key's own handlers change counts
+  // wherever it lands, later changes only around el.
+  ${EFFECT_SRC}
   // An app handler that submits on Enter starts a navigation that can stay
   // provisional past the window (slow server) — the navigate event marks it
   // at start, same as click; armed before dispatch (it can fire inside it).
@@ -5203,6 +5230,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   el.dispatchEvent(new KeyboardEvent('keydown', o));
   el.dispatchEvent(new KeyboardEvent('keypress', { ...o, charCode: key.length === 1 ? key.charCodeAt(0) : 0 }));
   el.dispatchEvent(new KeyboardEvent('keyup', o));
+  await afterDispatch();
   setTimeout(unarm, 350);
   await navSeen;
   mo.disconnect();

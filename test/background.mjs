@@ -932,6 +932,50 @@ test('a covered click still refuses, and names the way out when the cover can\'t
   assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, page), 'clear');
 });
 
+test('the effect watch of click and press: what the handlers change counts anywhere while they run, later only around the target; a target in a frame is watched in its own document and each one around it (P78: a handler that wrote elsewhere, or into the page around its frame, read "no observable page effect")', async () => {
+  const src = vm.runInContext('EFFECT_SRC', loadWorker());
+  const watch = async (pending = []) => {
+    const mk = (doc, parentElement, id = '') => ({ nodeType: 1, id, ownerDocument: doc, parentElement, contains(n) { for (; n; n = n.parentElement) if (n === this) return true; return false; }, closest(q) { for (let n = this; n; n = n.parentElement) if (n.id && q.includes('#' + n.id)) return n; return null; } });
+    const doc = (frameElement) => { const d = { defaultView: { frameElement } }; d.documentElement = mk(d, null); d.body = mk(d, d.documentElement); return d; };
+    const top = doc(null);
+    const holder = mk(top, top.body), frame = mk(top, holder), far = mk(top, mk(top, top.body)), banner = mk(top, top.body, 'bridge-banner');
+    const inner = doc(frame);
+    const box = mk(inner, inner.body), el = mk(inner, box), kid = mk(inner, el), innerFar = mk(inner, mk(inner, inner.body));
+    const observed = [];
+    const page = vm.createContext({ el, document: top, MutationObserver: class { observe(n) { observed.push(n); } takeRecords() { return pending.splice(0).map((f) => f(n)); } } });
+    const n = { top, holder, frame, far, banner, inner, box, el, kid, innerFar, pill: mk(top, banner) };
+    const w = await vm.runInContext(`(async () => { ${src}; return { seen, afterDispatch, mutated: () => mutated }; })()`, page);
+    return { ...w, n, observed, rec: (target, type = 'childList', removedNodes = []) => ({ target, type, addedNodes: [], removedNodes }) };
+  };
+  const hit = async (pick, type, { late = false, removed } = {}) => {
+    const w = await watch();
+    if (late) await w.afterDispatch();
+    w.seen([w.rec(pick(w.n), type, removed ? [removed(w.n)] : [])]);
+    return w.mutated();
+  };
+  const w0 = await watch();
+  assert.deepEqual(w0.observed, [w0.n.inner.documentElement, w0.n.top.documentElement], 'the frame\'s document and the one around it');
+  // While the handlers run: a node or text change anywhere, in either document.
+  assert.equal(await hit((n) => n.far), true, 'elsewhere in the page around the frame');
+  assert.equal(await hit((n) => n.innerFar, 'characterData'), true, 'elsewhere in the frame');
+  assert.equal(await hit((n) => n.far, 'attributes'), false, 'an attribute elsewhere is ambient, also then');
+  assert.equal(await hit((n) => n.kid, 'attributes'), true, 'an attribute inside the target counts');
+  assert.equal(await hit((n) => n.pill), false, 'the bridge\'s own pill is not the page');
+  // Afterwards the page's own life goes on: only around or inside the target, or at the top of a document.
+  assert.equal(await hit((n) => n.far, 'childList', { late: true }), false, 'a clock elsewhere is nobody\'s effect');
+  assert.equal(await hit((n) => n.innerFar, 'childList', { late: true }), false);
+  assert.equal(await hit((n) => n.box, 'childList', { late: true }), true, 'around the target');
+  assert.equal(await hit((n) => n.kid, 'characterData', { late: true }), true, 'inside it');
+  assert.equal(await hit((n) => n.holder, 'childList', { late: true }), true, 'around the frame the target sits in');
+  assert.equal(await hit((n) => n.top.body, 'childList', { late: true }), true, 'a portal at the top of the page');
+  assert.equal(await hit((n) => n.inner.body, 'childList', { late: true }), true, 'or of the frame');
+  assert.equal(await hit((n) => n.far, 'childList', { late: true, removed: (n) => n.holder }), true, 'the frame was taken out with what holds it');
+  // What the handlers' microtasks changed is read before their time ends, not left to the stricter rule.
+  const flushed = await watch([(n) => ({ target: n.far, type: 'childList', addedNodes: [], removedNodes: [] })]);
+  await flushed.afterDispatch();
+  assert.equal(flushed.mutated(), true);
+});
+
 test('a point inside a frame is counted from the frame\'s content corner, inside its border and padding, both ways and through nested frames (P76: from the border corner a trusted click landed beside its button)', () => {
   // One frame at 100,60 with a 20 px border and 15 px of padding: its own viewport starts at 135,95.
   // A second one inside it, with no border and no padding, at 10,10 of the first.

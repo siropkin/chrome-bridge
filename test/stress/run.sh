@@ -1198,7 +1198,34 @@ s_refs() {
   # next frame, and its late move to <body> must not read as this click's effect.
   "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#dead' >"$OUT/refs-deadmenu.log" 2>&1
   assert_grep "menu closed by the press, dead item: still warns" "$OUT/refs-deadmenu.log" 'no observable page effect.*--trusted'
+  # P78: what the click's or the key's own handlers change counts wherever it
+  # lands. #far's handler writes into #far-out, which is neither around #far
+  # nor inside it: both answered "no observable page effect … retry with
+  # --trusted" for a control that had worked. Twice each: the first click
+  # moves the focus (an effect by itself), the second has only the write. The
+  # page's clock ticks all along and is nobody's effect: the dead item above
+  # still warned.
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#far' >"$OUT/refs-far.log" 2>&1
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#far' >>"$OUT/refs-far.log" 2>&1
+  "${CLI[@]}" press "fixtures/rerender.html?x=refs" Enter '#far' >>"$OUT/refs-far.log" 2>&1
+  "${CLI[@]}" eval "fixtures/rerender.html?x=refs" "'far-out ' + document.getElementById('far-out').textContent + (Number(document.getElementById('tick').textContent) > 0 ? ', ticking' : '')" >>"$OUT/refs-far.log" 2>&1
+  [ "$(grep -c '^clicked #far$' "$OUT/refs-far.log")" = 2 ] && ok "a click whose handler writes elsewhere on the page is an effect" || bad "a click whose handler writes elsewhere on the page is an effect (see out/refs-far.log: $(head -2 "$OUT/refs-far.log" | tr '\n' '|' | cut -c1-200))"
+  assert_grep "and so is a key press" "$OUT/refs-far.log" '^pressed Enter on <p>$'
+  assert_grep "each ran once, while the page's own clock ticked" "$OUT/refs-far.log" '^far-out 3, ticking$'
   "${CLI[@]}" close "fixtures/rerender.html?x=refs" >/dev/null 2>&1
+  # The same from inside a same-origin frame: framebox.html's button sits in a
+  # frame and its handler writes into the page around the frame.
+  "${CLI[@]}" open "$FX/framebox.html?x=refs" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "framebox.html?x=refs" '#b' --profile "$P1" >"$OUT/refs-frame.log" 2>&1
+  "${CLI[@]}" click "framebox.html?x=refs" '#b' --profile "$P1" >>"$OUT/refs-frame.log" 2>&1
+  [ "$(grep -c '^clicked #b$' "$OUT/refs-frame.log")" = 2 ] && ok "a click inside a frame whose handler changes the page around the frame is an effect" || bad "a click inside a frame whose handler changes the page around the frame is an effect (see out/refs-frame.log: $(tr '\n' '|' <"$OUT/refs-frame.log" | cut -c1-200))"
+  # A frame from another website is one element here: a synthetic click on it
+  # never reaches the page inside, and that page can't be watched.
+  "${CLI[@]}" eval "framebox.html?x=refs" "document.getElementById('f').removeAttribute('srcdoc'); document.getElementById('f').src = 'data:text/html,<button>other</button>'; 'set'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "framebox.html?x=refs" --js "!document.getElementById('f').contentDocument" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "framebox.html?x=refs" '#f' --profile "$P1" >"$OUT/refs-frame-other.log" 2>&1
+  assert_grep "a synthetic click on a frame from another website says what it can't do, and names --trusted" "$OUT/refs-frame-other.log" "^clicked #f — <iframe> holds a page from another website: a synthetic click stays on this page, and what changes inside the frame can't be seen from here — click inside it with --trusted$"
+  "${CLI[@]}" close "framebox.html?x=refs" --profile "$P1" >/dev/null 2>&1
   # #51: a click whose real result is a blocking modal must say so — the app
   # can clear its composer (looking sent) while the message sits behind the
   # dialog, and a later reload loses it.
