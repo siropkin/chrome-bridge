@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget, versionNewer } from './drift.mjs';
-import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, shellPath, stateDir, WHO_HOLDS } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
+import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, SEE_HOLDER, shellPath, stateDir } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -128,7 +128,7 @@ async function provenHealth() {
       there?.ok === true && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(String(there.v))
         ? `It answers like a chrome-bridge server (version ${there.v}): one started by another OS user, or by code from before this user's key existed${otherFolder}`
         : 'It does not answer like a chrome-bridge server: another program holds the port';
-    fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
+    fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: ${SEE_HOLDER(PORT)}, quit it, then run node ${SELF} start`);
   }
   return res.json().catch(() => null);
 }
@@ -742,7 +742,7 @@ async function runCommand(cmdName, args) {
           return null;
         }
       };
-      const getHealth = () => fetch(`${BASE}/health`).then((r) => r.json()).then((x) => (x?.ok === true ? x : null)).catch(() => null);
+      const getHealth = () => fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((x) => (x?.ok === true ? x : null)).catch(() => null);
       let h = await getHealth();
       if (!h && !check) {
         runCli('start');
@@ -765,7 +765,7 @@ async function runCommand(cmdName, args) {
       // every command unsigned to whatever holds the port. Any program on the
       // port could name one, and a clean clone followed it there (the review).
       if (!proven && plan.target === 'tag' && before && versionNewer(before, plan.tag.slice(1)))
-        fail(`update would move this checkout back, from ${before} to ${plan.tag}, and the program on port ${PORT} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, run node ${SELF} start, then node ${SELF} update again`);
+        fail(`update would move this checkout back, from ${before} to ${plan.tag}, and the program on port ${PORT} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: ${SEE_HOLDER(PORT)}, quit it, run node ${SELF} start, then node ${SELF} update again`);
       const steps = [];
       let changed = false;
       const isGit = fs.existsSync(join(repo, '.git'));
@@ -859,7 +859,7 @@ async function runCommand(cmdName, args) {
           steps.push(
             start
               ? `server stopped but NOT started, so no bridge server runs now — start said: ${said(start)}. Next: node ${SELF} start`
-              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}${said(stop).includes('Next: ') ? '' : `. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`}`
+              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}${said(stop).includes('Next: ') ? '' : `. Next: ${SEE_HOLDER(PORT)}, quit it, then run node ${SELF} start`}`
           );
           process.exitCode = 1;
         }
@@ -896,8 +896,10 @@ async function runCommand(cmdName, args) {
         if (e instanceof LocalAuthError)
           kept.push(
             e.code === 'unverified'
-              ? `the program on port ${PORT} couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it (${WHO_HOLDS(PORT)} shows what holds the port)`
-              : `the server on port ${PORT} is left running — ${e.message}`
+              ? `the program on port ${PORT} couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, ${SEE_HOLDER(PORT)} and quit it`
+              : e.code === 'silent' // its own words: the sentence of a command ends with "then run … start"
+                ? `the program on port ${PORT} does not answer — left running. If it is a bridge you started, ${SEE_HOLDER(PORT)} and quit it`
+                : `the server on port ${PORT} is left running — ${e.message}`
           );
       }
       const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);

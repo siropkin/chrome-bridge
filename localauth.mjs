@@ -58,12 +58,24 @@ export const CLI = shellPath(fileURLToPath(new URL('./cli.mjs', import.meta.url)
 // The command that shows who holds a port, for this computer: Windows has no lsof.
 export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`);
 
+// The step's first half, whole. Without sudo, lsof lists this account's programs
+// only: for another account's program it prints nothing, and the step could not
+// be followed (P86). netstat -ano lists every account's.
+export const SEE_HOLDER = (port) =>
+  `see who holds the port (${WHO_HOLDS(port)}${process.platform === 'win32' ? '' : " — nothing listed: another account's program holds it, and that account or an admin has to quit it"})`;
+
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'unsafe' | 'unreadable'
+    this.code = code; // 'unverified' | 'silent' | 'unsafe' | 'unreadable'
   }
 }
+
+// How long the program on the port gets to answer /auth. This user's server
+// answers in milliseconds. One that takes the connection and never answers
+// held every command for the 300 s Node waits by itself, and `start` then read
+// that as "nothing there" (P86).
+const AUTH_TIMEOUT_MS = 5000;
 
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 export const nonce = () => b64u(crypto.randomBytes(18));
@@ -117,7 +129,7 @@ export function readKey(dir = stateDir(), port = 9333) {
   const d = inspect(dir);
   const f = d && inspect(file);
   if (!f) return null;
-  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users, and the program on the port did not replace it as this user's chrome-bridge server does — a server started now does: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`);
+  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users, and the program on the port did not replace it as this user's chrome-bridge server does — a server started now does: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
   const key = fs.readFileSync(file, 'utf8');
   return KEY_RE.test(key) ? key : null;
 }
@@ -156,8 +168,19 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   const cn = nonce();
   const where = base.replace(/^https?:\/\//, '');
   const port = where.split(':')[1] || 9333;
-  const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal });
-  const a = await r.json().catch(() => null);
+  // A caller's own limit stands (the one there is, is shorter).
+  const limit = init.signal ? null : AbortSignal.timeout(AUTH_TIMEOUT_MS);
+  let a;
+  try {
+    const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit });
+    a = await r.json().catch((e) => {
+      if (limit?.aborted) throw e;
+      return null;
+    });
+  } catch (e) {
+    if (!limit?.aborted) throw e;
+    throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
+  }
   let key;
   try {
     key = readKey(dir, port);
@@ -175,7 +198,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
     throw new LocalAuthError(
       'unverified',
       // No `stop && start` here: stop is refused by the same check, so the start after && never ran (P80).
-      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it.${otherFolder} Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`
+      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it.${otherFolder} Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`
     );
   }
   const method = (init.method || 'GET').toUpperCase();

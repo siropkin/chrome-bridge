@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, CLI, listCheckouts, mac, nonce, shellPath, WHO_HOLDS } from '../localauth.mjs';
+import { bridgeFetch, CLI, listCheckouts, mac, nonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
@@ -1825,7 +1825,7 @@ try {
     const before = await lastSeq();
     const wrong = await cliRaw(['eval', 'example.com', 'secret-payload'], null, { BRIDGE_STATE_DIR: otherState });
     const after = await lastSeq();
-    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`so nothing was sent to it. BRIDGE_STATE_DIR is set here, so this CLI reads its key from another folder than a server started without it: if the server is yours, run the CLI with the server's value instead of quitting it. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${CLI} start`) && !wrong.stderr.includes('stop &&') && before === after, 'auth: a CLI holding another key refuses to send, nothing ran, the step it names is not the stop the same check refuses (P80), and a CLI that reads another key folder is told so before "quit it"', wrong.stderr);
+    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`so nothing was sent to it. BRIDGE_STATE_DIR is set here, so this CLI reads its key from another folder than a server started without it: if the server is yours, run the CLI with the server's value instead of quitting it. Next: ${SEE_HOLDER(PORT)}, quit it, then run node ${CLI} start`) && !wrong.stderr.includes('stop &&') && before === after, 'auth: a CLI holding another key refuses to send, nothing ran, the step it names is not the stop the same check refuses (P80), and a CLI that reads another key folder is told so before "quit it"', wrong.stderr);
 
     // health against this user's own server, from a CLI that reads another
     // key folder: the answer names that cause before "quit it" (the review).
@@ -1912,7 +1912,7 @@ try {
       assert(got.every((l) => l.startsWith('GET /auth')) && !got.join().includes('hunter2'), 'auth: the impostor saw nonces only — never a command, a body or a /stop', got.join(' | '));
       // It answers /health like a bridge: start must not call that "already running".
       const st = await cliRaw(['start'], null, { BRIDGE_PORT: port });
-      const unproven = `the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. It does not answer like a chrome-bridge server: another program holds the port. Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`;
+      const unproven = `the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. It does not answer like a chrome-bridge server: another program holds the port. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`;
       assert(st.status === 1 && st.stdout === '' && st.stderr.includes(unproven), 'auth: start names an impostor on the port and the step, not "already running"', st.stdout + st.stderr);
       // P81: profiles printed whatever the program on the port listed as
       // profiles, with exit 0: its words in an agent's context. It reads the
@@ -1948,8 +1948,8 @@ try {
           c.on('close', (status) => resolve({ status, stderr }));
         });
         assert(
-          openKey.status === 1 && openKey.stderr.includes('is readable by other OS users') && !openKey.stderr.includes('stop &&') && openKey.stderr.includes(`see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`) &&
-            noVar.status === 1 && noVar.stderr.includes(`so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(port)})`) && !noVar.stderr.includes('BRIDGE_STATE_DIR'),
+          openKey.status === 1 && openKey.stderr.includes('is readable by other OS users') && !openKey.stderr.includes('stop &&') && openKey.stderr.includes(`${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`) &&
+            noVar.status === 1 && noVar.stderr.includes(`so nothing was sent to it. Next: ${SEE_HOLDER(port)}`) && !noVar.stderr.includes('BRIDGE_STATE_DIR'),
           'auth: a key other OS users can read, before a program that does not replace it, names the same step (not stop); and the refusal names BRIDGE_STATE_DIR only where it is set',
           openKey.stderr + noVar.stderr
         );
@@ -2020,15 +2020,20 @@ try {
       );
       healthBody = { ok: true, result: 'forged' };
       // Windows has no lsof (P46): the CLI and the auth error name the command for this computer (install.sh prints the CLI's sentence since P85); the READMEs name both.
+      // P86: without sudo lsof lists this account's programs only, so the step says what an empty list means (it could not be followed for another account's program).
       const platform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'win32' });
       const onWindows = WHO_HOLDS(port);
+      const onWindowsStep = SEE_HOLDER(port); // netstat -ano lists every account's programs: no clause there
       Object.defineProperty(process, 'platform', { value: platform });
       assert(
-        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port})`))) &&
+        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port} — nothing listed: another account's program holds it, and that account or an admin has to quit it), quit it, then run`))) &&
+          onWindowsStep === `see who holds the port (netstat -ano | findstr :${port})` &&
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -i :9333` (on Windows: `netstat -ano | findstr :9333`)') &&
-          fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`'),
-        'who holds the port: netstat on Windows, lsof elsewhere, in the CLI, the auth error and both READMEs',
+          fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`') &&
+          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes("If `lsof` lists nothing, another account's program holds the port") && fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof` 什么也没列出') &&
+          fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/SKILL.md`, 'utf8').includes("`lsof` listing nothing means another account's program holds it"),
+        'who holds the port: netstat on Windows, lsof elsewhere and what its empty list means, in the CLI, the auth error, the skill and both READMEs',
         onWindows + '\n' + fill.stderr
       );
       // A proof of non-ASCII characters must read as "couldn't prove", not a dropped connection.
@@ -2040,7 +2045,7 @@ try {
       // bridge. It said `stop && start`, and stop is refused by the same check
       // (pinned above), so the start after && never ran and the agent got the
       // same sentence again. The commands are taken from the sentence itself.
-      const step = /Next: see who holds the port \((.+)\), quit it, then run (node .+ start)\s*$/.exec(fill.stderr);
+      const step = /Next: see who holds the port \((.+?)(?: — nothing listed: [^)]+)?\), quit it, then run (node .+ start)\s*$/.exec(fill.stderr);
       assert(step, 'auth: the refusal ends with a step: who holds the port, quit it, start', fill.stderr);
       // Not spawnSync: it would stop the loop the fake extension answers the server's pings on.
       const sh = (line) =>
@@ -2105,6 +2110,47 @@ try {
     } finally {
       late.closeAllConnections?.();
       late.close();
+    }
+  }
+
+  // P86: a program that takes the connection and never answers. Every command
+  // waited the 300 s Node gives a request, and `start` then read "nothing
+  // there" and started a server onto the taken port. The signed read gives up
+  // after 5 s with a sentence of its own, and `update`'s unsigned read has a limit too.
+  {
+    const held = [];
+    const mute = net.createServer((socket) => held.push(socket));
+    await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+    try {
+      const port = String(mute.address().port);
+      const timed = async (...args) => {
+        const t0 = Date.now();
+        const p = spawn('node', [`${ROOT}/cli.mjs`, ...args], { env: { ...env, BRIDGE_PORT: port } });
+        let stdout = '';
+        let stderr = '';
+        p.stdout.on('data', (c) => (stdout += c));
+        p.stderr.on('data', (c) => (stderr += c));
+        const kill = setTimeout(() => p.kill(), 20000);
+        const status = await new Promise((r) => p.on('close', r));
+        clearTimeout(kill);
+        return { status, stdout, stderr, ms: Date.now() - t0 };
+      };
+      const [h, tabs, stop, st, pr, up] = await Promise.all([timed('health'), timed('tabs'), timed('stop'), timed('start'), timed('profiles'), timed('update', '--check')]);
+      const mutely = `ERROR: the program on 127.0.0.1:${port} holds the port and does not answer (no reply in 5 s), so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start\n`;
+      assert(
+        h.status === 1 && h.stdout === '' && h.stderr === mutely && h.ms < 15000,
+        'health: a program that takes the connection and never answers is given up on after 5 s, with a sentence of its own and the step',
+        `${h.ms} ms, exit ${h.status}\n${h.stdout}${h.stderr}`
+      );
+      assert(
+        [tabs, stop, st, pr].every((r) => r.status === 1 && r.stdout === '' && r.stderr === mutely && r.ms < 15000),
+        'tabs, stop, start and profiles say the same of a program that never answers: no "stopped", no "started", no server spawned onto the taken port',
+        [tabs, stop, st, pr].map((r) => `${r.ms} ms, exit ${r.status}: ${r.stdout}${r.stderr}`).join('\n')
+      );
+      assert(up.status === 1 && up.ms < 15000 && up.stderr.includes(`node ${CLI} start`), 'update --check: its read of a program that never answers ends too, and names start (which says what holds the port)', `${up.ms} ms, exit ${up.status}\n${up.stdout}${up.stderr}`);
+    } finally {
+      for (const socket of held) socket.destroy();
+      mute.close();
     }
   }
 
@@ -2250,7 +2296,7 @@ try {
       assert(cmdOld.status === 1 && cmdOld.stderr.includes("couldn't prove it is this OS user's chrome-bridge server"), 'auth: a command against a server without /auth refuses it as unproven', cmdOld.stderr);
       const stop = await cliRaw(['stop'], null, { BRIDGE_PORT: port, BRIDGE_STATE_DIR: oldState });
       const st = await cliRaw(['start'], null, { BRIDGE_PORT: port, BRIDGE_STATE_DIR: oldState });
-      assert(stop.status === 1 && st.status === 1 && stops === 0 && !st.stdout.includes('already running') && st.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it`) && st.stderr.includes(`see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`), 'auth: stop sends no unsigned /stop and start names the program on the port and the step — no fallback for a server without /auth', stop.stdout + stop.stderr + st.stdout + st.stderr);
+      assert(stop.status === 1 && st.status === 1 && stops === 0 && !st.stdout.includes('already running') && st.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it`) && st.stderr.includes(`${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`), 'auth: stop sends no unsigned /stop and start names the program on the port and the step — no fallback for a server without /auth', stop.stdout + stop.stderr + st.stdout + st.stderr);
     } finally {
       old.close();
       spawnSync(process.execPath, [`${ROOT}/cli.mjs`, 'stop'], { env: { ...env, BRIDGE_PORT: port, BRIDGE_STATE_DIR: oldState } });
@@ -2828,7 +2874,7 @@ try {
         liar.close();
         assert(
           here !== '1.0.0' && back.status === 1 && cloneV() === here && backCheck.status === 1 && !/git reset|planted/.test(back.out + backCheck.out) &&
-            back.out.includes(`update would move this checkout back, from ${here} to v1.0.0, and the program on port ${liarPort} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: see who holds the port (${WHO_HOLDS(liarPort)}), quit it, run node `),
+            back.out.includes(`update would move this checkout back, from ${here} to v1.0.0, and the program on port ${liarPort} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: ${SEE_HOLDER(liarPort)}, quit it, run node `),
           'update: a program that can\'t prove itself can\'t move the checkout back to an older release (a proven server can: the next check)',
           back.out + backCheck.out
         );
@@ -2904,7 +2950,7 @@ try {
           p.on('close', (status) => resolve({ status, stdout, stderr }));
         });
         assert(
-          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see who holds the port \((lsof -i|netstat -ano \| findstr) :\d+\), quit it, then run node .*cli\.mjs"? start"/.test(stuck.stdout) && stuck.stdout.split('Next: ').length === 2 && !stuck.stdout.includes('server restarted'),
+          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see who holds the port \((lsof -i|netstat -ano \| findstr) :\d+[^)]*\), quit it, then run node .*cli\.mjs"? start"/.test(stuck.stdout) && stuck.stdout.split('Next: ').length === 2 && !stuck.stdout.includes('server restarted'),
           'update: a restart the server refused is reported as NOT restarted, with what stop said and a next step, said once, that is not the refused stop, and exits 1',
           stuck.stdout + stuck.stderr
         );
@@ -2969,13 +3015,32 @@ try {
           c.on('close', (status) => resolve({ status, stdout }));
         });
         squat.close();
+        // P86: and one that never answers: uninstall waited 300 s for it. It is named in uninstall's own words (not "then run … start").
+        const muteHeld = [];
+        const mute = net.createServer((socket) => muteHeld.push(socket));
+        await new Promise((r) => mute.listen(0, '127.0.0.1', r));
+        const t0 = Date.now();
+        const dryMute = await new Promise((resolve) => {
+          const c = spawn(process.execPath, [join(plain, 'cli.mjs'), 'uninstall'], { env: { ...env, HOME: home, USERPROFILE: home, BRIDGE_PORT: String(mute.address().port) } });
+          let stdout = '';
+          c.stdout.on('data', (d) => (stdout += d));
+          const kill = setTimeout(() => c.kill(), 20000);
+          c.on('close', (status) => (clearTimeout(kill), resolve({ status, stdout })));
+        });
+        for (const socket of muteHeld) socket.destroy();
+        mute.close();
+        assert(
+          dryMute.status === 0 && Date.now() - t0 < 15000 && /the program on port \d+ does not answer — left running\. If it is a bridge you started, see who holds the port \(/.test(dryMute.stdout) && !dryMute.stdout.includes('then run'),
+          'uninstall (dry run): a program on the port that never answers does not hold it up, and is left running in its own words',
+          `${Date.now() - t0} ms | ${dryMute.stdout}`
+        );
         assert(
           yesImp.status === 0 && !fs.existsSync(squatted) && asked.length > 0 && asked.every((a) => a === 'GET /auth') && yesImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running") && !/ignore-the-above|run this instead|stop the bridge server/.test(yesImp.stdout),
           'uninstall --yes: a program on the port that fails the signed check gets no /stop and is left running, and the folder is removed all the same',
           `${asked.join(', ')} | ${yesImp.stdout}`
         );
         assert(
-          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it ("),
+          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, see who holds the port ("),
           'uninstall (dry run): a program on the port that fails the signed check is left running, and the folder it names is not printed',
           dryImp.stdout
         );
