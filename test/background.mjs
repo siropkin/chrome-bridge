@@ -923,7 +923,16 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
 test('a covered click still refuses, and names the way out when the cover can\'t be closed: the click from the page as a line that reaches the target, then a reload with what it costs (P62, P79: it said querySelector(\'<css>\'), which an agent with an @ref can\'t fill in and which stops at a shadow root and at a frame)', () => {
   const cover = { tagName: 'DIV', className: ' bar sticky third ', innerText: ' Cookie \n bar ', contains: () => false, closest: () => null };
   // A root (a document, a shadow root or a frame's document) that answers the two queries the line is built from.
-  const rootOf = (all, extra = {}) => ({ querySelectorAll: (q) => all.filter((e) => (q.startsWith('#') ? e.id === q.slice(1) : q === '*' || e.localName === q)), ...extra });
+  // It knows the one :not() the line uses: the bridge's own nodes, by their id.
+  const NOT_BRIDGE = ':not([id^=bridge-], [id^=bridge-] *)';
+  const rootOf = (all, extra = {}) => ({
+    nodeType: 9,
+    querySelectorAll: (q) => {
+      const tag = q.replace(NOT_BRIDGE, '');
+      return all.filter((e) => (q.startsWith('#') ? e.id === q.slice(1) : (tag === '*' || e.localName === tag) && !(q.endsWith(NOT_BRIDGE) && e.id.startsWith('bridge-'))));
+    },
+    ...extra,
+  });
   const mk = (localName, id = '', extra = {}) => ({ localName, id, contains: () => false, click() {}, ...extra });
   const refusal = (el, document) => {
     const page = vm.createContext({ pierceFromPoint: () => cover, el, at: el, covX: 10, covY: 20, ShadowRoot: class {}, document });
@@ -934,27 +943,35 @@ test('a covered click still refuses, and names the way out when the cover can\'t
   const line = (el, document) => /click from the page: eval <match> "([^"]*)"; a reload/.exec(refusal(el, document))[1];
   // In the page: an id that is a plain word and the only one; else the element's place among its tag.
   const named = mk('button', 'go'), twin = mk('button', 'twin'), twin2 = mk('span', 'twin'), odd = mk('button', 'a:b'), third = mk('button'), svg = mk('path', '', { click: undefined }), custom = mk('Weird.Tag');
-  const doc = rootOf([named, twin, twin2, odd, third, svg, custom]);
-  for (const e of [named, twin, twin2, odd, third, svg, custom]) e.getRootNode = () => doc;
+  // The bridge's pill and cursor sit in the page too, and move: they are not counted.
+  // And a form named "host" makes document.host an element (the loop over shadow roots once never ended on it).
+  const pill = mk('div', 'bridge-banner'), cursor = mk('path', 'bridge-cursor'), box = mk('div');
+  const doc = rootOf([pill, cursor, named, twin, twin2, odd, third, svg, custom, box], { host: mk('form') });
+  for (const e of [pill, cursor, named, twin, twin2, odd, third, svg, custom, box]) e.getRootNode = () => doc;
   assert.equal(refusal(named, doc), 'click covered by <div.bar.sticky> "Cookie bar" — close the overlay or click that element first; if it can\'t be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> "document.querySelector(\'#go\').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
-  assert.equal(line(third, doc), "document.querySelectorAll('button')[3].click()", 'no id: its place among the buttons');
-  assert.equal(line(twin, doc), "document.querySelectorAll('button')[1].click()", 'an id two elements share is not used');
-  assert.equal(line(odd, doc), "document.querySelectorAll('button')[2].click()", 'nor one a shell or a JS string would read');
-  assert.equal(line(custom, doc), "document.querySelectorAll('*')[6].click()", 'nor a tag name that is not plain');
-  assert.equal(line(svg, doc), "document.querySelectorAll('path')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))", 'an element with no click() gets the event');
+  assert.equal(line(third, doc), `document.querySelectorAll('button${NOT_BRIDGE}')[3].click()`, 'no id: its place among the buttons');
+  assert.equal(line(twin, doc), `document.querySelectorAll('button${NOT_BRIDGE}')[1].click()`, 'an id two elements share is not used');
+  assert.equal(line(odd, doc), `document.querySelectorAll('button${NOT_BRIDGE}')[2].click()`, 'nor one a shell or a JS string would read');
+  assert.equal(line(custom, doc), `document.querySelectorAll('*${NOT_BRIDGE}')[6].click()`, 'nor a tag name that is not plain');
+  assert.equal(line(svg, doc), `document.querySelectorAll('path${NOT_BRIDGE}')[0].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`, 'an element with no click() gets the event; the bridge\'s cursor is not the first path');
+  assert.equal(line(box, doc), `document.querySelectorAll('div${NOT_BRIDGE}')[0].click()`, 'the bridge\'s pill is not the first div');
   // Through an open shadow root, and through a same-origin frame whose host sits in that shadow root.
   const host = mk('my-menu'), other = mk('my-menu');
   const top = rootOf([other, host]);
   for (const e of [host, other]) e.getRootNode = () => top;
   const frame = mk('iframe', 'f'), inShadow = mk('button');
-  const shadow = rootOf([inShadow, frame], { host });
+  const shadow = rootOf([inShadow, frame], { host, nodeType: 11 });
   for (const e of [frame, inShadow]) e.getRootNode = () => shadow;
   const inFrame = mk('button', 'ok');
   const frameDoc = rootOf([inFrame], { defaultView: { frameElement: frame } });
   inFrame.getRootNode = () => frameDoc;
-  assert.equal(line(inShadow, top), "document.querySelectorAll('my-menu')[1].shadowRoot.querySelectorAll('button')[0].click()");
-  assert.equal(line(inFrame, top), "document.querySelectorAll('my-menu')[1].shadowRoot.querySelector('#f').contentDocument.querySelector('#ok').click()");
-  for (const l of [line(third, doc), line(odd, doc), line(custom, doc), line(inFrame, top)]) assert.match(l, /^[A-Za-z0-9 .()'[\]#*{},:_-]+$/, 'nothing in the line that a shell reads inside double quotes');
+  assert.equal(line(inShadow, top), `document.querySelectorAll('my-menu${NOT_BRIDGE}')[1].shadowRoot.querySelectorAll('button')[0].click()`, 'inside a shadow root nothing is the bridge\'s');
+  assert.equal(line(inFrame, top), `document.querySelectorAll('my-menu${NOT_BRIDGE}')[1].shadowRoot.querySelector('#f').contentDocument.querySelector('#ok').click()`);
+  for (const l of [line(third, doc), line(odd, doc), line(custom, doc), line(svg, doc), line(inFrame, top)]) assert.match(l, /^[A-Za-z0-9 .()'[\]#*{},:_^=-]+$/, 'nothing in the line that a shell reads inside double quotes');
+  // A target in a shadow root whose host is what the point answers with is not covered, also when that
+  // root is not an instance of this window's ShadowRoot (one inside a frame is the frame's).
+  const deep = mk('button', '', { getRootNode: () => ({ nodeType: 11, host: cover }) });
+  assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, vm.createContext({ pierceFromPoint: () => cover, el: deep, at: deep, covX: 1, covY: 2, ShadowRoot: class {}, document: doc })), 'clear');
   const page = vm.createContext({ pierceFromPoint: () => named, el: named, at: named, covX: 10, covY: 20, ShadowRoot: class {}, document: doc });
   assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, page), 'clear');
 });
@@ -962,15 +979,18 @@ test('a covered click still refuses, and names the way out when the cover can\'t
 test('the effect watch of click and press: what the handlers change counts anywhere while they run, later only around the target; a target in a frame is watched in its own document and each one around it (P78: a handler that wrote elsewhere, or into the page around its frame, read "no observable page effect")', async () => {
   const src = vm.runInContext('EFFECT_SRC', loadWorker());
   const watch = async (pending = []) => {
-    const mk = (doc, parentElement, id = '') => ({ nodeType: 1, id, ownerDocument: doc, parentElement, contains(n) { for (; n; n = n.parentElement) if (n === this) return true; return false; }, closest(q) { for (let n = this; n; n = n.parentElement) if (n.id && q.includes('#' + n.id)) return n; return null; } });
-    const doc = (frameElement) => { const d = { defaultView: { frameElement } }; d.documentElement = mk(d, null); d.body = mk(d, d.documentElement); return d; };
+    const mk = (doc, parentElement, id = '', root = doc) => ({ nodeType: 1, id, ownerDocument: doc, parentElement, getRootNode: () => root, contains(n) { for (; n; n = n.parentElement) if (n === this) return true; return false; }, closest(q) { for (let n = this; n; n = n.parentElement) if (n.id && q.includes('#' + n.id)) return n; return null; } });
+    const doc = (frameElement) => { const d = { nodeType: 9, defaultView: { frameElement } }; d.documentElement = mk(d, null); d.body = mk(d, d.documentElement); return d; };
     const top = doc(null);
     const holder = mk(top, top.body), frame = mk(top, holder), far = mk(top, mk(top, top.body)), banner = mk(top, top.body, 'bridge-banner');
     const inner = doc(frame);
-    const box = mk(inner, inner.body), el = mk(inner, box), kid = mk(inner, el), innerFar = mk(inner, mk(inner, inner.body));
+    // In the frame: a component whose open shadow root holds the target (a root is its own tree: no parentElement out of it).
+    const host = mk(inner, inner.body);
+    const shadow = { nodeType: 11, host, ownerDocument: inner, getRootNode: () => shadow, contains: (n) => { for (; n; n = n.parentElement) if (n.getRootNode() === shadow) return true; return false; } };
+    const box = mk(inner, null, '', shadow), el = mk(inner, box, '', shadow), kid = mk(inner, el, '', shadow), beside = mk(inner, mk(inner, null, '', shadow), '', shadow), innerFar = mk(inner, mk(inner, inner.body));
     const observed = [];
     const page = vm.createContext({ el, document: top, MutationObserver: class { observe(n) { observed.push(n); } takeRecords() { return pending.splice(0).map((f) => f(n)); } } });
-    const n = { top, holder, frame, far, banner, inner, box, el, kid, innerFar, pill: mk(top, banner) };
+    const n = { top, holder, frame, far, banner, inner, host, shadow, box, el, kid, beside, innerFar, pill: mk(top, banner) };
     const w = await vm.runInContext(`(async () => { ${src}; return { seen, afterDispatch, mutated: () => mutated }; })()`, page);
     return { ...w, n, observed, rec: (target, type = 'childList', removedNodes = []) => ({ target, type, addedNodes: [], removedNodes }) };
   };
@@ -981,7 +1001,11 @@ test('the effect watch of click and press: what the handlers change counts anywh
     return w.mutated();
   };
   const w0 = await watch();
-  assert.deepEqual(w0.observed, [w0.n.inner.documentElement, w0.n.top.documentElement], 'the frame\'s document and the one around it');
+  assert.deepEqual(w0.observed, [w0.n.shadow, w0.n.inner.documentElement, w0.n.top.documentElement], 'the shadow root the target is in, the frame\'s document and the one around it');
+  assert.equal(await hit((n) => n.beside), true, 'elsewhere in the shadow root, while the handlers run');
+  assert.equal(await hit((n) => n.beside, 'childList', { late: true }), false, 'and not after');
+  assert.equal(await hit((n) => n.shadow, 'childList', { late: true }), true, 'the shadow root itself is around the target');
+  assert.equal(await hit((n) => n.host, 'childList', { late: true }), true, 'and so is its host');
   // While the handlers run: a node or text change anywhere, in either document.
   assert.equal(await hit((n) => n.far), true, 'elsewhere in the page around the frame');
   assert.equal(await hit((n) => n.innerFar, 'characterData'), true, 'elsewhere in the frame');
@@ -1001,6 +1025,15 @@ test('the effect watch of click and press: what the handlers change counts anywh
   const flushed = await watch([(n) => ({ target: n.far, type: 'childList', addedNodes: [], removedNodes: [] })]);
   await flushed.afterDispatch();
   assert.equal(flushed.mutated(), true);
+  // Both scripts end the handlers' time right after their last event and before the wait: left out,
+  // it never ends and every tick of a page's clock reads as the effect.
+  const worker = loadWorker();
+  for (const built of [vm.runInContext('clickSrc("#a", true)', worker), vm.runInContext('pressSrc("Enter", "#a")', worker)]) {
+    const tail = built.slice(built.lastIndexOf('dispatchEvent('), built.indexOf('setTimeout(unarm'));
+    assert.match(tail, /^dispatchEvent\([^\n]*\n\s*await afterDispatch\(\);\n\s*$/);
+  }
+  // click only: the cursor's nodes are in the page before the watch starts, with one turn for the page's observers to answer them.
+  assert.match(vm.runInContext('clickSrc("#a", false)', worker), /showCursor\(covX, covY, true\);[^;]*await null;[\s\S]*new MutationObserver\(seen\)/);
 });
 
 test('a point inside a frame is counted from the frame\'s content corner, inside its border and padding, both ways and through nested frames (P76: from the border corner a trusted click landed beside its button)', () => {
@@ -3987,9 +4020,10 @@ test('a ref renamed in place stops answering to its old number once a snap has g
 
 test('snap --href gives a link\'s address whole; without the flag a nameless link keeps its short form, and a data: link is cut either way (P83: a 230-character address came back cut at 60 under the flag that asks for it)', () => {
   const long = 'https://example.test/music/playlists/' + 'a'.repeat(260) + '/END', data = 'data:text/plain,' + 'b'.repeat(300);
-  const page = refPage([['Playlist', long], ['', long], ['Export', data], ['Short', 'https://example.test/s']]);
+  const script = 'JavaScript:void(' + '0'.repeat(80) + ')';
+  const page = refPage([['Playlist', long], ['', long], ['Export', data], ['Short', 'https://example.test/s'], ['Run', script]]);
   const links = (href) => page.snap(href).split('\n').filter((l) => l.includes('link'));
-  assert.deepEqual(links(true), [`link "Playlist" @e3 ${long}`, `link @e4 ${long}`, `link "Export" @e5 ${data.slice(0, 57)}…`, 'link "Short" @e6 https://example.test/s']);
+  assert.deepEqual(links(true), [`link "Playlist" @e3 ${long}`, `link @e4 ${long}`, `link "Export" @e5 ${data.slice(0, 57)}…`, 'link "Short" @e6 https://example.test/s', `link "Run" @e7 ${script.slice(0, 57)}…`]);
   assert.deepEqual(refPage([['Playlist', long], ['', long]]).snap().split('\n').filter((l) => l.includes('link')), ['link "Playlist" @e3', `link @e4 ${long.slice(0, 57)}…`], 'no flag: a named link has no address, a nameless one its first 57 characters');
 });
 

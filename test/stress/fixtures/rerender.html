@@ -29,11 +29,18 @@
   <p id="far" tabindex="0">Far</p>
   <div><span id="far-out">0</span></div>
   <div><span id="tick"></span></div>
+  <!-- A web component: the button and the count it writes live in one open
+       shadow root, and the write comes a microtask after the click, the way
+       Lit, React 19 and Vue render. -->
+  <div id="wc"></div>
   <script>
     let far = 0;
     const farOut = () => { document.getElementById('far-out').textContent = String(++far); };
     document.getElementById('far').onclick = farOut;
-    document.getElementById('far').onkeydown = (e) => { if (e.key === 'Enter') farOut(); };
+    document.getElementById('far').onkeydown = (e) => { if (e.key === 'Enter') queueMicrotask(farOut); }; // a microtask later, as a framework renders
+    const wc = document.getElementById('wc').attachShadow({ mode: 'open' });
+    wc.innerHTML = '<button id="inc">Count</button><p><span id="n">0</span></p>';
+    wc.getElementById('inc').onclick = () => queueMicrotask(() => { wc.getElementById('n').textContent = String(Number(wc.getElementById('n').textContent) + 1); });
     setInterval(() => { document.getElementById('tick').textContent = String(Date.now()); }, 40);
     let open = false;
     const list = document.getElementById('list');

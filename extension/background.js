@@ -3772,7 +3772,9 @@ const COVERAGE_SRC = `
   const top = pierceFromPoint(covX, covY);
   let covered = !!(top && top !== el && top !== at && !at.contains(top) && !top.contains(at) && !top.closest('#bridge-banner'));
   if (covered) {
-    for (let n = at, root = n.getRootNode(); root instanceof ShadowRoot; n = root.host, root = n.getRootNode())
+    // nodeType 11, not instanceof ShadowRoot: a shadow root inside a frame is
+    // an instance of the frame's class, and its target read as covered by its host.
+    for (let n = at, root = n.getRootNode(); root.nodeType === 11 && root.host; n = root.host, root = n.getRootNode())
       if (root.host === top) { covered = false; break; }
   }
   if (covered) {
@@ -3791,16 +3793,21 @@ const COVERAGE_SRC = `
     // a plain word and the only one, else its place among its tag. No
     // character in it that a shell or a JS string reads (an id that needs
     // escaping is not used). An element with no .click() (SVG) gets the event.
+    // The bridge's own nodes (the pill, the cursor: ids that start with
+    // bridge-, in this document) are not counted: every shot takes the pill
+    // out and puts it back at the end of the page, and the cursor goes away
+    // by itself, so a place that counted them pointed at another element next.
     const step = (e, root) => {
       if (e.id && /^[A-Za-z][\\w-]*$/.test(e.id) && root.querySelectorAll('#' + e.id).length === 1) return ".querySelector('#" + e.id + "')";
-      const tag = /^[a-z][a-z0-9-]*$/.test(e.localName) ? e.localName : '*';
+      const tag = (/^[a-z][a-z0-9-]*$/.test(e.localName) ? e.localName : '*') + (root === document ? ':not([id^=bridge-], [id^=bridge-] *)' : '');
       return ".querySelectorAll('" + tag + "')[" + [...root.querySelectorAll(tag)].indexOf(e) + ']';
     };
     let way = typeof el.click === 'function' ? '.click()' : ".dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))";
     for (let e = el; e; ) {
       const root = e.getRootNode();
       way = step(e, root) + way;
-      if (root.host) { way = '.shadowRoot' + way; e = root.host; }
+      // nodeType 11: a document answers .host with any element named "host" (a form, an image).
+      if (root.nodeType === 11 && root.host) { way = '.shadowRoot' + way; e = root.host; }
       else if (root !== document && root.defaultView?.frameElement) { way = '.contentDocument' + way; e = root.defaultView.frameElement; }
       else e = null;
     }
@@ -3852,13 +3859,15 @@ const modalNoteSrc = (before) => `(async () => {
 // item's effect. Ceiling: a click whose SOLE effect is a class toggle
 // elsewhere (a theme switch on <html>) warns. Bridge UI traffic (cursor
 // ripple teardown, pill ticker) is excluded.
-// el in a same-origin frame: its own document is watched, and each one
-// around it up to this one (an observer sees one document, and only this one
-// was watched), where the frame element stands for el.
+// el in a same-origin frame or an open shadow root: an observer sees one
+// tree and stops at a frame and at a shadow root (and only this document was
+// watched). Each tree on the way from el up to this document is watched, and
+// in the outer ones the frame element or the shadow host stands for el.
+// Not seen: a change inside a frame or a shadow root that el is not in.
 const EFFECT_SRC = `
   let mutated = false, ownTime = true;
   const chain = [el];
-  for (let d = el.ownerDocument, f; d !== document && (f = d.defaultView?.frameElement); d = f.ownerDocument) chain.push(f);
+  for (let n = el, r; (r = n.getRootNode()) && (n = r.nodeType === 11 ? r.host : r !== document ? r.defaultView?.frameElement : null); ) chain.push(n);
   const bridgeUi = (n) => !!(n.nodeType === 1 ? n : n.parentElement)?.closest?.('#bridge-banner, #bridge-cursor, #bridge-grid');
   const seen = (ms) => {
     for (const m of ms) {
@@ -3874,7 +3883,7 @@ const EFFECT_SRC = `
     }
   };
   const mo = new MutationObserver(seen);
-  for (const n of chain) mo.observe(n.ownerDocument.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  for (const r of new Set(chain.map((n) => n.getRootNode()))) mo.observe(r.nodeType === 9 ? r.documentElement : r, { childList: true, subtree: true, attributes: true, characterData: true });
   const afterDispatch = async () => {
     for (let i = 0; i < 4; i++) await null;
     seen(mo.takeRecords());
@@ -3898,6 +3907,9 @@ const clickSrc = (target, dbl) => `(async () => {
   // the cursor overlay lives in the TOP document — a frame child's center
   // must be translated or the ping shows in the wrong place
   showCursor(covX, covY, true);
+  // One turn for the page's own observers to answer the cursor's nodes: what
+  // they write for it is not the click's effect, and the watch starts below.
+  await null;
   // Effect observation (#23): a synthetic click an app ignores is
   // indistinguishable from success AT DISPATCH (LinkedIn rows take --trusted
   // only) — but a real click almost always moves SOMETHING: the page's nodes

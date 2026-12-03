@@ -1017,10 +1017,19 @@ s_edges() {
     cjs=$(grep -o 'click from the page: eval <match> "[^"]*"' "$OUT/09-covered-one.log" | sed 's/^[^"]*"//; s/"$//')
     [ -n "$cjs" ] && "${CLI[@]}" eval "$C" "$cjs" --profile "$P1" >>"$OUT/09-covered.log" 2>&1
   done
+  # The bridge's own nodes are not counted: its pill is taken out and put back
+  # at the end of the page by every shot, so a line that counted it would
+  # point at another element after one. #late comes after the pill.
+  "${CLI[@]}" eval "$C" "const d = document.createElement('div'); d.id = 'late:1'; d.textContent = 'Late'; d.onclick = () => window.__ev.push('late'); document.body.append(d, document.createElement('div')); 'added'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$C" '[id="late:1"]' --profile "$P1" >"$OUT/09-covered-one.log" 2>&1
+  cat "$OUT/09-covered-one.log" >>"$OUT/09-covered.log"
+  cjs=$(grep -o 'click from the page: eval <match> "[^"]*"' "$OUT/09-covered-one.log" | sed 's/^[^"]*"//; s/"$//')
+  "${CLI[@]}" shot "$C" "$OUT/09-covered.png" --profile "$P1" >/dev/null 2>&1
+  [ -n "$cjs" ] && "${CLI[@]}" eval "$C" "$cjs" --profile "$P1" >>"$OUT/09-covered.log" 2>&1
   r=$("${CLI[@]}" eval "$C" 'window.__ev.join(" ")' --profile "$P1" 2>/dev/null)
-  [ "$r" = "top shadow frame" ] && ok "the line a covered click prints, run as it is, clicks that button: in the page, in a shadow root, in a frame" || bad "the line a covered click prints, run as it is, clicks that button (the page recorded: ${r:-nothing}; see out/09-covered.log)"
+  [ "$r" = "top shadow frame late" ] && ok "the line a covered click prints, run as it is, clicks that button: in the page, in a shadow root, in a frame, and after a shot moved the bridge's own pill" || bad "the line a covered click prints, run as it is, clicks that button (the page recorded: ${r:-nothing}; see out/09-covered.log)"
   assert_ngrep "each of the three was refused first" "$OUT/09-covered.log" '^NOT REFUSED'
-  assert_grep "the line goes through the shadow root" "$OUT/09-covered.log" "eval <match> \"document\.querySelectorAll\('div'\)\[0\]\.shadowRoot\.querySelectorAll\('button'\)\[1\]\.click\(\)\""
+  assert_grep "the line goes through the shadow root" "$OUT/09-covered.log" "eval <match> \"document\.querySelectorAll\('div:not\(\[id\^=bridge-\], \[id\^=bridge-\] \*\)'\)\[0\]\.shadowRoot\.querySelectorAll\('button'\)\[1\]\.click\(\)\""
   assert_grep "and through the frame, by its id" "$OUT/09-covered.log" "eval <match> \"document\.querySelector\('#f'\)\.contentDocument\.querySelectorAll\('button'\)\[1\]\.click\(\)\""
   "${CLI[@]}" close "$C" --profile "$P1" >/dev/null 2>&1
   # snap --text (P44): the page's visible text, injected as a function. The
@@ -1251,6 +1260,11 @@ s_refs() {
   [ "$(grep -c '^clicked #far$' "$OUT/refs-far.log")" = 2 ] && ok "a click whose handler writes elsewhere on the page is an effect" || bad "a click whose handler writes elsewhere on the page is an effect (see out/refs-far.log: $(head -2 "$OUT/refs-far.log" | tr '\n' '|' | cut -c1-200))"
   assert_grep "and so is a key press" "$OUT/refs-far.log" '^pressed Enter on <p>$'
   assert_grep "each ran once, while the page's own clock ticked" "$OUT/refs-far.log" '^far-out 3, ticking$'
+  # The same inside a web component: the button and what it writes sit in one
+  # open shadow root, which a watch on the document does not see into.
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#inc' >"$OUT/refs-wc.log" 2>&1
+  "${CLI[@]}" click "fixtures/rerender.html?x=refs" '#inc' >>"$OUT/refs-wc.log" 2>&1
+  [ "$(grep -c '^clicked #inc$' "$OUT/refs-wc.log")" = 2 ] && ok "a click inside a shadow root whose handler writes there, a microtask later, is an effect" || bad "a click inside a shadow root whose handler writes there is an effect (see out/refs-wc.log: $(tr '\n' '|' <"$OUT/refs-wc.log" | cut -c1-200))"
   "${CLI[@]}" close "fixtures/rerender.html?x=refs" >/dev/null 2>&1
   # The same from inside a same-origin frame: framebox.html's button sits in a
   # frame and its handler writes into the page around the frame.
