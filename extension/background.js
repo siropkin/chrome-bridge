@@ -4121,11 +4121,20 @@ const typeSrc = (target, text) => `(async () => {
 // Real-paste semantics: editors that own their content model (Quill,
 // ProseMirror, Reddit/LinkedIn rich composers) revert fill writes but accept
 // pastes — they install 'paste' handlers that read clipboardData and convert.
-// Chrome's ClipboardEvent constructor silently ignores the clipboardData init
-// key, so the only way an editor can read our payload is a plain Event with a
-// duck-typed clipboardData. No handler claiming it (no preventDefault) → land
-// the text the way a native paste would: caret insertion for fields,
-// execCommand for contentEditable.
+// The event is a real ClipboardEvent that carries a real DataTransfer (P94,
+// measured on Chrome 158: the constructor keeps the clipboardData it is
+// given), so a handler finds what a person's paste has: items, files, ''
+// for a flavor that is not there. It used to be a plain Event with an object
+// that had types and getData only: a composer that looks for pictures
+// (clipboardData.files.length) after it put the text in threw there, never
+// cancelled the event, and the fallback below put the text in a second time.
+// No handler claiming it (no preventDefault, and the field did not gain the
+// text while the event ran) → land the text the way a native paste would, at
+// once, as Chrome's own default action does: caret insertion for fields,
+// execCommand for contentEditable. Quill 1.3.7 counts on that order (measured
+// 2026-12-03): its handler cancels nothing, moves the focus to a hidden
+// contenteditable, and reads what the paste left there 1 ms later.
+// The answer is checked against the field: a text that is in twice says so.
 const pasteSrc = (target, value, html) => `(async () => {
   ${DEEPQ}
   const sel = ${JSON.stringify(target || '')}, text = ${JSON.stringify(value)};
@@ -4151,11 +4160,31 @@ const pasteSrc = (target, value, html) => `(async () => {
   // Plain fallback for handlers that read only text/plain: tag-stripped via
   // a scratch div (detached — scripts in the payload never run).
   const plain = asHtml ? (() => { const d = document.createElement('div'); d.innerHTML = text; return d.innerText; })() : text;
-  const ev = new Event('paste', { bubbles: true, cancelable: true });
-  ev.clipboardData = { types: asHtml ? ['text/html', 'text/plain'] : ['text/plain'], getData: (t) => (t === 'text/html' ? (asHtml ? text : null) : plain) };
-  const handled = !el.dispatchEvent(ev);
+  // How many times the field holds the text, and how long the field's text
+  // is: read before the paste, while its event runs and after it. Without
+  // white space, because an editor makes paragraphs of line breaks.
+  const ce = el.isContentEditable;
+  let host = el;
+  while (ce && host.parentElement?.isContentEditable) host = host.parentElement;
+  const squeeze = (s) => String(s || '').replace(/\\s+/g, '');
+  const needle = squeeze(plain);
+  const held = () => {
+    const s = squeeze(ce ? host.innerText : el.value);
+    let n = 0;
+    for (let i = needle ? s.indexOf(needle) : -1; i !== -1; i = s.indexOf(needle, i + needle.length)) n++;
+    return [n, s.length];
+  };
+  const [n0, len0] = held();
+  const W = el.ownerDocument.defaultView || window; // the field's own window: a handler in a frame asks instanceof ClipboardEvent
+  const dt = new W.DataTransfer();
+  if (asHtml) dt.setData('text/html', text);
+  dt.setData('text/plain', plain);
+  const ev = new W.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+  // A handler that put the text in itself and cancelled nothing has still
+  // taken the paste: a second insert would double it.
+  const handled = !el.dispatchEvent(ev) || held()[0] > n0;
   if (!handled) {
-    if (el.isContentEditable) {
+    if (ce) {
       el.ownerDocument.execCommand(asHtml ? 'insertHTML' : 'insertText', false, text); // deprecated, still the only CE path that fires beforeinput correctly
     } else {
       const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
@@ -4164,7 +4193,16 @@ const pasteSrc = (target, value, html) => `(async () => {
       el.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
-  return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '');
+  // An editor may put the text in a moment later (Quill 1: 1 ms), so the
+  // field is read after one turn of the page's timers; in a hidden tab
+  // Chrome runs them once a second.
+  if (ce && !handled) await new Promise((r) => setTimeout(r, 30));
+  const [n1, len1] = held();
+  // Both numbers, so that one insert that happens to complete the same words
+  // on both of its sides (short, repeating text) is not called two.
+  const at = sel || '<@ref|css>';
+  const twice = n1 - n0 >= 2 && len1 - len0 >= 2 * needle.length ? " — ⚠ the field now holds this text " + (n1 - n0) + " times: the page's own paste handler put it in as well. Before you send or save it: clear <match> " + at + ", then type <match> " + at + " --trusted -- <text>" : '';
+  return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '') + twice;
 })()`;
 
 // snap --find: Nano-picked shortlist.

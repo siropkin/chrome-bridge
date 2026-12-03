@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress composer</title>
+<style>
+  .ql-editor { border: 1px solid #999; min-height: 1.4em; margin: 8px; padding: 4px; }
+  .ql-clipboard { position: absolute; left: -100000px; height: 1px; overflow: hidden; }
+</style>
+</head>
+<body>
+  <h1>Editors that take a paste their own way (P94)</h1>
+  <p>Each is a small editor in Quill's shape: a <code>.ql-editor</code> the page fills from its own paste handler.
+     What the handlers do was measured on the library itself on 2026-12-03 (Chrome 158):
+     Quill 2.0.3 cancels the event first and reads <code>clipboardData</code>; Quill 1.3.7 cancels nothing,
+     moves the focus to a hidden contenteditable and reads what the paste left there 1 ms later.
+     Neither holds a pasted text twice. The three below it are what a page builds on top, and what did.</p>
+
+  <!-- Quill 1.3.7's own flow: the text has to land in the hidden box at once,
+       as the browser's own paste does, or the editor reads an empty box. -->
+  <div id="q1" class="ql-editor" contenteditable="true"></div>
+  <div id="q1-clip" class="ql-clipboard" contenteditable="true" tabindex="-1"></div>
+
+  <!-- A composer that also takes pictures: it puts the text in, looks at
+       clipboardData.files for a picture, and cancels the event last. A paste
+       event whose clipboardData has no files list makes it throw before the
+       cancel. -->
+  <div id="pics" class="ql-editor" contenteditable="true"></div>
+
+  <!-- A handler that puts the text in and never cancels the event. -->
+  <div id="keeps" class="ql-editor" contenteditable="true"></div>
+
+  <!-- A handler that cancels nothing and puts the text in a moment later:
+       the bridge's own insert has landed by then, so the box holds it twice.
+       The answer has to say so. -->
+  <div id="late" class="ql-editor" contenteditable="true"></div>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const q1 = $('q1'), clip = $('q1-clip');
+      q1.addEventListener('paste', (e) => {
+        if (e.defaultPrevented) return;
+        clip.focus();
+        setTimeout(() => {
+          const text = clip.innerText;
+          clip.textContent = '';
+          q1.append(text);
+          q1.focus();
+        }, 1);
+      });
+      $('pics').addEventListener('paste', (e) => {
+        $('pics').append(e.clipboardData.getData('text/plain'));
+        if (e.clipboardData.files.length) $('pics').append(' [picture]');
+        e.preventDefault();
+      });
+      $('keeps').addEventListener('paste', (e) => {
+        $('keeps').append(e.clipboardData.getData('text/plain'));
+      });
+      $('late').addEventListener('paste', (e) => {
+        const text = e.clipboardData.getData('text/plain');
+        setTimeout(() => $('late').append(text), 0);
+      });
+    })();
+  </script>
+</body>
+</html>

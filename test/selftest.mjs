@@ -1413,12 +1413,12 @@ try {
     // shadow-tree points and host.contains() walks light DOM only (LinkedIn's
     // share modal made every in-shadow element unclickable).
     assert(bg.includes('root.host === top'), 'ext: click coverage walks the composed chain — a shadow host containing the target is a container, not an occluder');
-    // paste: Chrome's ClipboardEvent constructor ignores the clipboardData
-    // init key — only a duck-typed plain Event lets editor paste handlers
-    // (Quill, ProseMirror) read the payload; no handler claiming it must
-    // still land the text (caret insertion / execCommand).
-    assert(bg.includes('ev.clipboardData =') && bg.includes('insertFromPaste'), 'ext: paste duck-types clipboardData (constructor drops it) and falls back to native insertion');
-    assert(bg.includes("['text/html', 'text/plain']") && bg.includes("insertHTML") && cliSrc.includes('--html'), 'ext+cli: paste --html carries text/html with a tag-stripped text/plain fallback (#31)');
+    // paste: a real ClipboardEvent with a real DataTransfer (P94: a handler
+    // finds files and items there, as on a person's paste), so editor paste
+    // handlers (Quill, ProseMirror) read the payload; no handler claiming it
+    // must still land the text (caret insertion / execCommand).
+    assert(bg.includes("new W.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt })") && !bg.includes('ev.clipboardData =') && bg.includes('insertFromPaste'), 'ext: paste sends a real ClipboardEvent that carries a DataTransfer, and falls back to native insertion');
+    assert(bg.includes("if (asHtml) dt.setData('text/html', text);\n  dt.setData('text/plain', plain);") && bg.includes("insertHTML") && cliSrc.includes('--html'), 'ext+cli: paste --html carries text/html with a tag-stripped text/plain fallback (#31)');
     assert(bg.includes('const clearSrc') && bg.includes('selectAllChildren') && bg.includes("execCommand('delete')") && bg.includes('replaceChildren'), 'ext: clear empties inputs and contenteditables, with a DOM-removal fallback when the editor blocks the native delete (#34)');
     assert(cliSrc.includes("case 'clear':"), 'cli: clear command routed');
     assert(cliSrc.includes("res.error.includes('no tab matching')") && cliSrc.includes('urlMatch: `id:${opened.id}`') && cliSrc.includes("'--keep'"), 'cli: fetch with no matching tab rides a scratch tab on the target origin, closing it after unless --keep (#35)');

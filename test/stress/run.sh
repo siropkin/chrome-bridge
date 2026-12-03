@@ -1358,6 +1358,25 @@ s_type() {
   "${CLI[@]}" fill "x=type" '#rewrite' 'probe' --profile "$P1" >>"$OUT/type-clear.log" 2>&1
   assert_grep "rich-editor fill carries the autosave hint" "$OUT/type-clear.log" 'rich-editor field'
   "${CLI[@]}" close "x=type" --profile "$P1" >/dev/null 2>&1
+  # P94: a paste lands once in an editor that takes it its own way, and the
+  # answer's count is what the editor holds. #q1 is Quill 1.3.7's flow (it
+  # cancels nothing and reads a hidden box 1 ms later), #pics looks for a
+  # picture in clipboardData.files before it cancels, #keeps never cancels,
+  # #late puts the text in a moment after the bridge did: that one holds it
+  # twice, and the answer has to say so.
+  "${CLI[@]}" open "$FX/composer.html?x=paste" --profile "$P1" >/dev/null 2>&1
+  local said="Dinner is at seven, bring the long table and two chairs." id ans held
+  : >"$OUT/type-paste.log"
+  for id in q1 pics keeps late; do
+    ans=$("${CLI[@]}" paste "x=paste" "#$id" --profile "$P1" -- "$said" 2>&1)
+    held=$("${CLI[@]}" eval "x=paste" "(() => { const t = document.getElementById('$id').textContent; return (t.split('$said').length - 1) + ' times, ' + t.length + ' chars'; })()" --profile "$P1" 2>&1)
+    echo "$id: $ans | $held" >>"$OUT/type-paste.log"
+  done
+  assert_grep "paste into Quill 1's flow: once, and the count is the editor's" "$OUT/type-paste.log" '^q1: pasted 56 chars into #q1 \| 1 times, 56 chars$'
+  assert_grep "paste into a composer that looks for pictures: once (the event carries a real files list)" "$OUT/type-paste.log" '^pics: pasted 56 chars into #pics \(editor paste handler\) \| 1 times, 56 chars$'
+  assert_grep "paste into an editor that never cancels the event: once" "$OUT/type-paste.log" '^keeps: pasted 56 chars into #keeps \(editor paste handler\) \| 1 times, 56 chars$'
+  assert_grep "a text the page put in a second time is named, with the step" "$OUT/type-paste.log" "^late: pasted 56 chars into #late — ⚠ the field now holds this text 2 times: the page's own paste handler put it in as well\\. Before you send or save it: clear <match> #late, then type <match> #late --trusted -- <text> \\| 2 times, 112 chars\$"
+  "${CLI[@]}" close "x=paste" --profile "$P1" >/dev/null 2>&1
 }
 
 s_trusted() {

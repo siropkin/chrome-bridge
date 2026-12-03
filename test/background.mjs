@@ -920,6 +920,66 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
 });
 
+// P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
+// hidden box, a composer that looks for pictures): the stress suite's type
+// section, fixtures/composer.html.
+function pasteBox(handler, { held = 'Hi. ', insert = (el, text) => { el.innerText += text; } } = {}) {
+  const worker = vm.createContext({ DEEPQ: '' });
+  vm.runInContext(source.slice(source.indexOf('// Real-paste semantics'), source.indexOf('// snap --find: Nano-picked shortlist.')) + '\nglobalThis.pasteSrc = pasteSrc;', worker);
+  const calls = [];
+  class DataTransfer {
+    data = {}; files = []; items = [];
+    setData(type, value) { this.data[type] = value; this.items.push({ kind: 'string', type }); }
+    getData(type) { return this.data[type] ?? ''; }
+    get types() { return Object.keys(this.data); }
+  }
+  class ClipboardEvent {
+    constructor(type, init) { Object.assign(this, init, { type, defaultPrevented: false }); }
+    preventDefault() { this.defaultPrevented = true; }
+  }
+  const el = { tagName: 'DIV', isContentEditable: true, parentElement: null, innerText: held, scrollIntoView() {}, focus() {} };
+  el.dispatchEvent = (ev) => { calls.push(`${ev.constructor.name} ${ev.type} ${ev.clipboardData.constructor.name} ${ev.clipboardData.types}${ev.bubbles && ev.cancelable && ev.composed ? '' : ' (not as a real paste travels)'}`); handler?.(ev, el); return !ev.defaultPrevented; };
+  el.ownerDocument = { defaultView: { DataTransfer, ClipboardEvent }, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
+  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout });
+  return { el, calls, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
+}
+
+test('paste puts the text in once: a handler that put it in itself gets no second insert, cancelled or not, and the event is a real ClipboardEvent with a files list (P94: a chat box held a pasted sentence twice behind "pasted 57 chars")', async () => {
+  const said = 'Dinner is at seven.';
+  // A composer that also takes pictures: text first, then a look at files, the cancel last.
+  const pics = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain'); if (ev.clipboardData.files.length || ev.clipboardData.getData('text/html') !== '') el.innerText += ' [more]'; ev.preventDefault(); });
+  assert.equal(await pics.paste(said), 'pasted 19 chars into #box (editor paste handler)');
+  assert.deepEqual([pics.el.innerText, pics.calls], ['Hi. ' + said, ['ClipboardEvent paste DataTransfer text/plain']], 'the handler read files and a flavor that is not there, as on a person\'s paste; nothing was put in after it');
+  // A handler that puts the text in and never cancels.
+  const keeps = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain'); });
+  assert.equal(await keeps.paste(said), 'pasted 19 chars into #box (editor paste handler)');
+  assert.deepEqual([keeps.el.innerText, keeps.calls.length], ['Hi. ' + said, 1]);
+  // Nobody takes it: the bridge's own insert, and no handler named.
+  const plain = pasteBox();
+  assert.equal(await plain.paste(said, ''), 'pasted 19 chars into <div>');
+  assert.deepEqual([plain.el.innerText, plain.calls[1]], ['Hi. ' + said, 'insertText']);
+  // A handler that changes the box and does not put the text in (Quill 1 takes the selection out) still gets the insert.
+  const cuts = pasteBox((ev, el) => { el.innerText = ''; });
+  assert.equal(await cuts.paste(said), 'pasted 19 chars into #box');
+  assert.equal(cuts.el.innerText, said);
+});
+
+test('a pasted text the page put in a second time is named, with the step; one insert between the same letters is not (P94: the answer\'s count is the field\'s)', async () => {
+  const said = 'Dinner is at seven.';
+  const late = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.innerText += '\n' + text; }, 0); });
+  assert.equal(await late.paste(said), 'pasted 19 chars into #box — ⚠ the field now holds this text 2 times: the page\'s own paste handler put it in as well. Before you send or save it: clear <match> #box, then type <match> #box --trusted -- <text>');
+  assert.equal(late.el.innerText, 'Hi. ' + said + '\n' + said);
+  assert.match(await pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.innerText += text; }, 0); }).paste(said, ''), /clear <match> <@ref\|css>, then type <match> <@ref\|css> --trusted -- <text>$/, 'a paste at the caret has no target to repeat');
+  // "bab" between "ba" and "ab" reads "bababab": the text is found twice, and it went in once.
+  const between = pasteBox(null, { held: 'baab', insert: (el, text) => { el.innerText = 'ba' + text + 'ab'; } });
+  assert.equal(await between.paste('bab'), 'pasted 3 chars into #box');
+  assert.equal(between.el.innerText, 'bababab');
+  // Line breaks an editor made paragraphs of are the same text.
+  const lines = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain').replace('\n', '\n\n'); });
+  assert.equal(await lines.paste('one\ntwo'), 'pasted 7 chars into #box (editor paste handler)');
+  assert.equal(lines.calls.length, 1);
+});
+
 test('a covered click still refuses, and names the way out when the cover can\'t be closed: the click from the page as a line that reaches the target, then a reload with what it costs (P62, P79: it said querySelector(\'<css>\'), which an agent with an @ref can\'t fill in and which stops at a shadow root and at a frame)', () => {
   const cover = { tagName: 'DIV', className: ' bar sticky third ', innerText: ' Cookie \n bar ', contains: () => false, closest: () => null };
   // A root (a document, a shadow root or a frame's document) that answers the two queries the line is built from.
