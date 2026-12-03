@@ -2263,6 +2263,14 @@ try {
       await new Promise((r) => srv.listen(0, '127.0.0.1', r));
       return srv;
     };
+    const freePort = () =>
+      new Promise((r) => {
+        const probe = net.createServer();
+        probe.listen(0, '127.0.0.1', () => {
+          const port = probe.address().port;
+          probe.close(() => r(port));
+        });
+      });
     const step = (port) => `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start\n`;
     const oddly = (port) => `ERROR: the program on 127.0.0.1:${port} holds the port and does not answer like a chrome-bridge server (it closed the connection, or it is not a web server), ${step(port)}`;
     const logFrom = fs.statSync(`${ROOT}server.log`, { throwIfNoEntry: false })?.size ?? 0;
@@ -2304,13 +2312,7 @@ try {
       const log = fs.readFileSync(`${ROOT}server.log`).subarray(logFrom).toString();
       assert(![hangsUp, noHttp, resets].some((srv) => log.includes(`127.0.0.1:${srv.address().port} is already taken`)), 'start: no server is started onto a port whose holder hangs up, resets or is not a web server', log.slice(-600));
       // P101 (the preload is above): a free port is "not running" and takes a server.
-      const free = await new Promise((r) => {
-        const probe = net.createServer();
-        probe.listen(0, '127.0.0.1', () => {
-          const port = probe.address().port;
-          probe.close(() => r(port));
-        });
-      });
+      const free = await freePort();
       const onFree = { ...bareEnv, BRIDGE_PORT: String(free) };
       const idle = [];
       for (const c of ['health', 'tabs', 'stop', 'start', 'health', 'stop']) idle.push(await cliRaw([c], null, onFree));
@@ -2398,6 +2400,30 @@ try {
       noPort.map((r) => r.status + ' ' + r.stdout + r.stderr).join(' | ')
     );
     assert(spelled.every((r) => r.stdout.startsWith('{"ok":true')), 'a BRIDGE_PORT the URL reads as this port (leading zeros, a line end behind it) reaches the server as before', spelled.map((r) => r.stdout + r.stderr).join(' | '));
+    // P102: the server reads BRIDGE_PORT as the CLI does. It read it with
+    // Number(): a space behind the port, +, .0 and hex all listened on the port
+    // while every command in the same shell said "is no port number", and
+    // 65536 or abc ended the server with a RangeError's stack. One that
+    // listens is stopped as it says so.
+    const serve = (port) =>
+      new Promise((resolve) => {
+        const p = spawn('node', [`${ROOT}/server.mjs`], { env: { ...env, BRIDGE_PORT: port } });
+        let out = '';
+        let err = '';
+        const kill = setTimeout(() => p.kill(), 10000);
+        p.stdout.on('data', (c) => (out += c).includes('ws + control on') && p.kill());
+        p.stderr.on('data', (c) => (err += c));
+        p.on('close', (status) => (clearTimeout(kill), resolve({ port, status, out, err })));
+      });
+    const own = await freePort();
+    const served = [];
+    for (const port of ['abc', '65536', '0', `${own} `, `+${own}`, `${own}.0`, `0x${own.toString(16)}`, `000${own}`, `${own}\r`]) served.push(await serve(port));
+    assert(
+      served.slice(0, 7).every((r) => r.status === 1 && r.out === '' && r.err === `[bridge] this server did not start: ${JSON.stringify(r.port)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again\n`),
+      'server: a BRIDGE_PORT the CLI calls no port number ends the server with the same words and no stack (abc, 65536, 0, a space behind it, +, .0, hex) — it listened on the last four',
+      served.slice(0, 7).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n')
+    );
+    assert(served.slice(7).every((r) => r.out.includes(`[bridge] ws + control on 127.0.0.1:${own}\n`)), 'server: a BRIDGE_PORT the CLI reads as a port (leading zeros, a line end behind it) is listened on, under its number', served.slice(7).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n'));
     // The setup texts tell their reader to look for "Next: see who holds the
     // port …" at the end of a refusal: every sentence that names that step
     // leads to it so (the one for a key other users can read did not). And

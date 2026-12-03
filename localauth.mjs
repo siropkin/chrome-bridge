@@ -15,6 +15,9 @@
 //      A server proves itself for a nonce that names a port only when that is
 //      the port it listens on, so a proof can't be fetched from this user's
 //      server on one port and shown on another (see portNonce below).
+//      Dial 127.0.0.1, as every caller here does, never localhost: the port in
+//      the nonce does not tell 127.0.0.1 from ::1, where another program may
+//      listen on the same number.
 //   2. Check p BEFORE sending anything else: a program that can't produce it
 //      isn't this user's server, and the command must not reach it.
 //   3. Send the request with  x-bridge-auth: <s>.<H("cli", s, "<METHOD> <path>", sha256(body))>
@@ -259,6 +262,20 @@ const HANGUP_PAUSE_MS = 150;
 // ends at the limit. One short read more before the sentence, for the same
 // reason: a server that left refuses it, a program that never answers does not.
 const RECHECK_MS = 1000;
+// The port a text names, as the URL reads it (it drops a tab or a line end,
+// and 019521 dials 19521); a LocalAuthError for one that is none. The CLI's
+// reads and the server's own listen both take BRIDGE_PORT through here: the
+// server read it with Number(), so "9333 ", +9333, 9333.0 and 0x2475 listened
+// on 9333 while every command in the same shell said "is no port number", and
+// 65536 or abc ended it with a RangeError's stack in server.log (P102).
+export function portOf(text) {
+  const said = String(text).replace(/[\t\r\n]/g, '');
+  const port = /^\d+$/.test(said) ? Number(said) : NaN;
+  if (!(port >= 1 && port <= 65535))
+    throw new LocalAuthError('badport', `${JSON.stringify(said)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`);
+  return port;
+}
+
 // Node 18.0's fetch says nothing about why a connection failed: the cause has
 // no code and no name of the call (its message is "[object Object]"; 18.1 is
 // the first that names them, measured). A free port then read as a program
@@ -275,15 +292,11 @@ const connectError = (host, port) =>
     socket.once('connect', () => done(null)).once('error', done).setTimeout(RECHECK_MS, () => done(null));
   });
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
-  // The port: all that follows the host, as the URL reads it (it drops a tab or
-  // a line end, and 019521 dials 19521). "9333:8" is no port either: the URL
+  // The port: all that follows the host. "9333:8" is no port either: the URL
   // did not parse, and that read as "not running" (review).
   const named = base.replace(/^https?:\/\//, '');
   const at = named.indexOf(':');
-  const said = at < 0 ? '' : named.slice(at + 1).replace(/[\t\r\n]/g, '');
-  const port = /^\d+$/.test(said) ? Number(said) : NaN;
-  if (!(port >= 1 && port <= 65535))
-    throw new LocalAuthError('badport', `${JSON.stringify(said)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`);
+  const port = portOf(at < 0 ? '' : named.slice(at + 1));
   const where = `${named.slice(0, at)}:${port}`;
   // The nonce names the number, as the server reads its own, not the spelling of BRIDGE_PORT.
   const cn = portNonce(port);

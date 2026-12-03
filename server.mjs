@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDiagnostics } from './diagnostics.mjs';
 import { driftWarnings } from './drift.mjs';
-import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, otherPort, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
+import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, otherPort, portOf, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
@@ -36,7 +36,15 @@ function diagnosticRequest(msg, meta) {
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), cli.mjs, popup.js, here. Change all four.
-const PORT = Number(process.env.BRIDGE_PORT || 9333);
+// Read the way the CLI reads it (portOf), so the two never disagree on what
+// BRIDGE_PORT names; one that is no port ends the server in the CLI's words.
+let PORT;
+try {
+  PORT = portOf(process.env.BRIDGE_PORT || 9333);
+} catch (e) {
+  console.error(`[bridge] this server did not start: ${e.message}`);
+  process.exit(1);
+}
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 // Kept overridable only for the hermetic timeout regression. Production
 // defaults to 70s because `wait` supports up to 60s.
