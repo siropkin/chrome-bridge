@@ -126,7 +126,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
   link "41 comments" @e21
 ```
 
-Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.1:9333/cmd`, for example `{"type": "snap", "urlMatch": "…"}`, signed with your account's local key (unsigned requests get `401`). From Node: `import { bridgeFetch } from '<repo>/localauth.mjs'`, then `bridgeFetch('http://127.0.0.1:9333', '/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: '…' }) })`. From another language, the two-step protocol is described at the top of [`localauth.mjs`](localauth.mjs).
+Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.1:9333/cmd`, for example `{"type": "snap", "urlMatch": "…"}`, signed with your account's local key (unsigned requests get `401`). From Node: `import { bridgeFetch } from '<repo>/localauth.mjs'`, then `bridgeFetch('http://127.0.0.1:9333', '/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: '…' }) })`. `bridgeFetch` dials `http://127.0.0.1:<port>` only: it refuses `localhost` and every other host, where another program may answer, and it follows no redirect. From another language, the two-step protocol is described at the top of [`localauth.mjs`](localauth.mjs).
 
 ## Example workflows
 

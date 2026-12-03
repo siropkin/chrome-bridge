@@ -124,7 +124,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
   link "41 comments" @e21
 ```
 
-自己写智能体循环?可以跳过 CLI,直接向 `POST http://127.0.0.1:9333/cmd` 发送 JSON,例如 `{"type": "snap", "urlMatch": "…"}`,但请求必须用你账户的本地密钥签名(未签名的请求返回 `401`)。在 Node 里:`import { bridgeFetch } from '<repo>/localauth.mjs'`,然后 `bridgeFetch('http://127.0.0.1:9333', '/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: '…' }) })`。其他语言请参考 [`localauth.mjs`](localauth.mjs) 开头描述的两步协议。
+自己写智能体循环?可以跳过 CLI,直接向 `POST http://127.0.0.1:9333/cmd` 发送 JSON,例如 `{"type": "snap", "urlMatch": "…"}`,但请求必须用你账户的本地密钥签名(未签名的请求返回 `401`)。在 Node 里:`import { bridgeFetch } from '<repo>/localauth.mjs'`,然后 `bridgeFetch('http://127.0.0.1:9333', '/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: '…' }) })`。`bridgeFetch` 只连接 `http://127.0.0.1:<端口>`:`localhost` 和其他任何主机都会被拒绝,因为在那里应答的可能是别的程序;它也不跟随重定向。其他语言请参考 [`localauth.mjs`](localauth.mjs) 开头描述的两步协议。
 
 ## 示例工作流
 

@@ -2719,6 +2719,36 @@ try {
       before.closeAllConnections?.();
       before.close();
     }
+    // bridgeFetch dials http://127.0.0.1:<port> only (P104): the proof names a
+    // port, not an address, so under any other name for this computer the
+    // program that answers may be another one. Every other base is refused
+    // before anything is dialed, in words that name the step; so is a path
+    // that would be read as part of the address. A listener on another port
+    // stands for "somewhere else": nothing may arrive there.
+    let strays = 0;
+    const elsewhere = http.createServer((req, res) => (strays++, res.end('{}')));
+    await new Promise((r) => elsewhere.listen(0, '127.0.0.1', r));
+    const far = elsewhere.address().port;
+    // A server that makes the proof (it holds the key) and answers the signed request with a redirect to that listener.
+    const sends = http.createServer((req, res) => {
+      const c = new URL(req.url, 'http://x').searchParams.get('c');
+      if (req.url.startsWith('/auth?')) return res.end(JSON.stringify({ s: 'A'.repeat(24), p: mac(key, 'server', c, 'A'.repeat(24)) }));
+      res.writeHead(302, { location: `http://127.0.0.1:${far}/taken` });
+      res.end();
+    });
+    await new Promise((r) => sends.listen(0, '127.0.0.1', r));
+    try {
+      const notThat = (b) => `bridgeFetch dials http://127.0.0.1:<port> only (plain HTTP, on the one address a bridge server listens on), and ${JSON.stringify(b)} is not that, so no bridge server was asked. Next: dial 127.0.0.1 — bridgeFetch('http://127.0.0.1:9333', '/cmd', …)`;
+      const noSlash = (path) => `bridgeFetch takes a path that starts with "/", and ${JSON.stringify(path)} does not, so no bridge server was asked. Next: bridgeFetch('http://127.0.0.1:${PORT}', ${JSON.stringify('/' + path)}, …)`;
+      const tried = [];
+      for (const [b, path] of [[`http://localhost:${PORT}`], [`http://LOCALHOST:${PORT}`], [`http://[::1]:${PORT}`], [`http://127.0.0.2:${PORT}`], [`http://127.1:${PORT}`], [`http://0.0.0.0:${PORT}`], [`http://127.0.0.1.:${PORT}`], [`http://user@127.0.0.1:${PORT}`], ['http://localhost'], [`localhost:${PORT}`], [`127.0.0.1:${PORT}`], [`https://127.0.0.1:${PORT}`], [`HTTP://127.0.0.1:${PORT}`], [base, `@127.0.0.1:${far}/health`], [base, 'health']])
+        tried.push(await bridgeFetch(b, path ?? '/health').then((r) => `${b} answered ${r.status}`, (e) => (e.code === 'badhost' && e.message === (path ? noSlash(path) : notThat(b)) ? 'refused' : `${b}: ${e.code} ${e.message}`)));
+      assert(tried.every((t) => t === 'refused') && strays === 0 && (await bridgeFetch(base, '/health')).status === 200, 'auth: bridgeFetch dials http://127.0.0.1:<port> only — localhost, ::1, another spelling, address or scheme, and a path that is no path are refused before anything is dialed, each with its step', tried.join(' | ') + ` · arrived elsewhere: ${strays}`);
+      const redirected = await bridgeFetch(`http://127.0.0.1:${sends.address().port}`, '/health');
+      assert(redirected.status === 302 && strays === 0, 'auth: the signed request follows no redirect — a proven server that sends one gets its 302 back, and nothing goes to the address it named', `status ${redirected.status}, arrived elsewhere: ${strays}`);
+    } finally {
+      for (const srv of [elsewhere, sends]) (srv.closeAllConnections?.(), srv.close());
+    }
   }
 
   // At start, a key other OS users could read is locked down and REPLACED.

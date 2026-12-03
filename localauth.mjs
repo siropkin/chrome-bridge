@@ -15,9 +15,9 @@
 //      A server proves itself for a nonce that names a port only when that is
 //      the port it listens on, so a proof can't be fetched from this user's
 //      server on one port and shown on another (see portNonce below).
-//      Dial 127.0.0.1, as every caller here does, never localhost: the port in
-//      the nonce does not tell 127.0.0.1 from ::1, where another program may
-//      listen on the same number.
+//      Dial 127.0.0.1, never localhost: the port in the nonce does not tell
+//      127.0.0.1 from ::1, where another program may listen on the same
+//      number. bridgeFetch refuses every other host (P104).
 //   2. Check p BEFORE sending anything else: a program that can't produce it
 //      isn't this user's server, and the command must not reach it.
 //   3. Send the request with  x-bridge-auth: <s>.<H("cli", s, "<METHOD> <path>", sha256(body))>
@@ -82,7 +82,7 @@ export const SEE_HOLDER = (port) =>
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable' | 'blocked' (this program could not make the connection: nothing is known about the port) | 'badport'
+    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable' | 'blocked' (this program could not make the connection: nothing is known about the port) | 'badport' | 'badhost' (bridgeFetch was given a base that is not http://127.0.0.1:<port>, or a path with no "/" in front: nothing was dialed)
   }
 }
 
@@ -246,11 +246,12 @@ export async function portFetch(url, init) {
 // (A reset can carry the name of the connect call, on Node 24 after the error
 // above: that one is the program's doing.)
 // (A host with two addresses, such as localhost, fails with one error for all
-// tries: the name of the call is on each of them, not on the whole.)
+// tries: the name of the call is on each of them, not on the whole. bridgeFetch
+// dials no such host since P104; the read stays for a system that tries twice.)
 const neverConnected = (e) =>
   e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL' || ((e?.cause?.syscall === 'connect' || (e?.cause?.errors?.length > 0 && e.cause.errors.every((x) => x?.syscall === 'connect'))) && e.cause.code !== 'ECONNRESET');
 // Of those, the one that says "nothing listens there". (An address that is no
-// URL passes too: the port is checked before, so that is a caller's own host.)
+// URL read so too, while bridgeFetch still took a base of any shape.)
 const refused = (e) => e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL';
 // This user's own server drops a connection too, for a moment while it exits
 // (`stop`, then `start` right behind it: the connection lands on a process
@@ -299,10 +300,23 @@ const connectError = (host, port) =>
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // The port: all that follows the host. "9333:8" is no port either: the URL
   // did not parse, and that read as "not running" (review).
-  const named = base.replace(/^https?:\/\//, '');
+  const scheme = /^https?:\/\//.exec(base)?.[0] ?? '';
+  const named = base.slice(scheme.length);
   const at = named.indexOf(':');
+  // http://127.0.0.1:<port> only, spelled so (P104). The bridge server listens
+  // nowhere else and speaks plain HTTP, and the proof names a port, not an
+  // address: under any other name (localhost too, which is two addresses) the
+  // program that answers may be another one. Refused before anything is
+  // dialed, and what is dialed below is built from the parts checked here,
+  // never from the text as given.
+  if (scheme !== 'http://' || (at < 0 ? named : named.slice(0, at)) !== '127.0.0.1')
+    throw new LocalAuthError('badhost', `bridgeFetch dials http://127.0.0.1:<port> only (plain HTTP, on the one address a bridge server listens on), and ${JSON.stringify(base)} is not that, so no bridge server was asked. Next: dial 127.0.0.1 — bridgeFetch('http://127.0.0.1:9333', '/cmd', …)`);
   const port = portOf(at < 0 ? '' : named.slice(at + 1));
-  const where = `${named.slice(0, at)}:${port}`;
+  const where = `127.0.0.1:${port}`;
+  // A path starts with "/", or it would be read as part of the address.
+  if (!String(path).startsWith('/'))
+    throw new LocalAuthError('badhost', `bridgeFetch takes a path that starts with "/", and ${JSON.stringify(path)} does not, so no bridge server was asked. Next: bridgeFetch('http://${where}', ${JSON.stringify('/' + path)}, …)`);
+  base = `http://${where}`;
   // The nonce names the number, as the server reads its own, not the spelling of BRIDGE_PORT.
   const cn = portNonce(port);
   const next = `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`;
@@ -326,7 +340,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       break;
     } catch (e) {
       clearTimeout(timer); // the look below has its own limit
-      if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError(named.slice(0, at), port)) ?? e.cause;
+      if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError('127.0.0.1', port)) ?? e.cause;
       if (limit?.signal.aborted) {
         if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);
         ms = RECHECK_MS;
@@ -372,7 +386,9 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   }
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;
-  return portFetch(base + path, { ...init, headers: { ...init.headers, 'x-bridge-auth': header } });
+  // No redirect is followed here either: this user's server sends none, and
+  // one would take the signed request to an address nobody checked.
+  return portFetch(base + path, { ...init, redirect: 'manual', headers: { ...init.headers, 'x-bridge-auth': header } });
 }
 
 // Checkouts that started a server with this key folder — uninstall removes the
