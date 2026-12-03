@@ -1190,6 +1190,23 @@ s_refs() {
   "${CLI[@]}" press "x=refs" Enter 'p' >"$OUT/refs-noop-press.log" 2>&1
   assert_grep "ignored press says so and names --trusted" "$OUT/refs-noop-press.log" 'no observable page effect.*--trusted'
   "${CLI[@]}" close "x=refs" >/dev/null 2>&1
+  # P83: snap --href gives a link whole. It cut every address at 60
+  # characters, also under the one flag that asks for them, and no flag gave
+  # one back whole. The link here is about 300 long and leads to a fixture
+  # page; the printed address, given to nav as it is, opens that page. A
+  # data: link carries a document, not an address: it stays cut.
+  local H="static.html?x=refs-href" long got
+  "${CLI[@]}" open "$FX/$H" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" eval "$H" "for (const [t, h] of [['Long link', 'static.html?x=refs-long&pad=' + 'a'.repeat(280) + 'END'], ['Data link', 'data:text/plain,' + 'b'.repeat(300)]]) { const a = document.createElement('a'); a.textContent = t; a.href = h; document.body.append(a); } 'added'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" snap "$H" --href --profile "$P1" >"$OUT/refs-href.log" 2>&1
+  long=$(grep -m1 '^ *link "Long link"' "$OUT/refs-href.log" | grep -o '[a-z]*://[^ ]*$')
+  case "$long" in *"refs-long&pad=aaaa"*"aEND") ok "snap --href prints a 300-character address whole" ;; *) bad "snap --href prints a 300-character address whole (got: $(grep -m1 '"Long link"' "$OUT/refs-href.log" | cut -c1-160))" ;; esac
+  assert_grep "a data: link stays cut, with its mark" "$OUT/refs-href.log" '^ *link "Data link" @e[0-9]* data:text/plain,b{20,41}…$'
+  "${CLI[@]}" nav "$H" "$long" --profile "$P1" >/dev/null 2>&1
+  got=$("${CLI[@]}" eval "x=refs-long" "document.title + ' ' + location.search.length" --profile "$P1" 2>/dev/null)
+  [ "$got" = "stress static 300" ] && ok "and the printed address, given to nav, opens the page" || bad "the printed address, given to nav, opens the page (title and query length: ${got:-nothing})"
+  "${CLI[@]}" close "x=refs-long" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" close "$H" --profile "$P1" >/dev/null 2>&1
   # A handler that re-renders its own container removes the element it was
   # dispatched on before the effect check looks: that IS an effect. Read as
   # "no observable page effect … retry with --trusted", the advice doubled the

@@ -3955,20 +3955,20 @@ test('perf on Linux names activate for a tab that is not in front, hidden or und
 // P71: the snap's ref table and the ref lookup, run as the page runs them, on
 // a DOM of two buttons (just enough of one: the real proof is the stress
 // suite's refs section).
-function refPage() {
+function refPage(more = []) {
   const el = (tagName, text) => ({
     tagName, id: '', innerText: text, children: [], isConnected: true, nodeType: 1,
     getAttribute: () => null, getBoundingClientRect: () => ({ width: 80, height: 20 }), checkVisibility: () => true, matches: () => false,
     querySelectorAll: () => [],
   });
   const one = el('BUTTON', 'Follow'), two = el('BUTTON', 'Mute');
-  const body = { ...el('BODY', ''), children: [one, two], querySelectorAll: () => [] };
+  const body = { ...el('BODY', ''), children: [one, two, ...more.map(([text, href]) => ({ ...el('A', text), href }))], querySelectorAll: () => [] };
   const context = vm.createContext({ document: { body, querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }) });
   context.window = context;
   vm.runInContext(source.slice(source.indexOf('const REFKEY_SRC = `'), source.indexOf('// --- eval machinery')) + '\nglobalThis.snapSrc = SNAP_SRC; globalThis.deepq = DEEPQ;', context);
   return {
     one,
-    snap: () => vm.runInContext(context.snapSrc(null, false, false, false, false), context),
+    snap: (href = false) => vm.runInContext(context.snapSrc(null, false, href, false, false), context),
     click: (ref) => vm.runInContext(`(() => { ${context.deepq}; return mustQuery(${JSON.stringify(ref)}).innerText; })()`, context),
   };
 }
@@ -3983,6 +3983,14 @@ test('a ref renamed in place stops answering to its old number once a snap has g
   assert.throws(() => page.click('@e1'), /^Error: element not found: @e1 — the page re-rendered since the snap \(this node is gone, hidden or renamed, no navigation happened\); run snap again for fresh refs$/, 'the old number is gone, like every other stale ref');
   assert.equal(page.click('@e3'), 'Unfollow');
   assert.equal(page.click('@e2'), 'Mute');
+});
+
+test('snap --href gives a link\'s address whole; without the flag a nameless link keeps its short form, and a data: link is cut either way (P83: a 230-character address came back cut at 60 under the flag that asks for it)', () => {
+  const long = 'https://example.test/music/playlists/' + 'a'.repeat(260) + '/END', data = 'data:text/plain,' + 'b'.repeat(300);
+  const page = refPage([['Playlist', long], ['', long], ['Export', data], ['Short', 'https://example.test/s']]);
+  const links = (href) => page.snap(href).split('\n').filter((l) => l.includes('link'));
+  assert.deepEqual(links(true), [`link "Playlist" @e3 ${long}`, `link @e4 ${long}`, `link "Export" @e5 ${data.slice(0, 57)}…`, 'link "Short" @e6 https://example.test/s']);
+  assert.deepEqual(refPage([['Playlist', long], ['', long]]).snap().split('\n').filter((l) => l.includes('link')), ['link "Playlist" @e3', `link @e4 ${long.slice(0, 57)}…`], 'no flag: a named link has no address, a nameless one its first 57 characters');
 });
 
 test('a driven tab is grouped in its own window: a new group names the window, an existing one is looked up there (P72: with no window Chrome made it in the last-used one, and moved the tab)', async () => {

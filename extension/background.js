@@ -3319,8 +3319,12 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
     // hrefs are the biggest token sink in snap (~60% on link-heavy pages) and
     // almost never needed — the @eN ref is what you click. Keep them only for
     // nameless links (else they'd be unidentifiable) or when --href is passed.
+    // --href is the agent asking for the address, so it comes whole (P83: it
+    // was cut at 60 like a nameless link's, and no flag gave it back). Not a
+    // data: or javascript: link: that is a document, not an address.
     if (role === 'link' && el.href && (${href ? 'true' : 'false'} || !name)) {
-      s.push(el.href.length > 60 ? el.href.slice(0, 57) + '…' : el.href);
+      const whole = ${href ? 'true' : 'false'} && !/^(data|javascript):/i.test(el.href);
+      s.push(el.href.length > 60 && !whole ? el.href.slice(0, 57) + '…' : el.href);
     }
     return s.length ? ' ' + s.join(' ') : '';
   }
