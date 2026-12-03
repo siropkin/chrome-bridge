@@ -1,16 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { driftWarnings, updateTarget, versionNewer } from '../drift.mjs';
+import { CLI, shellPath } from '../localauth.mjs';
 
-const base = { bootVersion: '1.30.6', diskVersion: '1.30.6', serverStale: false, manifestVersion: '1.30.6', extMtime: 0, seats: [] };
+// The CLI's path as the server hands it over (localauth.mjs CLI): every fix
+// in a warning is a command that runs from any folder (P67).
+const base = { bootVersion: '1.30.6', diskVersion: '1.30.6', serverStale: false, manifestVersion: '1.30.6', extMtime: 0, seats: [], cli: '/opt/cb/cli.mjs' };
 
 test('a pulled-but-not-restarted server warns, globally', () => {
   const w = driftWarnings({ ...base, diskVersion: '1.30.7' });
   assert.equal(w.length, 1);
   assert.equal(w[0].pid, null);
-  assert.match(w[0].text, /runs 1\.30\.6 code but its checkout now has 1\.30\.7 — restart it: `cli\.mjs update`/);
+  assert.match(w[0].text, /runs 1\.30\.6 code but its checkout now has 1\.30\.7 — restart it: `node \/opt\/cb\/cli\.mjs update` \(or `node \/opt\/cb\/cli\.mjs stop && node \/opt\/cb\/cli\.mjs start`\)$/);
   const same = driftWarnings({ ...base, serverStale: true });
-  assert.match(same[0].text, /server code on disk changed after this server started/);
+  assert.match(same[0].text, /server code on disk changed after this server started — restart it: `node \/opt\/cb\/cli\.mjs stop && node \/opt\/cb\/cli\.mjs start`$/);
 });
 
 test('store seats: newer and older than the checkout both point at update', () => {
@@ -22,14 +25,14 @@ test('store seats: newer and older than the checkout both point at update', () =
   const w = driftWarnings({ ...base, seats });
   assert.equal(w.length, 2);
   assert.deepEqual(w.map((x) => x.pid), ['a', 'b']);
-  assert.match(w[0].text, /extension 1\.30\.7 \(Chrome Web Store, profile oak\) is newer than this bridge download \(1\.30\.6\) — run `cli\.mjs update`/);
-  assert.match(w[1].text, /this bridge download \(1\.30\.6\) is ahead of the Chrome Web Store extension 1\.30\.5 \(profile elm\)/);
+  assert.match(w[0].text, /extension 1\.30\.7 \(Chrome Web Store, profile oak\) is newer than this bridge download \(1\.30\.6\) — run `node \/opt\/cb\/cli\.mjs update`$/);
+  assert.match(w[1].text, /this bridge download \(1\.30\.6\) is ahead of the Chrome Web Store extension 1\.30\.5 \(profile elm\).*: run `node \/opt\/cb\/cli\.mjs update` to match it$/);
   assert.ok(w.every((x) => !x.text.includes('extreload')));
 });
 
 test('dev seats: version mismatch beats mtime; --profile only when several are connected', () => {
   const one = driftWarnings({ ...base, seats: [{ pid: 'a', name: 'oak', v: '1.30.5', install: 'dev', boot: 1 }] });
-  assert.match(one[0].text, /extension 1\.30\.5 is loaded \(profile oak\), the repo has 1\.30\.6 — run `cli\.mjs extreload`/);
+  assert.match(one[0].text, /extension 1\.30\.5 is loaded \(profile oak\), the repo has 1\.30\.6 — run `node \/opt\/cb\/cli\.mjs extreload` \(or reload at chrome:\/\/extensions\)$/);
   const two = driftWarnings({
     ...base,
     extMtime: 10_000,
@@ -39,7 +42,7 @@ test('dev seats: version mismatch beats mtime; --profile only when several are c
     ],
   });
   assert.equal(two.length, 1);
-  assert.match(two[0].text, /code on disk changed .* `cli\.mjs extreload --profile "oak"`/);
+  assert.match(two[0].text, /code on disk changed .* `node \/opt\/cb\/cli\.mjs extreload --profile "oak"`/);
 });
 
 test('update targets: store pins to its tag, unpacked or mixed follows the branch, none refuses', () => {
@@ -48,7 +51,7 @@ test('update targets: store pins to its tag, unpacked or mixed follows the branc
   const mixed = updateTarget([{ v: '1.30.6', install: 'dev' }, { v: '1.30.4', install: 'store' }]);
   assert.equal(mixed.target, 'branch');
   assert.match(mixed.note, /unpacked build loads from this checkout/);
-  assert.match(updateTarget([]).error, /no extension connected/);
+  assert.match(updateTarget([], '/opt/cb/cli.mjs').error, /no extension connected — .* connect it first \(node \/opt\/cb\/cli\.mjs health\)$/);
 });
 
 test('update never targets a store version that is not a release number (S1: dot segments moved the download to another repo)', () => {
@@ -56,6 +59,30 @@ test('update never targets a store version that is not a release number (S1: dot
   assert.equal(evil.target, undefined);
   assert.match(evil.error, /is not a release number — nothing changed/);
   assert.match(updateTarget([{ v: '1.33.1', install: 'store' }, { v: '2.0.0-x', install: 'store' }]).error, /not a release number/);
+});
+
+test('no warning names the CLI without its path, and a path with a space arrives quoted (P67)', () => {
+  // An agent outside the checkout that followed "run `cli.mjs update`" got "Cannot find module".
+  const cli = shellPath('/Users/a b/chrome-bridge/cli.mjs');
+  assert.equal(cli, '"/Users/a b/chrome-bridge/cli.mjs"');
+  assert.equal(shellPath('/opt/cb/cli.mjs'), '/opt/cb/cli.mjs');
+  assert.ok(CLI.replace(/^"|"$/g, '').endsWith('cli.mjs') && !/^cli\.mjs$/.test(CLI), CLI);
+  const seats = [
+    { pid: 'a', name: 'oak', v: '1.30.7', install: 'store' },
+    { pid: 'b', name: 'elm', v: '1.30.5', install: 'store' },
+    { pid: 'c', name: 'ash', v: '1.30.5', install: 'dev', boot: 1 },
+    { pid: 'd', name: 'fir', v: '1.30.6', install: 'dev', boot: 1 },
+  ];
+  const all = [
+    ...driftWarnings({ ...base, cli, diskVersion: '1.30.7', extMtime: 10_000, seats }),
+    ...driftWarnings({ ...base, cli, serverStale: true }),
+    { text: updateTarget([], cli).error },
+  ].map((w) => w.text);
+  assert.equal(all.length, 7);
+  for (const text of all) {
+    assert.ok(text.includes(`node ${cli} `), text);
+    assert.equal(text.replaceAll(`node ${cli} `, '').includes('cli.mjs'), false, text);
+  }
 });
 
 test('versionNewer compares numerically', () => {

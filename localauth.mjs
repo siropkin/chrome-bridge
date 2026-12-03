@@ -49,7 +49,8 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 // The CLI's own path, for every "run this next" line: `node cli.mjs start`
 // works only from the checkout, and an agent's shell is rarely there. Quoted
 // when it holds a space: the line is pasted into a shell.
-export const CLI = ((p) => (/\s/.test(p) ? JSON.stringify(p) : p))(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
+export const shellPath = (p) => (/\s/.test(p) ? JSON.stringify(p) : p);
+export const CLI = shellPath(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
 
 // The command that shows who holds a port, for this computer: Windows has no lsof.
 export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`);

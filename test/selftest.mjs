@@ -1331,6 +1331,12 @@ try {
     // where the path can't be known (the shared parser).
     for (const f of ['cli.mjs', 'localauth.mjs', 'server.mjs', 'drift.mjs', 'nativehost.mjs', 'extension/commands.js'])
       assert(!/node cli\.mjs/.test(fs.readFileSync(ROOT + f, 'utf8').replace(/^\s*\/\/.*$/gm, '')), `${f}: no message says a bare \`node cli.mjs …\``);
+    // P67: the same for the names in backticks and brackets (`cli.mjs update`,
+    // "(cli.mjs health)", "that checkout's cli.mjs"): drift.mjs gets the path
+    // from its caller, and the CLI builds the other checkout's from /health.
+    for (const f of ['cli.mjs', 'drift.mjs', 'server.mjs'])
+      assert(!/[`( ]cli\.mjs (update|extreload|stop|start|health)\b|checkout's cli\.mjs/.test(fs.readFileSync(ROOT + f, 'utf8').replace(/^\s*\/\/.*$/gm, '')), `${f}: no message names \`cli.mjs <command>\` without a path`);
+    assert(serverSrc.includes('cli: CLI,'), 'server: the drift warnings get the CLI\'s own path');
     assert(!/see: cli\.mjs profiles|run: cli\.mjs profiles/.test((serverSrc + fs.readFileSync(`${ROOT}cli.mjs`, 'utf8')).replace(/^\s*\/\/.*$/gm, '')) && serverSrc.includes('(see: node ${CLI} profiles)'), 'server, cli: the pointer to `profiles` is a line that runs from any folder');
     // watch's boot-reset: actSeq resets on restart — without this check every
     // new line is filtered out after a server restart.
@@ -2317,7 +2323,7 @@ try {
     await new Promise((r) => setTimeout(r, 100));
     const hh = await cli('health');
     assert(JSON.parse(hh.stdout).profiles.find((p) => p.id === 'delta-store')?.install === 'store', 'health reports install=store from the handshake', hh.stdout);
-    assert(hh.stderr.includes('is ahead of the Chrome Web Store extension 0.0.1') && hh.stderr.includes('cli.mjs update') && !hh.stderr.includes('extreload'), 'health: a store seat older than the checkout gets update advice (match it), not extreload', hh.stderr);
+    assert(hh.stderr.includes('is ahead of the Chrome Web Store extension 0.0.1') && hh.stderr.includes(`run \`node ${CLI} update\` to match it`) && !hh.stderr.includes('extreload'), 'health: a store seat older than the checkout gets update advice (match it) as a command that runs from any folder, not extreload', hh.stderr);
     const xr = await cli('extreload', '--profile', 'delta-store');
     assert(xr.status !== 0 && xr.stderr.includes('updates via the store'), 'extreload refuses a store-installed extension', xr.stdout + xr.stderr);
     extS.socket.destroy();
@@ -2363,7 +2369,7 @@ try {
     const hw = await cli('health');
     const hjson = JSON.parse(hw.stdout);
     assert(
-      Array.isArray(hjson.warn) && hjson.warn.length === 1 && hjson.warn[0].includes('stale-seat') && hjson.warn[0].includes('extreload'),
+      Array.isArray(hjson.warn) && hjson.warn.length === 1 && hjson.warn[0].includes('stale-seat') && hjson.warn[0].includes(`run \`node ${CLI} extreload --profile `),
       'stale-code warning: health warn names the stale dev seat + extreload (fresh boot and store stay quiet)',
       hw.stdout + hw.stderr
     );
@@ -2489,14 +2495,27 @@ try {
     };
     try {
       const none = await upd();
-      assert(none.status !== 0 && none.stderr.includes('no extension connected'), 'update refuses with no extension connected (nothing to match)', none.stdout + none.stderr);
+      const cloneCli = fs.realpathSync(join(clone, 'cli.mjs'));
+      assert(none.status !== 0 && none.stderr.includes('no extension connected') && none.stderr.includes(`connect it first (node ${cloneCli} health)`), 'update refuses with no extension connected (nothing to match), and names health by this CLI\'s path', none.stdout + none.stderr);
 
       let s = await seat('upd-store', 'store', '1.0.0');
       const plan = await upd('--check');
       assert(
-        plan.status === 0 && plan.stdout.includes('"target":"v1.0.0"') && plan.stdout.includes('git reset --keep v1.0.0') && plan.stdout.includes('it runs from') && cloneV() === '1.0.1',
+        plan.status === 0 && plan.stdout.includes('"target":"v1.0.0"') && plan.stdout.includes('git reset --keep v1.0.0') && plan.stdout.includes('it runs from') && plan.stdout.includes(`; run node ${CLI} update`) && cloneV() === '1.0.1',
         'update --check: a store seat pins to its release tag, prints the plan, changes nothing',
         plan.stdout + plan.stderr
+      );
+      // A CLI from another checkout than the server's: health names both CLIs by path (P67).
+      const other = await new Promise((resolve) => {
+        const p = spawn('node', [join(clone, 'cli.mjs'), 'health'], { env });
+        let stderr = '';
+        p.stderr.on('data', (c) => (stderr += c));
+        p.on('close', () => resolve(stderr));
+      });
+      assert(
+        other.includes('talks to a server from another checkout') && other.includes(`— use that checkout's CLI (node ${CLI} <command>), or stop it and start this one: node ${cloneCli} stop && node ${cloneCli} start`),
+        'health: a CLI from another checkout names that checkout\'s CLI and its own by path',
+        other
       );
       const pin = await upd();
       assert(

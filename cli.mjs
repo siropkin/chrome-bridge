@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget } from './drift.mjs';
-import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, stateDir, WHO_HOLDS } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
+import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, shellPath, stateDir, WHO_HOLDS } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -596,7 +596,7 @@ async function runCommand(cmdName, args) {
           const here = fileURLToPath(new URL('.', import.meta.url));
           const differ = process.platform === 'win32' ? String(h.repo).toLowerCase() !== here.toLowerCase() : h.repo !== here;
           if (mine && h.repo && differ && mine !== h.v)
-            console.error(`⚠ this CLI (${mine}, ${here}) talks to a server from another checkout (${h.v}, ${h.repo}) — run that checkout's cli.mjs, or stop it and start this one`);
+            console.error(`⚠ this CLI (${mine}, ${here}) talks to a server from another checkout (${h.v}, ${h.repo}) — use that checkout's CLI (node ${shellPath(join(h.repo, 'cli.mjs'))} <command>), or stop it and start this one: node ${SELF} stop && node ${SELF} start`);
         }
         // Same drift class for the installed Claude Code skill: a `cp -r`
         // copy goes stale on every repo update (health is the natural place
@@ -719,7 +719,7 @@ async function runCommand(cmdName, args) {
         h = await getHealth();
       }
       if (!h) fail(`bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
-      const plan = updateTarget((h.profiles || []).map((p) => ({ pid: p.id, name: p.name, v: p.v, install: p.install })));
+      const plan = updateTarget((h.profiles || []).map((p) => ({ pid: p.id, name: p.name, v: p.v, install: p.install })), SELF);
       if (plan.error) fail(plan.error);
       const target = plan.target === 'tag' ? plan.tag : 'the branch';
       // win32 paths compare case-insensitively (c:\ vs C:\ from how the CLI was invoked)
@@ -793,7 +793,7 @@ async function runCommand(cmdName, args) {
       const after = check ? before : pkgVersion();
       const serverDrift = (h.warn || []).some((w) => /^this server runs|^server code on disk/.test(w));
       const restart = serverHere && (changed || h.v !== after || serverDrift);
-      const elsewhere = h.repo ? `it runs from ${h.repo}; run that checkout's cli.mjs update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
+      const elsewhere = h.repo ? `it runs from ${h.repo}; run node ${shellPath(join(h.repo, 'cli.mjs'))} update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
       if (check) {
         print({ repo, target, via: isGit ? 'git' : 'download', steps, restart: serverHere ? 'when anything changed or the server runs older code' : `no — ${elsewhere}`, ...(plan.note ? { note: plan.note } : {}) });
         break;

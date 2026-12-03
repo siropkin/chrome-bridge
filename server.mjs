@@ -201,6 +201,7 @@ function currentDrift() {
     manifestVersion: readVersion('./extension/manifest.json'),
     extMtime: newestMtime('./extension/'),
     seats: [...seats.entries()].filter(([, s]) => s.socket && !s.socket.destroyed).map(([pid, s]) => ({ pid, name: s.name, v: s.v, install: s.install, boot: s.boot })),
+    cli: CLI,
   }), ...authWarnings()];
 }
 

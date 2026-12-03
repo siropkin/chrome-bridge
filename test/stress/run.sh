@@ -1716,7 +1716,7 @@ command -v caffeinate >/dev/null 2>&1 && ( caffeinate -d -i -w $$ >/dev/null 2>&
 # alone (three `edges` runs, 2026-12-02). One command fixes it: say so.
 stale=$("${CLI[@]}" health 2>&1 | grep -m1 -E '⚠ (this server runs|server code on disk changed)' || true)
 if [ -n "$stale" ]; then
-  echo "FAIL [preflight] the bridge server is older than this checkout ($stale) — its warning lands in every command's output and fails checks that are not about it. Restart it, then run the suite again: node cli.mjs stop && node cli.mjs start"
+  echo "FAIL [preflight] the bridge server is older than this checkout ($stale) — its warning lands in every command's output and fails checks that are not about it. Restart it, then run the suite again: node $REPO/cli.mjs stop && node $REPO/cli.mjs start"
   exit 1
 fi
 # Someone else driving profile 1 breaks the trusted checks in ways that read
@@ -1799,7 +1799,7 @@ if needs_window; then
   "${CLI[@]}" close "static.html?x=visprobe" --all --profile "$P1" >/dev/null 2>&1
   restore_front "$tabs0" "$app0"
   if [ -z "$vis" ]; then
-    echo "FAIL [preflight] profile 1 ($P1): the window probe got no answer (open/activate/eval of $FX/static.html?x=visprobe failed) — check \`node cli.mjs health\` and that the extension can read $FX"
+    echo "FAIL [preflight] profile 1 ($P1): the window probe got no answer (open/activate/eval of $FX/static.html?x=visprobe failed) — check \`node $REPO/cli.mjs health\` and that the extension can read $FX"
     exit 1
   elif [ "$vis" != visible ]; then
     echo "FAIL [preflight] profile 1 ($P1): its Chrome window is not on screen (visibilityState: $vis) — the trusted-input checks would fail for that alone. Unlock the screen and bring $P1's window back (not minimized), or pin a visible profile: STRESS_P1=<name>"
