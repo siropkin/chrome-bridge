@@ -1062,8 +1062,8 @@ async function runCommand(cmdName, args) {
     case 'stop': {
       const res = await stopServer();
       // Nothing-to-stop is success for the caller's purpose: setup texts tell
-      // agents (and install.sh tells humans) `stop && start`, and a fresh
-      // machine must not have the first half of that fail with exit 1.
+      // agents `stop`, then `start`, and a fresh machine must not have the
+      // first half of that fail with exit 1.
       print(res?.ok ? 'stopped' : 'stopped (nothing was running)');
       break;
     }

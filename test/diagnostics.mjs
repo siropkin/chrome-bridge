@@ -338,7 +338,7 @@ test('ask window page (D3b): Escape denies once awake; a question that went (ans
 
 test('popup setup restarts fetched code and reloads stale extensions', () => {
   const prompt = fs.readFileSync(new URL('../extension/setup-prompt.txt', import.meta.url), 'utf8');
-  assert.match(prompt, /cli\.mjs stop && node ~\/chrome-bridge\/cli\.mjs start/);
+  assert.match(prompt, /cli\.mjs stop, then node ~\/chrome-bridge\/cli\.mjs start\./); // not `&&`: a refused stop ended setup there (P85)
   assert.match(prompt, /cli\.mjs extreload/);
   assert.match(prompt, /cli\.mjs update — it moves the download to the release of this extension/);
   assert.match(prompt, /Preserve existing diagnostic logs and settings/);

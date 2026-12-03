@@ -5,8 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 PORT=${BRIDGE_PORT:-9333}
-HEALTH="127.0.0.1:$PORT/health"
-OK='"ok":[[:space:]]*true'
 EXT='"extension":[[:space:]]*true'
 STORE='"install":[[:space:]]*"store"'
 
@@ -14,12 +12,16 @@ command -v node >/dev/null || { echo "✗ Node.js >= 18 required: https://nodejs
 [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ] || { echo "✗ Node >= 18 required (you have $(node --version))"; exit 1; }
 echo "✓ Node $(node --version)"
 
-# Health probes go through Node's fetch (>= 18, enforced above) — no curl dependency.
-probe() { node -e 'fetch("http://"+process.argv[1],{signal:AbortSignal.timeout(2000)}).then(r=>{if(!r.ok)process.exit(1);return r.text()}).then(t=>process.stdout.write(t)).catch(()=>process.exit(1))' "$1"; }
+# Who holds the port is the CLI's question: `start` and `health` read it only
+# after the program there proved it is this user's bridge server. This script
+# had its own unsigned read, and any program whose answer held "ok": true read
+# as "server already running", then "setup complete".
+health() { node cli.mjs health 2>/dev/null || true; }
 
 # The extension hardcodes port 9333 (extension/background.js WS_URL) — a custom
 # BRIDGE_PORT would split the stack and leave the extension dialing nothing.
-if [[ -n ${BRIDGE_PORT+x} && $PORT != 9333 ]]; then
+# (BRIDGE_DIAGNOSTICS_TEST: the selftest runs this script against its own port.)
+if [[ -n ${BRIDGE_PORT+x} && $PORT != 9333 && ${BRIDGE_DIAGNOSTICS_TEST:-} != 1 ]]; then
   echo "✗ BRIDGE_PORT=$PORT: the extension connects to 9333 only — unset BRIDGE_PORT or edit extension/background.js WS_URL to match"
   exit 1
 fi
@@ -28,20 +30,20 @@ fi
 # runs ahead of the store): update moves the download to that extension's release.
 store_hint() { [[ $body =~ $STORE ]] && echo "  Chrome Web Store extension: run  node $ROOT/cli.mjs update  (matches this download to the release your extension runs)" || true; }
 
-if body=$(probe "$HEALTH") && [[ $body =~ $OK ]]; then
+if ! out=$(node cli.mjs start 2>&1); then
+  # start's own sentence: it names who holds the port, or the log, and the next step.
+  echo "✗ server did not start — ${out#ERROR: }"
+  echo "  after that step, re-run ./install.sh"
+  exit 1
+elif [[ $out == already* ]]; then
   echo "✓ server already running (localhost:$PORT)"
   # The running server is the one from when it was started — if the repo was
   # upgraded since, it's old code with a passing health check. Say so.
   echo "  updating? node $ROOT/cli.mjs update  (matches the checkout to your extension and restarts the server)"
 else
-  nohup node server.mjs >> server.log 2>&1 &
-  for ((i=0;i<20;i++)); do
-    body=$(probe "$HEALTH") && [[ $body =~ $OK ]] && break
-    sleep 0.25
-  done
-  [[ $body =~ $OK ]] || { echo "✗ server did not start — see $ROOT/server.log (EADDRINUSE? something else holds $PORT — find it: lsof -i :$PORT, on Windows: netstat -ano | findstr :$PORT)"; exit 1; }
   echo "✓ server started (localhost:$PORT, log: $ROOT/server.log)"
 fi
+body=$(health)
 
 if [[ $body =~ $EXT ]]; then
   # e.g. a Chrome Web Store install — loading the unpacked folder too would
@@ -72,7 +74,8 @@ echo "    To drive my Chrome browser (real logged-in tabs), read $ROOT/.claude/s
 echo
 printf "waiting for extension to connect"
 for ((i=0;i<45;i++)); do
-  body=$(probe "$HEALTH") && [[ $body =~ $EXT ]] && break
+  body=$(health)
+  [[ $body =~ $EXT ]] && break
   printf "."; sleep 2
 done
 echo
