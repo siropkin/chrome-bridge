@@ -923,7 +923,7 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
 // P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
 // hidden box, a composer that looks for pictures): the stress suite's type
 // section, fixtures/composer.html.
-function pasteBox(handler, { held = 'Hi. ', insert = (el, text) => { el.innerText += text; } } = {}) {
+function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => { el.textContent = el.textContent.replace(picked, '') + text; } } = {}) {
   const worker = vm.createContext({ DEEPQ: '' });
   vm.runInContext(source.slice(source.indexOf('// Real-paste semantics'), source.indexOf('// snap --find: Nano-picked shortlist.')) + '\nglobalThis.pasteSrc = pasteSrc;', worker);
   const calls = [];
@@ -937,9 +937,11 @@ function pasteBox(handler, { held = 'Hi. ', insert = (el, text) => { el.innerTex
     constructor(type, init) { Object.assign(this, init, { type, defaultPrevented: false }); }
     preventDefault() { this.defaultPrevented = true; }
   }
-  const el = { tagName: 'DIV', isContentEditable: true, parentElement: null, innerText: held, scrollIntoView() {}, focus() {} };
+  // innerText is the text as drawn: here a box styled in capitals. The script must not count in it.
+  const el = { tagName: 'DIV', isContentEditable: true, parentElement: null, textContent: held, get innerText() { return this.textContent.toUpperCase(); }, scrollIntoView() {}, focus() {}, contains: (n) => n === el };
   el.dispatchEvent = (ev) => { calls.push(`${ev.constructor.name} ${ev.type} ${ev.clipboardData.constructor.name} ${ev.clipboardData.types}${ev.bubbles && ev.cancelable && ev.composed ? '' : ' (not as a real paste travels)'}`); handler?.(ev, el); return !ev.defaultPrevented; };
-  el.ownerDocument = { defaultView: { DataTransfer, ClipboardEvent }, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
+  const getSelection = () => (picked ? { rangeCount: 1, anchorNode: el, getRangeAt: () => ({ toString: () => picked }) } : { rangeCount: 0 });
+  el.ownerDocument = { defaultView: { DataTransfer, ClipboardEvent, getSelection }, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
   const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout });
   return { el, calls, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
 }
@@ -947,35 +949,54 @@ function pasteBox(handler, { held = 'Hi. ', insert = (el, text) => { el.innerTex
 test('paste puts the text in once: a handler that put it in itself gets no second insert, cancelled or not, and the event is a real ClipboardEvent with a files list (P94: a chat box held a pasted sentence twice behind "pasted 57 chars")', async () => {
   const said = 'Dinner is at seven.';
   // A composer that also takes pictures: text first, then a look at files, the cancel last.
-  const pics = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain'); if (ev.clipboardData.files.length || ev.clipboardData.getData('text/html') !== '') el.innerText += ' [more]'; ev.preventDefault(); });
+  const pics = pasteBox((ev, el) => { el.textContent += ev.clipboardData.getData('text/plain'); if (ev.clipboardData.files.length || ev.clipboardData.getData('text/html') !== '') el.textContent += ' [more]'; ev.preventDefault(); });
   assert.equal(await pics.paste(said), 'pasted 19 chars into #box (editor paste handler)');
-  assert.deepEqual([pics.el.innerText, pics.calls], ['Hi. ' + said, ['ClipboardEvent paste DataTransfer text/plain']], 'the handler read files and a flavor that is not there, as on a person\'s paste; nothing was put in after it');
+  assert.deepEqual([pics.el.textContent, pics.calls], ['Hi. ' + said, ['ClipboardEvent paste DataTransfer text/plain']], 'the handler read files and a flavor that is not there, as on a person\'s paste; nothing was put in after it');
   // A handler that puts the text in and never cancels.
-  const keeps = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain'); });
+  const keeps = pasteBox((ev, el) => { el.textContent += ev.clipboardData.getData('text/plain'); });
   assert.equal(await keeps.paste(said), 'pasted 19 chars into #box (editor paste handler)');
-  assert.deepEqual([keeps.el.innerText, keeps.calls.length], ['Hi. ' + said, 1]);
+  assert.deepEqual([keeps.el.textContent, keeps.calls.length], ['Hi. ' + said, 1]);
+  // The same over a selected draft that held the sentence already: the draft is not counted as the paste.
+  const over = pasteBox((ev, el) => { el.textContent = 'New. ' + ev.clipboardData.getData('text/plain'); }, { held: said + ' Old.', picked: said + ' Old.' });
+  assert.equal(await over.paste(said), 'pasted 19 chars into #box (editor paste handler)');
+  assert.equal(over.calls.length, 1);
   // Nobody takes it: the bridge's own insert, and no handler named.
   const plain = pasteBox();
   assert.equal(await plain.paste(said, ''), 'pasted 19 chars into <div>');
-  assert.deepEqual([plain.el.innerText, plain.calls[1]], ['Hi. ' + said, 'insertText']);
-  // A handler that changes the box and does not put the text in (Quill 1 takes the selection out) still gets the insert.
-  const cuts = pasteBox((ev, el) => { el.innerText = ''; });
+  assert.deepEqual([plain.el.textContent, plain.calls[1]], ['Hi. ' + said, 'insertText']);
+  // A handler that changes the box and does not put the text in still gets the insert: one that takes the
+  // selection out (Quill 1), and one that rewrites a digit the pasted "1" happens to be (the review's F4).
+  const cuts = pasteBox((ev, el) => { el.textContent = ''; });
   assert.equal(await cuts.paste(said), 'pasted 19 chars into #box');
-  assert.equal(cuts.el.innerText, said);
+  assert.equal(cuts.el.textContent, said);
+  const digit = pasteBox((ev, el) => { el.textContent = 'count: 1'; }, { held: 'count: 0' });
+  assert.equal(await digit.paste('1'), 'pasted 1 chars into #box');
+  assert.deepEqual([digit.el.textContent, digit.calls[1]], ['count: 11', 'insertText']);
+  // Quill 1 over a selection that holds the sentence: its handler changes nothing while the event runs, so the insert still comes.
+  const same = pasteBox(null, { held: said, picked: said });
+  assert.equal(await same.paste(said), 'pasted 19 chars into #box');
+  assert.deepEqual([same.el.textContent, same.calls[1]], [said, 'insertText']);
 });
 
-test('a pasted text the page put in a second time is named, with the step; one insert between the same letters is not (P94: the answer\'s count is the field\'s)', async () => {
+test('a pasted text the page put in a second time is named, with a step that neither sends nor is refused; one insert between the same letters is not (P94: the answer\'s count is the field\'s)', async () => {
   const said = 'Dinner is at seven.';
-  const late = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.innerText += '\n' + text; }, 0); });
-  assert.equal(await late.paste(said), 'pasted 19 chars into #box — ⚠ the field now holds this text 2 times: the page\'s own paste handler put it in as well. Before you send or save it: clear <match> #box, then type <match> #box --trusted -- <text>');
-  assert.equal(late.el.innerText, 'Hi. ' + said + '\n' + said);
-  assert.match(await pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.innerText += text; }, 0); }).paste(said, ''), /clear <match> <@ref\|css>, then type <match> <@ref\|css> --trusted -- <text>$/, 'a paste at the caret has no target to repeat');
+  const STEP = (at) => `clear <match> ${at}, then type <match> ${at} --trusted -- <text>, a line at a time (--trusted sends a line break as the Enter key, and a chat box sends on Enter) and 2000 characters at most each time`;
+  const later = (join = '') => (ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.textContent += join + text; }, 0); };
+  const late = pasteBox(later('\n'));
+  assert.equal(await late.paste(said), `pasted 19 chars into #box — ⚠ the field now holds this text 2 times: the page's own paste handler put it in as well. Before you send or save it: ${STEP('#box')}`);
+  assert.equal(late.el.textContent, 'Hi. ' + said + '\n' + said);
+  assert.ok((await pasteBox(later()).paste(said, '')).endsWith(STEP('<@ref|css>')), 'a paste at the caret has no target to repeat');
+  // Over a selected draft, longer than both copies, that held the sentence once: the field got shorter and holds it twice (the review's F2).
+  const draft = said + ' ' + 'An old draft. '.repeat(8);
+  const over = pasteBox(later(), { held: draft, picked: draft });
+  assert.match(await over.paste(said), /⚠ the field now holds this text 2 times/);
+  assert.equal(over.el.textContent, said + said);
   // "bab" between "ba" and "ab" reads "bababab": the text is found twice, and it went in once.
-  const between = pasteBox(null, { held: 'baab', insert: (el, text) => { el.innerText = 'ba' + text + 'ab'; } });
+  const between = pasteBox(null, { held: 'baab', insert: (el, text) => { el.textContent = 'ba' + text + 'ab'; } });
   assert.equal(await between.paste('bab'), 'pasted 3 chars into #box');
-  assert.equal(between.el.innerText, 'bababab');
-  // Line breaks an editor made paragraphs of are the same text.
-  const lines = pasteBox((ev, el) => { el.innerText += ev.clipboardData.getData('text/plain').replace('\n', '\n\n'); });
+  assert.equal(between.el.textContent, 'bababab');
+  // Line breaks an editor made paragraphs of, and its caret mark of no width, are the same text.
+  const lines = pasteBox((ev, el) => { el.textContent += '​' + ev.clipboardData.getData('text/plain').replace('\n', '\n\n'); });
   assert.equal(await lines.paste('one\ntwo'), 'pasted 7 chars into #box (editor paste handler)');
   assert.equal(lines.calls.length, 1);
 });

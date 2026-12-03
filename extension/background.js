@@ -4187,29 +4187,43 @@ const pasteSrc = (target, value, html) => `(async () => {
   // Plain fallback for handlers that read only text/plain: tag-stripped via
   // a scratch div (detached — scripts in the payload never run).
   const plain = asHtml ? (() => { const d = document.createElement('div'); d.innerHTML = text; return d.innerText; })() : text;
-  // How many times the field holds the text, and how long the field's text
-  // is: read before the paste, while its event runs and after it. Without
-  // white space, because an editor makes paragraphs of line breaks.
+  // How many more times the field holds the text than before the paste: the
+  // field's text is read before it, while its event runs and after it.
+  // Without white space, because an editor makes paragraphs of line breaks
+  // and keeps a caret mark of no width. textContent, not innerText: that one
+  // is the text as drawn, and a box styled in capitals never matched.
+  const W = el.ownerDocument.defaultView || window; // the field's own window: a handler in a frame asks instanceof ClipboardEvent
   const ce = el.isContentEditable;
   let host = el;
   while (ce && host.parentElement?.isContentEditable) host = host.parentElement;
-  const squeeze = (s) => String(s || '').replace(/\\s+/g, '');
+  const squeeze = (s) => String(s || '').replace(/[\\s\\u200b-\\u200d]+/g, '');
   const needle = squeeze(plain);
-  const held = () => {
-    const s = squeeze(ce ? host.innerText : el.value);
+  const count = (s) => {
     let n = 0;
     for (let i = needle ? s.indexOf(needle) : -1; i !== -1; i = s.indexOf(needle, i + needle.length)) n++;
-    return [n, s.length];
+    return n;
   };
-  const [n0, len0] = held();
-  const W = el.ownerDocument.defaultView || window; // the field's own window: a handler in a frame asks instanceof ClipboardEvent
+  const read = () => squeeze(ce ? host.textContent : el.value);
+  const before = read();
+  // What the paste replaces is gone after it, so the selection is counted
+  // out of "before": a text put in twice over a selected draft made the field
+  // shorter, and read as one.
+  const picked = ce ? W.getSelection?.() : null;
+  const cut = squeeze(ce ? (picked?.rangeCount && host.contains(picked.anchorNode) ? picked.getRangeAt(0) : '') : el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0));
+  const n0 = Math.max(0, count(before) - count(cut)), len0 = before.length - cut.length;
+  // Copies gained: found that many more times, and longer by that many. Both,
+  // so that one insert that completes the same letters on both of its sides,
+  // or a page that rewrites a digit, is not counted as the text.
+  const gained = (s) => (needle ? Math.min(count(s) - n0, Math.floor((s.length - len0) / needle.length)) : 0);
   const dt = new W.DataTransfer();
   if (asHtml) dt.setData('text/html', text);
   dt.setData('text/plain', plain);
   const ev = new W.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
   // A handler that put the text in itself and cancelled nothing has still
   // taken the paste: a second insert would double it.
-  const handled = !el.dispatchEvent(ev) || held()[0] > n0;
+  const cancelled = !el.dispatchEvent(ev);
+  const during = read();
+  const handled = cancelled || (during !== before && gained(during) >= 1);
   if (!handled) {
     if (ce) {
       el.ownerDocument.execCommand(asHtml ? 'insertHTML' : 'insertText', false, text); // deprecated, still the only CE path that fires beforeinput correctly
@@ -4224,11 +4238,12 @@ const pasteSrc = (target, value, html) => `(async () => {
   // field is read after one turn of the page's timers; in a hidden tab
   // Chrome runs them once a second.
   if (ce && !handled) await new Promise((r) => setTimeout(r, 30));
-  const [n1, len1] = held();
-  // Both numbers, so that one insert that happens to complete the same words
-  // on both of its sides (short, repeating text) is not called two.
+  const copies = gained(read());
+  // The step is what worked in the chat box this was found in. It names what
+  // type --trusted does with a line break, and type's own limit: a doubled
+  // text is often long, and the step must not end in a refusal or a send.
   const at = sel || '<@ref|css>';
-  const twice = n1 - n0 >= 2 && len1 - len0 >= 2 * needle.length ? " — ⚠ the field now holds this text " + (n1 - n0) + " times: the page's own paste handler put it in as well. Before you send or save it: clear <match> " + at + ", then type <match> " + at + " --trusted -- <text>" : '';
+  const twice = copies >= 2 ? " — ⚠ the field now holds this text " + copies + " times: the page's own paste handler put it in as well. Before you send or save it: clear <match> " + at + ", then type <match> " + at + " --trusted -- <text>, a line at a time (--trusted sends a line break as the Enter key, and a chat box sends on Enter) and 2000 characters at most each time" : '';
   return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '') + twice;
 })()`;
 

@@ -27,8 +27,9 @@
        cancel. -->
   <div id="pics" class="ql-editor" contenteditable="true"></div>
 
-  <!-- A handler that puts the text in and never cancels the event. -->
-  <div id="keeps" class="ql-editor" contenteditable="true"></div>
+  <!-- A handler that puts the text in and never cancels the event. Drawn in
+       capitals: what the box holds is not what innerText says it shows. -->
+  <div id="keeps" class="ql-editor" contenteditable="true" style="text-transform: uppercase"></div>
 
   <!-- A handler that cancels nothing and puts the text in a moment later:
        the bridge's own insert has landed by then, so the box holds it twice.

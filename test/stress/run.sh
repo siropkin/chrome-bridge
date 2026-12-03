@@ -1218,9 +1218,9 @@ s_refs() {
   "${CLI[@]}" eval "$H" "const d = document.createElement('div'); d.innerHTML = '<svg width=\"300\" height=\"60\"><a role=\"link\" href=\"static.html?x=refs-svg\"><text x=\"0\" y=\"20\">Chart link</text></a><a role=\"link\" href=\"static.html?x=refs-bare\"><rect y=\"30\" width=\"20\" height=\"20\"></rect></a></svg>'; document.body.append(d); 'added'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" snap "$H" --href --profile "$P1" >"$OUT/refs-svg-href.log" 2>&1
   "${CLI[@]}" snap "$H" --profile "$P1" >"$OUT/refs-svg.log" 2>&1
-  assert_grep "snap --href names an SVG link's address, whole" "$OUT/refs-svg-href.log" '^ *link "Chart link" @e[0-9]+ (file|http)://[^ ]*/static\.html\?x=refs-svg$'
-  assert_grep "without --href an SVG link that has a name shows none" "$OUT/refs-svg.log" '^ *link "Chart link" @e[0-9]+$'
-  assert_grep "and one with no name shows its address" "$OUT/refs-svg.log" '^ *link @e[0-9]+ (file|http)://[^ ]+$'
+  assert_grep "snap --href names an SVG link's address, whole" "$OUT/refs-svg-href.log" '^[* ]*link "Chart link" @e[0-9]+ (file|http)://[^ ]*/static\.html\?x=refs-svg$'
+  assert_grep "without --href an SVG link that has a name shows none" "$OUT/refs-svg.log" '^[* ]*link "Chart link" @e[0-9]+$'
+  assert_grep "and one with no name shows its address" "$OUT/refs-svg.log" '^[* ]*link @e[0-9]+ (file|http)://[^ ]+$'
   cat "$OUT/refs-svg-href.log" "$OUT/refs-svg.log" >"$OUT/refs-svg-both.log" 2>/dev/null
   assert_ngrep "no SVG link prints an object's name" "$OUT/refs-svg-both.log" 'object SVGAnimatedString'
   "${CLI[@]}" nav "$H" "$long" --profile "$P1" >/dev/null 2>&1
@@ -1387,7 +1387,16 @@ s_type() {
   assert_grep "paste into Quill 1's flow: once, and the count is the editor's" "$OUT/type-paste.log" '^q1: pasted 56 chars into #q1 \| 1 times, 56 chars$'
   assert_grep "paste into a composer that looks for pictures: once (the event carries a real files list)" "$OUT/type-paste.log" '^pics: pasted 56 chars into #pics \(editor paste handler\) \| 1 times, 56 chars$'
   assert_grep "paste into an editor that never cancels the event: once" "$OUT/type-paste.log" '^keeps: pasted 56 chars into #keeps \(editor paste handler\) \| 1 times, 56 chars$'
-  assert_grep "a text the page put in a second time is named, with the step" "$OUT/type-paste.log" "^late: pasted 56 chars into #late — ⚠ the field now holds this text 2 times: the page's own paste handler put it in as well\\. Before you send or save it: clear <match> #late, then type <match> #late --trusted -- <text> \\| 2 times, 112 chars\$"
+  local step="clear <match> #late, then type <match> #late --trusted -- <text>, a line at a time \\(--trusted sends a line break as the Enter key, and a chat box sends on Enter\\) and 2000 characters at most each time"
+  assert_grep "a text the page put in a second time is named, with a step that neither sends nor is refused" "$OUT/type-paste.log" "^late: pasted 56 chars into #late — ⚠ the field now holds this text 2 times: the page's own paste handler put it in as well\\. Before you send or save it: $step \\| 2 times, 112 chars\$"
+  # Over a selected draft (select all, then paste): the box gets shorter and
+  # still holds the text twice. Counted against the box from before, that
+  # read as one.
+  "${CLI[@]}" eval "x=paste" "const late = document.getElementById('late'); late.textContent = '$said ' + 'An old draft. '.repeat(12); getSelection().selectAllChildren(late); 'picked'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" paste "x=paste" '#late' --profile "$P1" -- "$said" >"$OUT/type-paste-over.log" 2>&1
+  "${CLI[@]}" eval "x=paste" "document.getElementById('late').textContent" --profile "$P1" >>"$OUT/type-paste-over.log" 2>&1
+  assert_grep "a text put in twice over a selected draft is named too" "$OUT/type-paste-over.log" '^pasted 56 chars into #late — ⚠ the field now holds this text 2 times: '
+  assert_grep "and the box holds what the answer says" "$OUT/type-paste-over.log" "^$said$said\$"
   "${CLI[@]}" close "x=paste" --profile "$P1" >/dev/null 2>&1
 }
 
