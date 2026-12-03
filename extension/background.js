@@ -4124,7 +4124,7 @@ const typeSrc = (target, text) => `(async () => {
       keyCode: /[a-z]/i.test(ch) ? ch.toUpperCase().charCodeAt(0) : ch.charCodeAt(0) }; // legacy e.which readers (old jQuery)
     el.dispatchEvent(new KeyboardEvent('keydown', o));
     if (el.isContentEditable) {
-      document.execCommand('insertText', false, ch); // deprecated, still the only CE path that fires beforeinput correctly
+      document.execCommand('insertText', false, ch); // deprecated, and still the one way to put text in at the caret as typing does: the page gets an input event (inputType insertText), no beforeinput (measured, Chrome 158)
     } else {
       nativeSet(el, el.value + ch);
       el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: ch }));
@@ -4227,25 +4227,42 @@ const pasteSrc = (target, value, html) => `(async () => {
   if (asHtml) dt.setData('text/html', text);
   dt.setData('text/plain', plain);
   const ev = new W.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
-  // A handler that put the text in itself and cancelled nothing has still
-  // taken the paste: a second insert would double it.
-  const cancelled = !el.dispatchEvent(ev);
-  const during = read();
-  const handled = cancelled || (during !== before && gained(during) >= 1);
-  if (!handled) {
-    if (ce) {
-      el.ownerDocument.execCommand(asHtml ? 'insertHTML' : 'insertText', false, text); // deprecated, still the only CE path that fires beforeinput correctly
-    } else {
-      const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
-      nativeSet(el, el.value.slice(0, start) + plain + el.value.slice(end));
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: plain }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
+  // An editor may put the text in a moment later, by a timer (Quill 1: 1 ms),
+  // and the field is read again after it. In a background tab, where the
+  // bridge works, Chrome runs a timer of 1 ms or more once a second: waiting
+  // for one after every paste cost half a second at the median, up to a
+  // whole one (P98, measured; 1 ms on 1.36.55). So the timers the page sets
+  // while the paste runs are counted, and only a page that set one is waited
+  // for. A timer of 0 runs at once in a background tab too (measured, Chrome
+  // 158), and one turn of those is always waited. A page that kept its own
+  // setTimeout from before, or adds the text some other way later, is not seen.
+  let later = 0;
+  const timeout = W.setTimeout;
+  const counting = function (fn, ms) { if (ms >= 1) later++; return timeout.apply(this || W, arguments); };
+  let handled = false;
+  try {
+    try { W.setTimeout = counting; } catch {}
+    // A handler that put the text in itself and cancelled nothing has still
+    // taken the paste: a second insert would double it.
+    const cancelled = !el.dispatchEvent(ev);
+    const during = read();
+    handled = cancelled || (during !== before && gained(during) >= 1);
+    if (!handled) {
+      if (ce) {
+        el.ownerDocument.execCommand(asHtml ? 'insertHTML' : 'insertText', false, text); // deprecated, and still the one way to put text in at the caret as typing does: the page gets an input event (inputType insertText; none named for insertHTML), no beforeinput (measured, Chrome 158)
+      } else {
+        const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
+        nativeSet(el, el.value.slice(0, start) + plain + el.value.slice(end));
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: plain }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
     }
+    // What the handlers left for the next turn (a promise, a timer of 0) runs before this.
+    if (ce && !handled) await new Promise((r) => timeout.call(W, r, 0));
+  } finally {
+    if (W.setTimeout === counting) W.setTimeout = timeout;
   }
-  // An editor may put the text in a moment later (Quill 1: 1 ms), so the
-  // field is read after one turn of the page's timers; in a hidden tab
-  // Chrome runs them once a second.
-  if (ce && !handled) await new Promise((r) => setTimeout(r, 30));
+  if (ce && !handled && later) await new Promise((r) => timeout.call(W, r, 30));
   const copies = gained(read());
   // The step is what worked in the chat box this was found in. It names what
   // type --trusted does with a line break, and type's own limit: a doubled

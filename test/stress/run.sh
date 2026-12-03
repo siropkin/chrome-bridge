@@ -1397,6 +1397,23 @@ s_type() {
   "${CLI[@]}" eval "x=paste" "document.getElementById('late').textContent" --profile "$P1" >>"$OUT/type-paste-over.log" 2>&1
   assert_grep "a text put in twice over a selected draft is named too" "$OUT/type-paste-over.log" '^pasted 56 chars into #late — ⚠ the field now holds this text 2 times: '
   assert_grep "and the box holds what the answer says" "$OUT/type-paste-over.log" "^$said$said\$"
+  # P98: a paste into a plain editable box waits for no timer of the page.
+  # This tab is in the background, where Chrome runs a timer of 1 ms or more
+  # once a second: 1.36.56 to 1.36.62 waited for one after every such paste
+  # (half a second at the median, measured; five in a row took about 4 s).
+  # Timed by the server (history), so a slow shell does not count. #q1 above
+  # is the other half: its editor sets a timer, and that one is waited for.
+  : >"$OUT/type-paste-plain.log"
+  for _ in 1 2 3 4 5; do "${CLI[@]}" paste "x=paste" '#plain' --profile "$P1" -- "$said" >>"$OUT/type-paste-plain.log" 2>&1; done
+  "${CLI[@]}" eval "x=paste" "(document.getElementById('plain').textContent.split('$said').length - 1) + ' times, setTimeout ' + (/native code/.test(String(setTimeout)) ? 'is the page\'s own' : 'was left replaced')" --profile "$P1" >>"$OUT/type-paste-plain.log" 2>&1
+  local plain_ms
+  plain_ms=$("${CLI[@]}" history -n 40 2>/dev/null | sed -nE 's/.* paste x=paste .*#plain · ok ([0-9.]+)s$/\1/p' | tail -5 | awk '{ s += $1; n++ } END { printf "%d pastes in %d ms", n, s * 1000 }')
+  echo "$plain_ms" >>"$OUT/type-paste-plain.log"
+  [ "$(grep -c '^pasted 56 chars into #plain$' "$OUT/type-paste-plain.log")" = 5 ] && grep -q "^5 times, setTimeout is the page's own$" "$OUT/type-paste-plain.log" && ok "five pastes into a plain editable box land once each, and the page has its own setTimeout back" || bad "five pastes into a plain editable box land once each, and the page has its own setTimeout back (see out/type-paste-plain.log: $(tail -2 "$OUT/type-paste-plain.log" | tr '\n' ' '))"
+  case "$plain_ms" in
+    "5 pastes in "*) [ "$(echo "$plain_ms" | awk '{ print ($4 < 1500) }')" = 1 ] && ok "and none of them waited for the background tab's slow timer ($plain_ms)" || bad "a paste into a plain editable box waited for the page's timer, which a background tab runs once a second ($plain_ms, wanted under 1500)" ;;
+    *) bad "a paste into a plain editable box: history did not list the five pastes ($plain_ms)" ;;
+  esac
   "${CLI[@]}" close "x=paste" --profile "$P1" >/dev/null 2>&1
   # P97: the caret inside a component's open shadow root (a design system's
   # text field). document.activeElement is the host there, so a paste at the

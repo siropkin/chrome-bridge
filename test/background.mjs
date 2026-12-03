@@ -946,9 +946,12 @@ function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => 
   const el = { tagName: 'DIV', isContentEditable: true, parentElement: null, textContent: held, get innerText() { return this.textContent.toUpperCase(); }, scrollIntoView() {}, focus() {}, contains: (n) => n === el };
   el.dispatchEvent = (ev) => { calls.push(`${ev.constructor.name} ${ev.type} ${ev.clipboardData.constructor.name} ${ev.clipboardData.types}${ev.bubbles && ev.cancelable && ev.composed ? '' : ' (not as a real paste travels)'}`); handler?.(ev, el); return !ev.defaultPrevented; };
   const getSelection = () => (picked ? { rangeCount: 1, anchorNode: el, getRangeAt: () => ({ toString: () => picked }) } : { rangeCount: 0 });
-  el.ownerDocument = { defaultView: { DataTransfer, ClipboardEvent, getSelection }, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
-  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout });
-  return { el, calls, page, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
+  // The page's own setTimeout: its handlers call this one, and every delay asked of it is kept (P98).
+  const timers = [];
+  const view = { DataTransfer, ClipboardEvent, getSelection, setTimeout: (fn, ms) => { timers.push(ms); return setTimeout(fn, ms); } };
+  el.ownerDocument = { defaultView: view, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
+  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, setTimeout: () => { throw new Error('the script waits on the field\'s own window, not on the one it runs in'); } });
+  return { el, calls, page, view, timers, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
 }
 
 test('paste puts the text in once: a handler that put it in itself gets no second insert, cancelled or not, and the event is a real ClipboardEvent with a files list (P94: a chat box held a pasted sentence twice behind "pasted 57 chars")', async () => {
@@ -992,7 +995,7 @@ test('paste puts the text in once: a handler that put it in itself gets no secon
 test('a pasted text the page put in a second time is named, with a step that neither sends nor is refused; one insert between the same letters is not (P94: the answer\'s count is the field\'s)', async () => {
   const said = 'Dinner is at seven.';
   const STEP = (at) => `clear <match> ${at}, then type <match> ${at} --trusted -- <text>, a line at a time (--trusted sends a line break as the Enter key, and a chat box sends on Enter) and 2000 characters at most each time`;
-  const later = (join = '') => (ev, el) => { const text = ev.clipboardData.getData('text/plain'); setTimeout(() => { el.textContent += join + text; }, 0); };
+  const later = (join = '', ms = 0) => (ev, el) => { const text = ev.clipboardData.getData('text/plain'); el.ownerDocument.defaultView.setTimeout(() => { el.textContent += join + text; }, ms); };
   const late = pasteBox(later('\n'));
   assert.equal(await late.paste(said), `pasted 19 chars into #box — ⚠ the field now holds this text 2 times: the page's own paste handler put it in as well. Before you send or save it: ${STEP('#box')}`);
   assert.equal(late.el.textContent, 'Hi. ' + said + '\n' + said);
@@ -1010,6 +1013,45 @@ test('a pasted text the page put in a second time is named, with a step that nei
   const lines = pasteBox((ev, el) => { el.textContent += '​' + ev.clipboardData.getData('text/plain').replace('\n', '\n\n'); });
   assert.equal(await lines.paste('one\ntwo'), 'pasted 7 chars into #box (editor paste handler)');
   assert.equal(lines.calls.length, 1);
+});
+
+test('paste waits for the page\'s timers only when the page set one while the paste ran (P98: in a background tab a timer of 1 ms or more runs once a second, and every paste into an editable box waited for one)', async () => {
+  const said = 'Dinner is at seven.';
+  // A plain box: nothing was left for later, so nothing slow is waited for. A timer of 0 is not slowed.
+  const plain = pasteBox();
+  const mine = plain.view.setTimeout;
+  assert.equal(await plain.paste(said), 'pasted 19 chars into #box');
+  assert.deepEqual(plain.timers, [0], 'one turn of timers that run at once, and no timer of 30 ms');
+  assert.equal(plain.view.setTimeout, mine, 'the page has its own setTimeout back');
+  // A handler that adds the text 1 ms later, as Quill 1 reads its hidden box: that one is waited for, and seen.
+  const slow = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); el.ownerDocument.defaultView.setTimeout(() => { el.textContent += text; }, 1); });
+  assert.match(await slow.paste(said), /^pasted 19 chars into #box — ⚠ the field now holds this text 2 times: /);
+  assert.deepEqual(slow.timers, [1, 0, 30]);
+  assert.equal(slow.el.textContent, 'Hi. ' + said + said);
+  // The same when the timer is set a turn later (after a promise), and when it is set as the bridge's own insert lands (an input listener).
+  const afterPromise = pasteBox((ev, el) => { const text = ev.clipboardData.getData('text/plain'); Promise.resolve().then(() => el.ownerDocument.defaultView.setTimeout(() => { el.textContent += text; }, 5)); });
+  assert.match(await afterPromise.paste(said), /⚠ the field now holds this text 2 times/);
+  const onInput = pasteBox(null, { insert: (el, text) => { el.textContent += text; el.ownerDocument.defaultView.setTimeout(() => { el.textContent += text; }, 2); } });
+  assert.match(await onInput.paste(said), /⚠ the field now holds this text 2 times/);
+  // A handler that took the paste: no wait at all, as before. And a timer set once the paste is over is the page's own business.
+  const took = pasteBox((ev, el) => { el.textContent += ev.clipboardData.getData('text/plain'); el.ownerDocument.defaultView.setTimeout(() => {}, 50); ev.preventDefault(); });
+  assert.equal(await took.paste(said), 'pasted 19 chars into #box (editor paste handler)');
+  assert.deepEqual(took.timers, [50]);
+  took.view.setTimeout(() => {}, 7);
+  assert.deepEqual(took.timers, [50, 7], 'after the paste the page calls its own setTimeout again');
+  // A handler that throws leaves the page its setTimeout too.
+  const throws = pasteBox();
+  const theirs = throws.view.setTimeout;
+  throws.el.dispatchEvent = () => { throw new Error('the page broke'); };
+  await assert.rejects(throws.paste(said), /the page broke/);
+  assert.equal(throws.view.setTimeout, theirs);
+  // An <input> is not waited for at all (its value is set in one step): no timer of any kind.
+  const field = pasteBox();
+  Object.assign(field.el, { tagName: 'INPUT', isContentEditable: false, type: 'text', value: '', selectionStart: 0, selectionEnd: 0, dispatchEvent: () => true });
+  field.page.nativeSet = (el, v) => { el.value = v; };
+  field.page.InputEvent = class {}; field.page.Event = class {};
+  assert.equal(await field.paste(said), 'pasted 19 chars into #box');
+  assert.deepEqual([field.el.value, field.timers], [said, []]);
 });
 
 test('a covered click still refuses, and names the way out when the cover can\'t be closed: the click from the page as a line that reaches the target, then a reload with what it costs (P62, P79: it said querySelector(\'<css>\'), which an agent with an @ref can\'t fill in and which stops at a shadow root and at a frame)', () => {

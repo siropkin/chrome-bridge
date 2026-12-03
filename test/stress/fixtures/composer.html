@@ -36,6 +36,10 @@
        The answer has to say so. -->
   <div id="late" class="ql-editor" contenteditable="true"></div>
 
+  <!-- A plain editable box: no handler of any kind, and nothing set for
+       later. A paste here has nothing to wait for (P98). -->
+  <div id="plain" class="ql-editor" contenteditable="true"></div>
+
   <script>
     (() => {
       const $ = (id) => document.getElementById(id);
