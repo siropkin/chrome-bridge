@@ -269,8 +269,11 @@ const RECHECK_MS = 1000;
 // server read it with Number(), so "9333 ", +9333, 9333.0 and 0x2475 listened
 // on 9333 while every command in the same shell said "is no port number", and
 // 65536 or abc ended it with a RangeError's stack in server.log (P102).
+// Spaces around the value are dropped, and nothing else is: cmd.exe's
+// `set BRIDGE_PORT=9333 && node …` keeps the space before &&, and that line
+// is how a Windows user sets a variable (P103).
 export function portOf(text) {
-  const said = String(text).replace(/[\t\r\n]/g, '');
+  const said = String(text).replace(/[\t\r\n]/g, '').replace(/^ +| +$/g, '');
   const port = /^\d+$/.test(said) ? Number(said) : NaN;
   if (!(port >= 1 && port <= 65535))
     throw new LocalAuthError('badport', `${JSON.stringify(said)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`);

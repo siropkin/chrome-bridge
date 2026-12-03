@@ -2413,16 +2413,17 @@ try {
     }
     // A port that is no port: nothing was asked, so nothing is "not running" or "stopped".
     const noPort = [];
-    for (const [args, port] of [[['health'], '99999'], [['stop'], '99999'], [['start'], '0'], [['tabs'], 'abc'], [['stop'], `${PORT}:8`], [['health'], `${PORT} `]]) noPort.push({ port, ...(await cliRaw(args, null, { BRIDGE_PORT: port })) });
+    for (const [args, port] of [[['health'], '99999'], [['stop'], '99999'], [['start'], '0'], [['tabs'], 'abc'], [['stop'], `${PORT}:8`], [['health'], `93 33`]]) noPort.push({ port, ...(await cliRaw(args, null, { BRIDGE_PORT: port })) });
     // What the URL takes for this port still is this port: leading zeros, a line end behind it (a value out of a file with Windows line ends).
+    // And spaces around it (P103): cmd.exe's `set BRIDGE_PORT=9333 && node …` keeps the one before &&.
     const spelled = [];
-    for (const port of [`000${PORT}`, `${PORT}\r`]) spelled.push(await cliRaw(['health'], null, { BRIDGE_PORT: port }));
+    for (const port of [`000${PORT}`, `${PORT}\r`, `${PORT} `, ` ${PORT} \r`]) spelled.push(await cliRaw(['health'], null, { BRIDGE_PORT: port }));
     assert(
       noPort.every((r) => r.status === 1 && r.stdout === '' && r.stderr.trim() === `ERROR: ${JSON.stringify(r.port)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again`),
-      'a BRIDGE_PORT that is no port number gets its own words from health, stop, start and a command (99999, 0, abc, 9333:8, a space behind it)',
+      'a BRIDGE_PORT that is no port number gets its own words from health, stop, start and a command (99999, 0, abc, 9333:8, a space inside it)',
       noPort.map((r) => r.status + ' ' + r.stdout + r.stderr).join(' | ')
     );
-    assert(spelled.every((r) => r.stdout.startsWith('{"ok":true')), 'a BRIDGE_PORT the URL reads as this port (leading zeros, a line end behind it) reaches the server as before', spelled.map((r) => r.stdout + r.stderr).join(' | '));
+    assert(spelled.every((r) => r.stdout.startsWith('{"ok":true')), 'a BRIDGE_PORT the URL reads as this port (leading zeros, a line end behind it), or with spaces around it as cmd.exe leaves them, reaches the server', spelled.map((r) => r.stdout + r.stderr).join(' | '));
     // P102: the server reads BRIDGE_PORT as the CLI does. It read it with
     // Number(): a space behind the port, +, .0 and hex all listened on the port
     // while every command in the same shell said "is no port number", and
@@ -2440,13 +2441,29 @@ try {
       });
     const own = await freePort();
     const served = [];
-    for (const port of ['abc', '65536', '0', `${own} `, `+${own}`, `${own}.0`, `0x${own.toString(16)}`, `000${own}`, `${own}\r`]) served.push(await serve(port));
+    for (const port of ['abc', '65536', '0', `+${own}`, `${own}.0`, `0x${own.toString(16)}`, `000${own}`, `${own}\r`, `${own} `, ` ${own}`]) served.push(await serve(port));
     assert(
-      served.slice(0, 7).every((r) => r.status === 1 && r.out === '' && r.err === `[bridge] this server did not start: ${JSON.stringify(r.port)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again\n`),
-      'server: a BRIDGE_PORT the CLI calls no port number ends the server with the same words and no stack (abc, 65536, 0, a space behind it, +, .0, hex) — it listened on the last four',
-      served.slice(0, 7).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n')
+      served.slice(0, 6).every((r) => r.status === 1 && r.out === '' && r.err === `[bridge] this server did not start: ${JSON.stringify(r.port)} is no port number (a port is 1 to 65535), so no bridge server was asked. Next: set BRIDGE_PORT to the bridge server's port, or unset it for 9333, then run the command again\n`),
+      'server: a BRIDGE_PORT the CLI calls no port number ends the server with the same words and no stack (abc, 65536, 0, +, .0, hex) — it listened on the last three',
+      served.slice(0, 6).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n')
     );
-    assert(served.slice(7).every((r) => r.out.includes(`[bridge] ws + control on 127.0.0.1:${own}\n`)), 'server: a BRIDGE_PORT the CLI reads as a port (leading zeros, a line end behind it) is listened on, under its number', served.slice(7).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n'));
+    assert(served.slice(6).every((r) => r.out.includes(`[bridge] ws + control on 127.0.0.1:${own}\n`)), 'server: a BRIDGE_PORT the CLI reads as a port (leading zeros, a line end behind it, a space on either side) is listened on, under its number', served.slice(6).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n'));
+    // P103: a port this account may not listen on. The server ended with a
+    // stack (listen EACCES) and `start` said "server did not come up in 5s"
+    // after its 5 s. One line from the server, and `start` relays it at once.
+    // Only where port 1 is such a port: not on Windows, not as root, not in a
+    // container that lets every account have the low ports.
+    const mayNot = await new Promise((r) => {
+      const probe = net.createServer();
+      probe.once('error', (e) => r(e.code === 'EACCES')).listen(1, '127.0.0.1', () => probe.close(() => r(false)));
+    });
+    if (mayNot) {
+      const low = await serve('1');
+      const lowStart = await run(`${ROOT}/cli.mjs`, ['start'], 1);
+      const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1 (the system said EACCES). Next: set BRIDGE_PORT to a port from 1024 to 65535, or unset it for 9333, then run node ${CLI} start\n`;
+      assert(low.status === 1 && low.out === '' && low.err === `[bridge] ${lowWords('this server')}`, 'server: a port this account may not listen on (1) ends the server with one line and the step, no stack', `exit ${low.status}: ${low.out}${low.err.slice(0, 400)}`);
+      assert(lowStart.status === 1 && lowStart.stdout === '' && lowStart.stderr === `ERROR: ${lowWords('the server')}` && lowStart.ms < 4500, 'start: a server that gives up is relayed at once, in the server\'s words — not "did not come up in 5s" after the 5 s', `${lowStart.ms} ms, exit ${lowStart.status}: ${lowStart.stdout}${lowStart.stderr}`);
+    }
     // The setup texts tell their reader to look for "Next: see who holds the
     // port …" at the end of a refusal: every sentence that names that step
     // leads to it so (the one for a key other users can read did not). And

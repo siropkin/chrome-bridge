@@ -719,16 +719,28 @@ async function runCommand(cmdName, args) {
       const logPath = fileURLToPath(new URL('./server.log', import.meta.url));
       // (size cap lives in server.mjs — it runs on every start path, not just this one)
       const log = fs.openSync(logPath, 'a');
+      const logFrom = fs.fstatSync(log).size;
       const child = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
         detached: true,
         windowsHide: true, // else Windows gives the detached server its own console — closing it kills the server
         stdio: ['ignore', log, log],
       });
       child.unref();
+      // A server that gives up says why in one line and exits: that line is
+      // relayed at once (P103: a port this account may not listen on waited
+      // the 5 s below and then named the log). One more look first: a server
+      // that lost a race for the port to this user's other one is "started".
+      let gaveUp = false;
+      child.once('exit', () => (gaveUp = true));
       let health = null;
       for (let i = 0; i < 20 && !health; i++) {
-        await new Promise((r) => setTimeout(r, 250));
+        if (!gaveUp) await new Promise((r) => setTimeout(r, 250));
         health = await provenHealth();
+        if (gaveUp && !health) {
+          const written = fs.readFileSync(logPath);
+          const said = /^\[bridge\] (.*this server did not start: .*)$/m.exec(written.subarray(written.length >= logFrom ? logFrom : 0).toString())?.[1]; // the server empties a log over 5 MB as it starts
+          fail(said ? said.replace('this server did not start', 'the server did not start') : 'server did not come up (it exited) — check ' + logPath);
+        }
       }
       if (!health) fail('server did not come up in 5s — check ' + logPath);
       // The server accepts HTTP before the MV3 worker observes its socket's

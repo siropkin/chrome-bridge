@@ -1058,7 +1058,14 @@ server.on('upgrade', (req, socket) => {
 // asked the way every command asks (the signed check): the line said "another
 // bridge server owns it (use the running one, or: … stop)", a guess, and a
 // stop that a program which can't make the proof is refused (P85).
+// A port this account may not listen on (below 1024 on most systems; on
+// macOS 127.0.0.1:1 is one) was a stack in server.log, and `start` waited its
+// 5 s for it (P103). One line, which `start` relays.
 server.on('error', (e) => {
+  if (e?.code === 'EACCES') {
+    console.error(`[bridge] this server did not start: this account may not listen on 127.0.0.1:${PORT} (the system said EACCES). Next: ${PORT === 9333 ? 'allow this account to listen there (the extension connects to 9333 only)' : 'set BRIDGE_PORT to a port from 1024 to 65535, or unset it for 9333'}, then run node ${CLI} start`);
+    process.exit(1);
+  }
   if (e?.code !== 'EADDRINUSE') throw e;
   bridgeFetch(`http://127.0.0.1:${PORT}`, '/health')
     .then(
