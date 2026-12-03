@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDiagnostics } from './diagnostics.mjs';
 import { driftWarnings } from './drift.mjs';
-import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
+import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, otherPort, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
@@ -67,7 +67,7 @@ const SEAT_ID = /^[A-Za-z0-9-]{1,64}$/;
 // need a request signed with this OS user's key — 127.0.0.1 is reachable by
 // every user on the computer. Fail at boot, not on the first command, when the
 // key folder can't be used.
-const auth = createGuard();
+const auth = createGuard(undefined, PORT);
 const REPO_DIR = fileURLToPath(new URL('.', import.meta.url)).replace(/[\\/]$/, '');
 try {
   ensureKey();
@@ -709,15 +709,16 @@ const server = http.createServer((req, res) => {
       return;
     }
     let challenge;
+    const cn = new URL(req.url, 'http://x').searchParams.get('c');
     try {
-      challenge = auth.challenge(new URL(req.url, 'http://x').searchParams.get('c'));
+      challenge = auth.challenge(cn);
     } catch (e) {
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: `can't use the local key folder ${stateDir()}: ${e.message}` }));
       return;
     }
     res.writeHead(challenge ? 200 : 400, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(challenge || { ok: false, error: 'c must be a 16-64 character base64url nonce' }));
+    res.end(JSON.stringify(challenge || { ok: false, error: otherPort(cn, PORT) ? `c names another port than the one this server listens on (${PORT}): the request was passed on from there, so no proof is given` : 'c must be a 16-64 character base64url nonce' }));
     return;
   }
   if (req.method === 'POST' && (req.url === '/cmd' || req.url === '/diagnostics')) {
@@ -877,6 +878,13 @@ server.on('upgrade', (req, socket) => {
   const cn = u.searchParams.get('c');
   if ((v !== null && !SEAT_VERSION.test(v)) || (name !== null && !SEAT_NAME.test(name)) || id === null || !SEAT_ID.test(id) || cn === null || !isNonce(cn)) {
     console.log(`[bridge] seat refused — malformed handshake (v, name, id or c)`);
+    socket.destroy();
+    return;
+  }
+  // A nonce that names another port was passed on by a program there: no proof
+  // for it (localauth.mjs, portNonce), here as on /auth.
+  if (otherPort(cn, PORT)) {
+    console.log(`[bridge] seat refused — the handshake was made on another port than this server's (${PORT}) and passed on id=${id}`);
     socket.destroy();
     return;
   }

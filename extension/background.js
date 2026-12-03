@@ -183,7 +183,9 @@ addLink({
     if (why) setLocalAuth('no-key', why);
     // ?v= lets `cli health` catch a stale extension after git pull; ?id= names
     // which profile holds the seat in the server log and /health; ?c= is our
-    // nonce for the server's proof.
+    // nonce for the server's proof. It names the port we dial: this user's
+    // server on another port gives no proof for it, so a program on our port
+    // can't fetch one there and pass it on (localauth.mjs, portNonce).
     return (
       this.url +
       '?v=' +
@@ -196,6 +198,8 @@ addLink({
       (boot ? '&boot=' + boot : '') +
       '&c=' +
       b64u(crypto.getRandomValues(new Uint8Array(18))) +
+      '-port-' +
+      new URL(this.url).port +
       (why ? '&nokey=' + why : '')
     );
   },

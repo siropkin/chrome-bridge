@@ -2138,7 +2138,9 @@ test('links: boot dials local with its handshake query, journal queues until ope
   const h = linksHarness();
   await h.flush();
   assert.equal(h.sockets.length, 1);
-  assert.match(h.sockets[0].url, /^ws:\/\/127\.0\.0\.1:9333\/ws\?v=9\.9\.9&id=pid&name=oak&install=dev&boot=123&c=[A-Za-z0-9_-]{24}$/);
+  // The nonce names the port the worker dials (P95), and stays one a server from before answers (its NONCE_RE).
+  assert.match(h.sockets[0].url, /^ws:\/\/127\.0\.0\.1:9333\/ws\?v=9\.9\.9&id=pid&name=oak&install=dev&boot=123&c=[A-Za-z0-9_-]{24}-port-9333$/);
+  assert.match(new URL(h.sockets[0].url).searchParams.get('c'), /^[A-Za-z0-9_-]{16,64}$/);
   h.context.journal('boot', null, 'v9.9.9');
   assert.deepEqual(h.sockets[0].sent, [], 'not open yet — queued, not lost');
   await h.sockets[0].open();
@@ -2413,6 +2415,31 @@ test('local auth: the server proves itself first, then we prove back; nothing is
   s3.open(false);
   await s3.recv({ type: 'diagnostics-result', requestId: 'req-1', ok: true, result: { v: '9.9.9', repo: '/tmp/planted/' } });
   assert.equal(await Promise.race([waiting, soon()]), 'still waiting');
+});
+
+// P95: the nonce names the port the worker dials. A server from before reads
+// it as any nonce and proves it as it is: that pair must keep linking.
+test('local auth: the nonce names the dialed port; a server from before still links, and a proof made for the nonce without its port does not', async () => {
+  const h = linksHarness();
+  await h.flush();
+  const ws = h.sockets[0];
+  ws.open(false);
+  const cn = new URL(ws.url).searchParams.get('c');
+  assert.match(cn, /^[A-Za-z0-9_-]{24}-port-9333$/);
+  const s = nonce();
+  await ws.recv({ type: 'auth', s, p: mac(LOCAL_KEY, 'server', cn.slice(0, 24), s) });
+  assert.equal(ws.auth, undefined, 'the port is part of what the proof covers');
+  assert.equal(h.context.localAuthState().state, 'unverified');
+  const h2 = linksHarness();
+  await h2.flush();
+  const old = h2.sockets[0];
+  old.open(false);
+  const cn2 = new URL(old.url).searchParams.get('c');
+  assert.match(cn2, /^[A-Za-z0-9_-]{16,64}$/, 'the shape every released server takes for a nonce');
+  const s2 = nonce();
+  await old.recv({ type: 'auth', s: s2, p: mac(LOCAL_KEY, 'server', cn2, s2) }); // all a server from before does
+  assert.equal(old.auth.m, mac(LOCAL_KEY, 'extension', s2, cn2));
+  assert.equal(h2.context.linkOpen('local'), true);
 });
 
 test('local auth: a server that can\'t prove the key gets nothing, runs nothing, and is retried on a slow backoff (impostor on the port)', async () => {

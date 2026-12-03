@@ -11,6 +11,10 @@
 //
 // Request (what bridgeFetch does; a raw HTTP client must do the same):
 //   1. GET /auth?c=<client nonce>  →  {"s": <server nonce>, "p": H("server", c, s)}
+//      c = <24 random base64url characters>-port-<the port the client dials>.
+//      A server proves itself for a nonce that names a port only when that is
+//      the port it listens on, so a proof can't be fetched from this user's
+//      server on one port and shown on another (see portNonce below).
 //   2. Check p BEFORE sending anything else: a program that can't produce it
 //      isn't this user's server, and the command must not reach it.
 //   3. Send the request with  x-bridge-auth: <s>.<H("cli", s, "<METHOD> <path>", sha256(body))>
@@ -21,7 +25,7 @@
 // Extension (/ws?…&c=<client nonce>): the server's first frame is
 //   {"type":"auth","s":<server nonce>,"p":H("server", c, s)}
 // and the extension checks p, then answers {"type":"auth","m":H("extension", s, c)};
-// only then does it get a seat. It reads the key through Chrome native
+// only then does it get a seat. Its nonce names the port too. It reads the key through Chrome native
 // messaging (nativehost.mjs). Without a key it dials once with &nokey=<why>
 // (the server re-registers its helper) and is refused.
 import crypto from 'node:crypto';
@@ -94,6 +98,26 @@ export const mac = (key, ...parts) => crypto.createHmac('sha256', Buffer.from(ke
 const MAC_RE = /^[A-Za-z0-9_-]{43}$/;
 export const same = (a, b) => typeof a === 'string' && typeof b === 'string' && MAC_RE.test(a) && MAC_RE.test(b) && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const isNonce = (c) => typeof c === 'string' && NONCE_RE.test(c);
+// The proof names the port it was asked on (P95). A program on one port could
+// pass /auth on to this user's server on another, show the answer as its own
+// and then say anything: the proof covered the nonce only. The port is part of
+// the client's nonce, not of the MAC, because of the peers from before: a
+// server from before reads the nonce as it read every nonce and proves itself,
+// and a client from before sends 24 characters, which never read as a port
+// here (the pattern needs 30), and is answered as before. A second MAC with
+// the port in it could not do both: a client that still took the old one from
+// an old server would take it from a program that asks a new server for it.
+// What stays open, and can't be closed from the client: a client from before,
+// and a new one while this user's server on the other port is from before.
+// Whatever follows the last -port- is the port's name, and it must be this
+// server's number: with digits only there, a port spelled 019521 (which dials
+// 19521) read as a nonce from before, and was proven on every port (review).
+const PORT_NONCE_RE = /^[A-Za-z0-9_-]{24,}-port-(.*)$/;
+export const portNonce = (port) => `${nonce()}-port-${port}`;
+export const otherPort = (c, port) => {
+  const m = typeof c === 'string' && PORT_NONCE_RE.exec(c);
+  return !!m && Number(m[1]) !== Number(port);
+};
 
 // Owner and mode of one path: null when missing; throws when another OS user
 // owns it (nothing here can repair that).
@@ -142,12 +166,13 @@ export function readKey(dir = stateDir(), port = 9333) {
 }
 
 // Server side: issue single-use challenges and check signed requests.
-export function createGuard(dir = stateDir()) {
+// port: the one this server listens on. Without it no nonce that names a port is answered.
+export function createGuard(dir = stateDir(), port) {
   const pending = new Map(); // server nonce → { key, exp }
   return {
-    // null for a malformed client nonce (→ 400)
+    // null for a malformed client nonce, and for one that was asked on another port (→ 400)
     challenge(cn) {
-      if (typeof cn !== 'string' || !NONCE_RE.test(cn)) return null;
+      if (typeof cn !== 'string' || !NONCE_RE.test(cn) || otherPort(cn, port)) return null;
       // Re-read every time: a key deleted under a running server comes back,
       // and a rotated one is used from the next request on.
       const key = ensureKey(dir);
@@ -224,9 +249,11 @@ const HANGUP_PAUSE_MS = 150;
 // reason: a server that left refuses it, a program that never answers does not.
 const RECHECK_MS = 1000;
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
-  const cn = nonce();
   const where = base.replace(/^https?:\/\//, '');
   const port = where.split(':')[1] || 9333;
+  // The number, as the server reads its own: the URL drops a tab or a line end
+  // from the value, and the nonce would keep it.
+  const cn = portNonce(Number(port));
   const next = `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`;
   let a;
   for (let hangups = 0, ms = AUTH_TIMEOUT_MS; ; ) {

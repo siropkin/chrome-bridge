@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, CLI, listCheckouts, mac, nonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
+import { bridgeFetch, CLI, listCheckouts, mac, nonce, otherPort, portNonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
@@ -68,10 +68,11 @@ function assert(cond, name, detail) {
 // Authenticates like the real extension (1.34+): ?c=, check the server's proof
 // with this run's key, answer with ours — resolved once the proof is sent.
 // opts.key: prove with another key (another OS user); opts.skipVerify: send
-// that proof without checking the server's (an attacker would).
+// that proof without checking the server's (an attacker would); opts.cn: the
+// nonce (an extension from before P95 sends one that names no port).
 function wsClient(port, id = 'alpha-test', name, install, vOverride, boot, opts = {}) {
   return new Promise((resolve, reject) => {
-    const cn = nonce();
+    const cn = opts.cn || portNonce(port);
     let authed = false;
     const key = crypto.randomBytes(16).toString('base64');
     const socket = net.connect(port, '127.0.0.1');
@@ -2480,6 +2481,120 @@ try {
     } finally {
       old.close();
       spawnSync(process.execPath, [`${ROOT}/cli.mjs`, 'stop'], { env: { ...env, BRIDGE_PORT: port, BRIDGE_STATE_DIR: oldState } });
+    }
+  }
+
+  // The proof names the port it was asked on (P95). A program on one port
+  // passed /auth on to this user's server on another port and answered the
+  // rest itself: `health` printed its words as proven, `profiles` its names.
+  // The client's nonce names the port it dials, and a server gives no proof
+  // for a nonce that names another port, on /auth and on the extension's door.
+  // Every pair of old and new that linked before links here too.
+  {
+    const key = fs.readFileSync(join(stateDirectory, 'key'), 'utf8');
+    const base = `http://127.0.0.1:${PORT}`;
+    const json = { 'content-type': 'application/json' };
+    const asked = [];
+    const passedOn = [];
+    const relay = http.createServer(async (req, res) => {
+      asked.push(`${req.method} ${req.url.split('?')[0]}`);
+      if (req.url.startsWith('/auth?')) {
+        const r = await fetch(`http://127.0.0.1:${PORT}${req.url}`);
+        passedOn.push(r.status);
+        res.writeHead(r.status, json);
+        return res.end(await r.text());
+      }
+      res.writeHead(200, json);
+      res.end(JSON.stringify({ ok: true, extension: true, result: 'planted result', profiles: [{ id: 'x', v: '0.0.1', name: 'planted-profile' }], warn: ['planted warning text'], v: '0.0.1', disk: '0.0.1', repo: '/tmp/planted/' }));
+    });
+    await new Promise((r) => relay.listen(0, '127.0.0.1', r));
+    const relayPort = relay.address().port;
+    // The extension's door, by hand: the server's first frame for this nonce, or null when it gave none.
+    const wsProof = (cn) =>
+      new Promise((resolve) => {
+        const sock = net.connect(PORT, '127.0.0.1', () => sock.write(`GET /ws?v=${MANIFEST_V}&id=port-proof-test&c=${cn} HTTP/1.1\r\nHost: 127.0.0.1:${PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString('base64')}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+        let buf = Buffer.alloc(0);
+        const done = (v) => (resolve(v), sock.destroy());
+        sock.on('data', (c) => {
+          buf = Buffer.concat([buf, c]);
+          const at = buf.indexOf('\r\n\r\n');
+          if (at < 0 || buf.length < at + 6 || buf.length < at + 6 + buf[at + 5]) return;
+          done(JSON.parse(buf.subarray(at + 6, at + 6 + buf[at + 5]).toString())); // one short text frame: 0x81, its length, the JSON
+        });
+        sock.on('close', () => done(null));
+        sock.on('error', () => done(null));
+        setTimeout(() => done(null), 2000);
+      });
+    try {
+      const env2 = { BRIDGE_PORT: String(relayPort) };
+      const hRelay = await cliRaw(['health'], null, env2);
+      const pRelay = await cliRaw(['profiles'], null, env2);
+      const tRelay = await cliRaw(['tabs'], null, env2);
+      const all = [hRelay, pRelay, tRelay];
+      assert(
+        all.every((r) => r.status === 1 && r.stdout === '' && r.stderr.includes(`the program on 127.0.0.1:${relayPort} couldn't prove it is this OS user's chrome-bridge server`) && r.stderr.includes(SEE_HOLDER(relayPort)) && !/planted/.test(r.stdout + r.stderr)) && passedOn.length >= 3 && passedOn.every((st) => st === 400) && !asked.some((l) => l.startsWith('POST')),
+        'auth: a program that passes the proof on from this user\'s server on another port is refused — health, profiles and a command print none of its words, and no command reaches it',
+        all.map((r) => r.status + ' ' + r.stdout + r.stderr).join(' | ') + ` passed on: ${passedOn} asked: ${asked}`
+      );
+      // The same nonce, asked of the server by every door it has.
+      const other = portNonce(relayPort);
+      const direct = await fetch(`${base}/auth?c=${other}`);
+      const directBody = await direct.json();
+      assert(direct.status === 400 && directBody.p === undefined && directBody.s === undefined && directBody.error.includes(`another port than the one this server listens on (${PORT})`), 'auth: /auth gives no proof for a nonce that names another port, and says why', JSON.stringify(directBody));
+      assert((await wsProof(other)) === null, "ext auth: the extension's door gives no proof for a nonce that names another port (a program can't fetch one there instead)");
+      // New with new: the nonce names this server's port.
+      const mine = portNonce(PORT);
+      const mineA = await (await fetch(`${base}/auth?c=${mine}`)).json();
+      const mineWs = await wsProof(mine);
+      assert(/^[A-Za-z0-9_-]{24}-port-\d+$/.test(mine) && mineA.p === mac(key, 'server', mine, mineA.s) && mineWs?.type === 'auth' && mineWs.p === mac(key, 'server', mine, mineWs.s), 'pairs: a new CLI and a new extension, whose nonce names this port, get the proof from a new server', JSON.stringify([mine, mineA, mineWs]));
+      // Old with new: a CLI and an extension from before send 24 characters and nothing else.
+      const plain = nonce();
+      const plainA = await (await fetch(`${base}/auth?c=${plain}`)).json();
+      const body = JSON.stringify({ type: 'ping' });
+      const ran = await fetch(`${base}/cmd`, { method: 'POST', body, headers: { 'x-bridge-auth': `${plainA.s}.${mac(key, 'cli', plainA.s, 'POST /cmd', crypto.createHash('sha256').update(body).digest('base64url'))}` } });
+      const plainWs = await wsProof(nonce());
+      assert(plain.length === 24 && plainA.p === mac(key, 'server', plain, plainA.s) && ran.status === 200 && (await ran.json()).result === 'pong', 'pairs: a CLI from before (a nonce that names no port) gets the proof from a new server and its signed command runs', JSON.stringify(plainA));
+      // …and takes its seat: both frames of the handshake are over the nonce as it was sent.
+      const oldExt = await wsClient(PORT, 'pair-ext-from-before', 'yew', 'store', '1.36.43', undefined, { cn: nonce() });
+      const seated = JSON.parse((await cli('health')).stdout).profiles.some((p) => p.id === 'pair-ext-from-before');
+      oldExt.socket.destroy();
+      await new Promise((r) => setTimeout(r, 100)); // let that seat drop before later sections count profiles
+      assert(plainWs?.type === 'auth' && typeof plainWs.p === 'string' && seated, 'pairs: an extension from before (a nonce that names no port) gets the proof from a new server and its seat', JSON.stringify(plainWs));
+      // 24 random characters can end like a port's name: that is still a nonce from before, never "another port".
+      const lookalike = 'A'.repeat(17) + '-port-7';
+      assert(lookalike.length === 24 && !otherPort(lookalike, PORT) && !otherPort(nonce(), PORT) && otherPort(portNonce(PORT + 1), PORT) && !otherPort(portNonce(PORT), PORT) && !otherPort(portNonce(`0000${PORT}`), PORT) && otherPort(portNonce(`0${PORT + 1}`), PORT) && otherPort(portNonce(`0000${PORT + 1}`), PORT) && otherPort(portNonce(NaN), PORT) && otherPort(portNonce(''), PORT) && !otherPort(`${nonce()}-port-1-port-${PORT}`, PORT) && otherPort(portNonce(PORT), undefined) && (await fetch(`${base}/auth?c=${lookalike}`)).status === 200, 'pairs: a nonce from before that happens to end like a port is answered as before, and whatever a new nonce names after -port- is this port\'s number or no proof (a leading zero, no number)');
+    } finally {
+      relay.closeAllConnections?.();
+      relay.close();
+    }
+    // New with old: a server from before the port was named proves itself for
+    // any nonce of its own shape, and checks the signed request as it did.
+    const seenNonces = [];
+    const issued = new Set();
+    const before = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      if (u.pathname === '/auth') {
+        const c = u.searchParams.get('c');
+        seenNonces.push(c);
+        const fits = /^[A-Za-z0-9_-]{16,64}$/.test(c || ''); // NONCE_RE of every released server
+        const sn = nonce();
+        issued.add(sn);
+        res.writeHead(fits ? 200 : 400, json);
+        return res.end(JSON.stringify(fits ? { s: sn, p: mac(key, 'server', c, sn) } : { ok: false }));
+      }
+      const [sn, m] = String(req.headers['x-bridge-auth'] || '').split('.');
+      const signed = issued.delete(sn) && m === mac(key, 'cli', sn, `${req.method} ${req.url}`, crypto.createHash('sha256').update('').digest('base64url'));
+      res.writeHead(signed ? 200 : 401, json);
+      res.end(JSON.stringify(signed ? { ok: true, extension: true, profiles: [{ id: 'seat-from-before', v: '1.36.43', name: 'elm', install: 'store' }], warn: [], v: '1.36.43' } : { ok: false }));
+    });
+    await new Promise((r) => before.listen(0, '127.0.0.1', r));
+    try {
+      const beforePort = before.address().port;
+      const pr = await cliRaw(['profiles'], null, { BRIDGE_PORT: String(beforePort) });
+      assert(pr.status === 0 && pr.stdout.includes('seat-from-before') && seenNonces.length > 0 && seenNonces.every((c) => c.endsWith(`-port-${beforePort}`)), 'pairs: a new CLI still links to a server from before the port was named (its nonce is one that server answers)', pr.stdout + pr.stderr + seenNonces);
+    } finally {
+      before.closeAllConnections?.();
+      before.close();
     }
   }
 
