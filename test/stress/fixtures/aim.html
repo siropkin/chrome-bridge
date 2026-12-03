@@ -55,12 +55,14 @@
     // The page moves between aiming and the click: once armed, the next time the
     // bridge's cursor appears (it is drawn when the point is read) a block grows
     // above #late — what an image that finishes loading does, made repeatable.
+    // armShift('always'): at every aim, a page that never stops moving.
     let armed = false;
-    window.armShift = () => { armed = true; return 'armed'; };
+    window.armShift = (how = true) => { armed = how; return 'armed'; };
     new MutationObserver((ms) => {
       if (!armed || !ms.some((m) => [...m.addedNodes].some((n) => n.id === 'bridge-cursor'))) return;
-      armed = false;
-      document.getElementById('shift').style.height = '300px';
+      if (armed !== 'always') armed = false;
+      const shift = document.getElementById('shift');
+      shift.style.height = shift.offsetHeight + 300 + 'px';
     }).observe(document.documentElement, { childList: true, subtree: true });
   </script>
 </body>

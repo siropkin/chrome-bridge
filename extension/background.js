@@ -5247,10 +5247,10 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
     let typing = false; // this command set the page's __bridgeTyping flag
     try {
       if (msg.type === 'click') {
-        const p = await point(msg.target, true, true);
+        let p = await point(msg.target, true, true);
         if (!p.inBanner) suppression = await removeBannerForCapture(tab.id);
         const m0 = await runEval(tab.id, MODAL_COUNT_SRC).catch(() => 0);
-        await point(msg.target, true, false, p); // throws when the page moved since p was read
+        p = await aimedStill(p, (again) => point(msg.target, true, false, again)); // throws when the page keeps moving
         await noFrame();
         beforeDispatch();
         await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl);
@@ -5342,6 +5342,33 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
     }
   });
   return res;
+}
+
+// The second look, right before a click is sent, and what follows when the
+// page moved since the point was read: a moment's wait and a new aim, three
+// times at most, then the second look's own refusal. One move is common and
+// is not the page's doing. Chrome's "started debugging this browser" bar
+// comes in with the first debugger session after a pause (it stays up about
+// 5 s behind the last one) and makes the page 56 px shorter over about
+// 120 ms, so whatever is fixed to the bottom of the page moves up under a
+// click that is on its way (P105: measured on Chrome 158, macOS, where the
+// click was sent 1 to 3 ms after its aim and the bar began to move 10 to
+// 20 ms later; on CI's slower machine the bar came between the two looks,
+// and the click on the pill's ⏏ was refused). Waiting for the bar itself was
+// tried and dropped: the page sees it only as resize events, and with the
+// computer busy their steps were far enough apart to read as "the bar is in".
+// look(): the first look again, with no ripple. look(p): the second look.
+async function aimedStill(p, look) {
+  for (let again = 0; ; again++) {
+    try {
+      await look(p);
+      return p;
+    } catch (e) {
+      if (again === 3 || !String(e?.message || e).includes('the page moved under ')) throw e;
+      await new Promise((r) => setTimeout(r, 100));
+      p = await look();
+    }
+  }
 }
 
 // Key press on the focused element (or a target). Synthetic keys are untrusted:
@@ -6996,9 +7023,10 @@ async function cmdUpload(tab, msg) {
         await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: true });
         let chooserTimer;
         try {
-          const point = JSON.parse(await runEval(tab.id, trustedPointSrc(msg.target, true, false)));
+          const look = (again) => runEval(tab.id, trustedPointSrc(msg.target, true, false, again)).then((s) => JSON.parse(s));
+          let point = await look();
           if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
-          await runEval(tab.id, trustedPointSrc(msg.target, true, false, point)); // throws when the page moved since the point was read
+          point = await aimedStill(point, look); // throws when the page keeps moving
           await refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_CHOOSER);
           beforeDispatch();
           const opened = new Promise((resolve, reject) => {

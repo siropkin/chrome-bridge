@@ -1,0 +1,22 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress bottom</title>
+</head>
+<body>
+  <h1>A button fixed to the bottom of the page (P105)</h1>
+  <p>Chrome's "started debugging this browser" bar makes the page shorter as it comes in, and
+     what is fixed to the bottom moves up with it. Every resize, and the click, are written
+     down with the page's height, so a click that was sent before the bar was in shows as
+     a resize after it. The click also says how much shorter the page is than it has been.</p>
+  <button id="b" style="position: fixed; right: 24px; bottom: 24px; padding: 8px 16px">Bottom</button>
+  <script>
+    window.log = [];
+    let tallest = innerHeight;
+    const at = (what) => log.push(what + ' h=' + innerHeight);
+    addEventListener('resize', () => { tallest = Math.max(tallest, innerHeight); at('resize'); });
+    document.getElementById('b').addEventListener('click', (e) => log.push('click trusted=' + e.isTrusted + ' h=' + innerHeight + ' shorter=' + (tallest - innerHeight)));
+  </script>
+</body>
+</html>

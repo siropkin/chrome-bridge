@@ -1506,6 +1506,22 @@ s_trusted() {
   "${CLI[@]}" mark "$E" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" tabs "$E" --profile "$P1" | grep -q '"driven":true' && ok "mark re-claims a ⏏-released tab deliberately" || bad "mark did not re-claim"
   "${CLI[@]}" close "$E" --profile "$P1" >/dev/null 2>&1
+  # P105: Chrome's debugging bar comes in with the first debugger session
+  # after a pause (it stays 5 s behind the last one) and makes the page 56 px
+  # shorter, so a button fixed to the bottom moves up while a click is on its
+  # way: CI's click on the pill's ⏏ above was refused for it, twice. The real
+  # bar only comes where the tab is really in front (CI, STRESS_ACTIVATE=1):
+  # under emulate focus the session, and the bar, are there before the click.
+  # The fixture writes down every resize and the click (out/trusted-bar.log).
+  local BT="bottom.html?x=bar"
+  "${CLI[@]}" open "$FX/$BT" --profile "$P1" >/dev/null 2>&1
+  [ -n "$FRONT_REAL" ] && sleep 6
+  front "$BT" --profile "$P1"
+  "${CLI[@]}" click "$BT" '#b' --trusted --profile "$P1" >"$OUT/trusted-bar.log" 2>&1
+  sleep 0.5
+  "${CLI[@]}" eval "$BT" "log.join(' | ')" --profile "$P1" >>"$OUT/trusted-bar.log" 2>&1
+  assert_grep "a trusted click lands on a button fixed to the bottom while Chrome's debugging bar comes in" "$OUT/trusted-bar.log" '(^|\| )click trusted=true h=[0-9]+ shorter=[0-9]+( |$)'
+  "${CLI[@]}" close "$BT" --profile "$P1" >/dev/null 2>&1
   # #51: the trusted path names a modal the click opened, same as synthetic.
   "${CLI[@]}" open "$FX/modal.html?x=trusted" --profile "$P1" >/dev/null 2>&1
   front "modal.html?x=trusted" --profile "$P1"
@@ -1602,13 +1618,20 @@ s_trusted() {
   [ "$(aim_st)" = far ] && ok "smooth-scrolling page: the trusted click lands on a target far below" || bad "smooth-scrolling page: the trusted click lands on a target far below (status: $(aim_st))"
   "${CLI[@]}" click "$A" '#inner-far' --trusted --profile "$P1" >/dev/null 2>&1
   [ "$(aim_st)" = inner-far ] && ok "smooth inner scroller: the trusted click lands" || bad "smooth inner scroller: the trusted click lands (status: $(aim_st))"
-  # the page moves between aiming and the click (the fixture grows a block
-  # above the target when the cursor is drawn): refused, never a silent miss
+  # the page moves once between aiming and the click (the fixture grows a
+  # block above the target when the cursor is drawn): aimed again, and the
+  # click lands. It was refused with "run the command again" (P105: Chrome's
+  # own debugging bar moves the page so, as it comes in).
   "${CLI[@]}" eval "$A" 'armShift()' --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >"$L" 2>&1 && bad "trusted click on a target that moved must fail" || true
-  assert_grep "the page moved after aiming: refused, and says to run it again" "$L" 'the page moved under #late .*nothing was clicked'
-  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >/dev/null 2>&1
-  [ "$(aim_st)" = late ] && ok "the same trusted click lands on the second try" || bad "the same trusted click lands on the second try (status: $(aim_st))"
+  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >"$L" 2>&1
+  assert_grep "the page moved once after aiming: the click is aimed again" "$L" '^clicked #late \(trusted\)'
+  [ "$(aim_st)" = late ] && ok "and lands on the target" || bad "and lands on the target (status: $(aim_st))"
+  # a page that moves at every aim: refused, never a silent miss
+  "${CLI[@]}" eval "$A" "set('none'); armShift('always')" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$A" '#late' --trusted --profile "$P1" >"$L" 2>&1 && bad "trusted click on a target that keeps moving must fail" || true
+  "${CLI[@]}" eval "$A" 'armShift(false)' --profile "$P1" >/dev/null 2>&1
+  assert_grep "a page that keeps moving: refused, and says to run it again" "$L" 'the page moved under #late .*nothing was clicked'
+  [ "$(aim_st)" = none ] && ok "and nothing was clicked" || bad "and nothing was clicked (status: $(aim_st))"
   "${CLI[@]}" close "$A" --profile "$P1" >/dev/null 2>&1
   # From `issues`: the two blocks that need a tab in front.
   # #53: trusted type/press + targetless paste descend same-origin iframes —

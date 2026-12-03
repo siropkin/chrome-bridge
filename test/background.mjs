@@ -1254,6 +1254,35 @@ function assertCdpCleanup(harness) {
   assert.equal(harness.context.chooserWaiters.size, 0, 'chooser waiter must be removed');
 }
 
+test('a trusted click whose page moved between the aim and the second look is aimed again, three times at most, and a page that keeps moving is refused with nothing sent (P105: Chrome\'s debugging bar makes the page 56 px shorter as it comes in, and CI\'s click on the pill\'s ⏏ was refused for it)', async () => {
+  const MOVED = 'the page moved under #target after it was aimed at (the point was 10,20, its middle is now 10,76), so nothing was clicked — run the command again';
+  // The page moves under the first `moves` second looks (or answers them with another refusal).
+  const click = async (action, moves, refusal = MOVED) => {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const { runEval } = harness.context;
+    const waits = [];
+    harness.context.trustedPointSrc = (target, _coverage, _ripple, again) => (again ? 'second:' : 'point:') + target;
+    harness.context.runEval = async (tabId, payload) => {
+      if (!String(payload).startsWith('second:')) return runEval(tabId, payload);
+      harness.resolutions.push(payload);
+      if (moves-- > 0) throw new Error(refusal);
+      return JSON.stringify({ cx: 10, cy: 20, inBanner: false });
+    };
+    harness.context.setTimeout = (fn, ms) => (ms === 100 ? (waits.push(ms), fn()) : setTimeout(fn, ms));
+    const answer = await runCdpAction(harness.context, cdpActionMessage(action, false)).then(String, (e) => 'ERROR: ' + e.message);
+    assertCdpCleanup(harness);
+    return { answer, looks: harness.resolutions.join(' '), waits: waits.length, sent: harness.mutations().filter((c) => c.method === 'Input.dispatchMouseEvent').length };
+  };
+  assert.deepEqual(await click('click', 0), { answer: 'clicked #target (trusted)', looks: 'point:#target second:#target', waits: 0, sent: 1 }, 'a page that stays: as before');
+  assert.deepEqual(await click('click', 1), { answer: 'clicked #target (trusted)', looks: 'point:#target second:#target point:#target second:#target', waits: 1, sent: 1 }, 'one move: a moment, a new aim, a new second look, then the click');
+  assert.equal((await click('click', 3)).sent, 1, 'three moves are still followed');
+  assert.deepEqual(await click('click', 4), { answer: 'ERROR: ' + MOVED, looks: Array(4).fill('point:#target second:#target').join(' '), waits: 3, sent: 0 }, 'a page that keeps moving: the refusal as it was, and nothing sent');
+  const covered = 'click covered by <div> "cover"';
+  assert.deepEqual(await click('click', 1, covered), { answer: 'ERROR: ' + covered, looks: 'point:#target second:#target', waits: 0, sent: 0 }, 'any other refusal of the second look is not a reason to aim again');
+  // The click on a file chooser's button takes the same two looks.
+  assert.deepEqual([(await click('chooser', 1)).looks, (await click('chooser', 4)).sent], ['point:#target second:#target point:#target second:#target', 0]);
+});
+
 for (const action of cdpActions) {
   test(`${action}: the off-limits frame check comes after aiming and before anything is sent (P45)`, async () => {
     const harness = cdpActionHarness({ pause: 'never' });
