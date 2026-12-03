@@ -736,7 +736,7 @@ const server = http.createServer((req, res) => {
     req.on('end', async () => {
       if (tooLarge) {
         res.writeHead(413);
-        res.end(JSON.stringify({ ok: false, error: 'command request too large' }));
+        res.end(JSON.stringify({ ok: false, error: `command request too large: one command carries up to ${MAX_CMD_BYTES / 1024 / 1024} MB. To give a page a file, use upload <match> <@ref|css> <file...>, which reads it from disk; split anything else.` }));
         return;
       }
       // Decode once: a multi-byte character can straddle two chunks.

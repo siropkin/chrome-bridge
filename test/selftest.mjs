@@ -775,6 +775,14 @@ try {
     body: JSON.stringify({ type: 'ping', padding: 'x'.repeat(2 * 1024 * 1024) }),
   });
   assert(tooLarge.status === 413, 'server: oversized command body rejected', 'got ' + tooLarge.status);
+  // The answer names the limit and the way to hand a page a file (P63: the
+  // bare words left the limit to be found by trying).
+  const TOO_LARGE = 'command request too large: one command carries up to 2 MB. To give a page a file, use upload <match> <@ref|css> <file...>, which reads it from disk; split anything else.';
+  const tooLargeBody = await tooLarge.json().catch(() => null);
+  assert(tooLargeBody?.ok === false && tooLargeBody.error === TOO_LARGE, 'server: an oversized command names the limit and upload', JSON.stringify(tooLargeBody));
+  // Through the CLI the same sentence reaches the agent (stdin: no shell carries a 2 MB argument).
+  const tooLargeCli = await cliStdin('"' + 'x'.repeat(2 * 1024 * 1024) + '"', 'eval', 'example.com', '-');
+  assert(tooLargeCli.status === 1 && tooLargeCli.stderr.includes(TOO_LARGE), 'cli: an oversized command prints the limit and the next step', tooLargeCli.stderr.slice(0, 300));
   const chunkedTooLarge = await new Promise((resolve) => {
     const r = http.request({ host: '127.0.0.1', port: PORT, path: '/cmd', method: 'POST', headers: { 'content-type': 'application/json' } }, (res) => {
       res.resume();
