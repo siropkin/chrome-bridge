@@ -56,15 +56,20 @@ export const shellPath = (p) => (/[^\w./\\:@%+=,-]/.test(p) ? JSON.stringify(p) 
 export const CLI = shellPath(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
 
 // The command that shows who holds a port, for this computer: Windows has no lsof.
-export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`);
+// The listener only (P93, measured on macOS): `lsof -i :9333` also lists every
+// program connected to the port (Chrome, a CLI in flight), all without a
+// command line, so the step pointed at the wrong program. -nP: numbers as
+// they are, no lookups.
+export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -nP -iTCP:${port} -sTCP:LISTEN`);
 
 // The step's first half, whole. Without sudo, lsof lists this account's programs
 // only: for another account's program it prints nothing, and the step could not
 // be followed (P86). It prints nothing too when the program has quit since, so
 // the clause names both and the step goes on to `start`. netstat -ano lists
-// every account's.
+// every account's. lsof names a program by its first word: every Node program
+// is "node" there, and ps tells this bridge's server from another.
 export const SEE_HOLDER = (port) =>
-  `see who holds the port (${WHO_HOLDS(port)}${process.platform === 'win32' ? '' : " — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it"})`;
+  `see who holds the port (${WHO_HOLDS(port)}${process.platform === 'win32' ? '' : "; for a line that says only node, ps -p <PID> -o command= shows what it runs — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it"})`;
 
 export class LocalAuthError extends Error {
   constructor(code, message) {

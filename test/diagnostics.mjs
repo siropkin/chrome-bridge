@@ -600,15 +600,16 @@ test('popup local auth: a refused or unproven local link says so in plain words 
     // only there, the person reads that it may be an old bridge and the agent gets the way out (P34).
     const old = name === 'unverified';
     assert.equal(/ It may be an older Chrome Bridge, from before this extension was updated\. Copy this prompt to your AI agent and it will fix it\.$/.test(p.element('update-text').textContent), old, name);
-    assert.equal(copied.includes('git checkout v1.34.0') && copied.includes('lsof -i :9333') && copied.includes('package.json'), old, name);
+    assert.equal(copied.includes('git checkout v1.34.0') && copied.includes('quit the old server (lsof -nP -iTCP:9333 -sTCP:LISTEN shows what holds the port;') && copied.includes('package.json'), old, name);
     assert.ok(!p.element('local-status').textContent.includes('older'), `${name}: the status line stays one sentence`);
     // The closing step is the one health names (P80, P84): stop is refused for a program that couldn't prove itself,
     // and start never says "the port is taken" (P81).
     // What an empty list means, as in the CLI's sentence (P88: lsof lists nothing for another account's program, and the step could not be followed).
     const NONE = 'nothing listed: it has just quit, or another account\'s program holds it, and that account or an admin has to quit it';
-    assert.equal(copied.includes(`(here: see who holds the port with lsof -i :9333 (${NONE}), quit it, then node cli.mjs start; stop is refused for a program that couldn\'t prove itself)`), old, name);
-    assert.equal(p.element('update-text').title.endsWith(`so the extension refused it (see who holds the port: lsof -i :9333 — ${NONE})`), old, name);
+    assert.equal(copied.includes(`(here: see who holds the port with lsof -nP -iTCP:9333 -sTCP:LISTEN (for a line that says only node, ps -p <PID> -o command= shows what it runs; ${NONE}), quit it, then node cli.mjs start; stop is refused for a program that couldn\'t prove itself)`), old, name);
+    assert.equal(p.element('update-text').title.endsWith(`so the extension refused it (see who holds the port: lsof -nP -iTCP:9333 -sTCP:LISTEN — ${NONE})`), old, name);
     assert.equal(copied.includes('(usually: node cli.mjs stop && node cli.mjs start)'), !old, name);
+    assert.ok(!/lsof -i /.test(copied + p.element('update-text').title), `${name}: never the form that also lists every program connected to the port (P93)`);
     assert.ok(!/is taken/.test(copied + p.element('update-text').title), name);
   }
   // Windows has no lsof: there the same two places name netstat (P46).

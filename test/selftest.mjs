@@ -1612,7 +1612,8 @@ try {
     // the refusal's own step now, and install.sh asks the CLI (`start`), whose
     // refusal carries that step, in place of its own unsigned read.
     const installSh = fs.readFileSync(`${ROOT}install.sh`, 'utf8');
-    const refusedStep = / message ends with ["`]Next: see who holds the port …["`].* take the line marked `?LISTEN`? and look at that process's command line/;
+    // P93: the message's command lists the listener only, so the texts no longer say "take the line marked LISTEN" for lsof (Windows' netstat still lists them all).
+    const refusedStep = / message ends with ["`]Next: see who holds the port …["`].* Run the command from that message: on macOS and Linux it lists the one program that holds the port \(on Windows it names `?netstat`?: take the line marked `?LISTENING`?\)\. Look at that process's command line .* or nothing is listed, tell me what you found and stop\./;
     assert(
       !/cli\.mjs stop &&/.test(setupPrompt + setupMd) && refusedStep.test(setupPrompt) && refusedStep.test(setupMd) && installSh.includes('out=$(node cli.mjs start 2>&1)') && !/nohup|fetch\(/.test(installSh) &&
         installSh.includes('[ "${BRIDGE_DIAGNOSTICS_TEST:-}" != 1 ] && open -a'), // the selftest runs the script: on a failed check it must not bring the real Chrome to the front
@@ -2062,15 +2063,33 @@ try {
       const onWindowsStep = SEE_HOLDER(port); // netstat -ano lists every account's programs: no clause there
       Object.defineProperty(process, 'platform', { value: platform });
       assert(
-        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -i :${port}` && fill.stderr.includes(`see who holds the port (lsof -i :${port} — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it), quit it, then run`))) &&
+        onWindows === `netstat -ano | findstr :${port}` && (platform === 'win32' || (WHO_HOLDS(port) === `lsof -nP -iTCP:${port} -sTCP:LISTEN` && fill.stderr.includes(`see who holds the port (lsof -nP -iTCP:${port} -sTCP:LISTEN; for a line that says only node, ps -p <PID> -o command= shows what it runs — nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it), quit it, then run`))) &&
           onWindowsStep === `see who holds the port (netstat -ano | findstr :${port})` &&
-          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -i :9333` (on Windows: `netstat -ano | findstr :9333`)') &&
-          fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`netstat -ano | findstr :9333`') &&
+          fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -nP -iTCP:9333 -sTCP:LISTEN` (on Windows: `netstat -ano | findstr :9333`)') &&
+          fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof -nP -iTCP:9333 -sTCP:LISTEN`(Windows 上用 `netstat -ano | findstr :9333`)') &&
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes("If `lsof` lists nothing, the program has just quit (run `start` again) or another account's program holds the port") && fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof` 什么也没列出') &&
           fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/SKILL.md`, 'utf8').includes("`lsof` listing nothing means it has just quit (run `start` again) or another account's program holds it"),
         'who holds the port: netstat on Windows, lsof elsewhere and what its empty list means, in the CLI, the auth error, the skill and both READMEs',
         onWindows + '\n' + fill.stderr
       );
+      // P93, on a real port: the command lists the one program that listens there, and none of
+      // those connected to it (this process is: the fake extension's link is open), and ps says
+      // what that program runs. `lsof -i :<port>` listed both, each as "node". Linux's lsof takes
+      // the same flags: CI's selftest jobs run this.
+      if (platform !== 'win32') {
+        const listed = spawnSync('sh', ['-c', WHO_HOLDS(PORT)], { encoding: 'utf8', timeout: 20000 });
+        const rows = listed.stdout.trim().split('\n').slice(1);
+        const pids = [...new Set(rows.map((r) => r.trim().split(/\s+/)[1]))];
+        const runs = pids.length === 1 ? spawnSync('ps', ['-p', pids[0], '-o', 'command='], { encoding: 'utf8' }).stdout : '';
+        const plain = spawnSync('sh', ['-c', `lsof -i :${PORT}`], { encoding: 'utf8', timeout: 20000 }).stdout;
+        if (listed.status === 127) assert(true, 'who holds the port: lsof is not installed here, so its command was not run');
+        else
+          assert(
+            rows.length >= 1 && rows.every((r) => /\(LISTEN\)$/.test(r)) && pids.length === 1 && pids[0] !== String(process.pid) && /server\.mjs/.test(runs) && plain.split('\n').some((r) => r.trim().split(/\s+/)[1] === String(process.pid)),
+            'who holds the port, run for real: the command lists the listening server only, not this process that is connected to it, and ps names server.mjs',
+            `${WHO_HOLDS(PORT)}:\n${listed.stdout}${listed.stderr}\nps: ${runs}\nlsof -i :${PORT}:\n${plain}`
+          );
+      }
       // A proof of non-ASCII characters must read as "couldn't prove", not a dropped connection.
       weird = true;
       const odd = await cliRaw(['tabs'], null, { BRIDGE_PORT: port });
@@ -3111,7 +3130,7 @@ try {
           p.on('close', (status) => resolve({ status, stdout, stderr }));
         });
         assert(
-          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see who holds the port \((lsof -i|netstat -ano \| findstr) :\d+[^)]*\), quit it, then run node .*cli\.mjs"? start"/.test(stuck.stdout) && stuck.stdout.split('Next: ').length === 2 && !stuck.stdout.includes('server restarted'),
+          stuck.status === 1 && stuck.stdout.includes('already at v1.0.2') && /server NOT restarted, so it still runs the code from before — stop said: .*couldn't prove.*\. Next: see who holds the port \((lsof -nP -iTCP:|netstat -ano \| findstr :)\d+[^)]*\), quit it, then run node .*cli\.mjs"? start"/.test(stuck.stdout) && stuck.stdout.split('Next: ').length === 2 && !stuck.stdout.includes('server restarted'),
           'update: a restart the server refused is reported as NOT restarted, with what stop said and a next step, said once, that is not the refused stop, and exits 1',
           stuck.stdout + stuck.stderr
         );

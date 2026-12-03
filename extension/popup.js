@@ -163,7 +163,8 @@ function renderRelease(n) {
 // without sudo lsof lists this account's programs only, and a program that
 // has just quit is not listed either. netstat -ano lists every account's.
 const ON_WINDOWS = /^Win/.test(globalThis.navigator?.platform || '');
-const WHO_HOLDS = ON_WINDOWS ? 'netstat -ano | findstr :9333' : 'lsof -i :9333';
+// The listener only (P93): plain lsof -i also lists every program connected to the port, Chrome among them.
+const WHO_HOLDS = ON_WINDOWS ? 'netstat -ano | findstr :9333' : 'lsof -nP -iTCP:9333 -sTCP:LISTEN';
 const NONE_LISTED = ON_WINDOWS ? '' : "nothing listed: it has just quit, or another account's program holds it, and that account or an admin has to quit it";
 const AUTH_PROBLEMS = {
   'not-found': ["This browser can't reach Chrome Bridge on your computer yet.", "Chrome couldn't find the bridge's native messaging helper (the bridge registers it when it starts)"],
@@ -176,7 +177,7 @@ const AUTH_PROBLEMS = {
 for (const k of Object.keys(AUTH_PROBLEMS)) {
   const [plain, detail, more = '', older] = AUTH_PROBLEMS[k];
   // The step health names for that state: stop is refused for a program that couldn't prove itself.
-  const usually = k === 'unverified' ? `here: see who holds the port with ${WHO_HOLDS}${NONE_LISTED && ` (${NONE_LISTED})`}, quit it, then node cli.mjs start; stop is refused for a program that couldn't prove itself` : 'usually: node cli.mjs stop && node cli.mjs start';
+  const usually = k === 'unverified' ? `here: see who holds the port with ${WHO_HOLDS}${NONE_LISTED && ` (for a line that says only node, ps -p <PID> -o command= shows what it runs; ${NONE_LISTED})`}, quit it, then node cli.mjs start; stop is refused for a program that couldn't prove itself` : 'usually: node cli.mjs stop && node cli.mjs start';
   AUTH_PROBLEMS[k] = {
     plain: plain + more,
     status: plain,
