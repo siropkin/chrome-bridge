@@ -1411,6 +1411,12 @@ function hubText(raw) {
 }
 const hubCode = (raw) => (typeof raw === 'string' && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(raw) ? raw : '');
 const hubPage = (raw) => (typeof raw === 'string' && raw.length <= 2000 && /^https?:\/\/[^\s]+$/.test(raw) ? raw : '');
+// A pairing's two numbers are the hub's as well (P100): seconds between two
+// polls, and seconds until the code is gone. A text for the first made the
+// poll loop turn as fast as the hub answered (NaN is no delay), a huge second
+// kept the code on the toolbar until the person cancelled. A number is held
+// to its range, anything else gets what Cloud Bridge itself would send.
+const hubSeconds = (raw, usual, max) => (Number.isFinite(raw) ? Math.min(Math.max(raw, 1), max) : usual);
 const HUB_NO_CODE = "That address answered, but not with a Cloud Bridge code. Check the address, or use the public Cloud Bridge.";
 async function hubPost(hub, path, body) {
   const res = await fetch(new URL(path, hub).href, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -1435,7 +1441,7 @@ async function cloudPair(hubInput) {
   if (!code || !page) return { ok: false, error: HUB_NO_CODE };
   // The previous token's record goes (now or on a later retry), or AI apps would list this profile twice.
   cloudForget({}).then(() => cloudRevokePending());
-  await saveCloud({ hub: hub.origin, token: '', enabled: false, notice: '', pairing: { code, pollToken: body.pollToken, verificationUri: page, interval: body.interval || 3, expires: Date.now() + (body.expiresIn || 600) * 1000 } });
+  await saveCloud({ hub: hub.origin, token: '', enabled: false, notice: '', pairing: { code, pollToken: body.pollToken, verificationUri: page, interval: hubSeconds(body.interval, 3, 60), expires: Date.now() + hubSeconds(body.expiresIn, 600, 3600) * 1000 } });
   chrome.tabs.create({ url: page }).catch(() => {});
   cloudPollPairing();
   return { ok: true, ...cloudState() };

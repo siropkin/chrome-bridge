@@ -3596,6 +3596,32 @@ test('cloud: a code is shown only in the shape Cloud Bridge makes, with a web pa
   assert.equal((await (await hubPair(HUB_GOOD, 'not an object')).polled()).notice, 'Pairing ended. Start again.');
 });
 
+test('cloud: a pairing\'s two numbers from the hub are held to a range: 1 to 60 seconds between polls, an hour at most for the code, and the usual for anything that is no number (P100: a text made the poll loop turn as fast as the hub answered, a huge number kept the code up for good)', async () => {
+  // [what the hub sent, the seconds between polls, the seconds the code lives]
+  for (const [sent, interval, lives] of [
+    [{ interval: 3, expiresIn: 300 }, 3, 300], // what Cloud Bridge sends
+    [{ interval: 'fast', expiresIn: 'never' }, 3, 600],
+    [{ interval: '5', expiresIn: '900' }, 3, 600], // a number as text is no number
+    [{ interval: null, expiresIn: [] }, 3, 600],
+    [{}, 3, 600],
+    [{ interval: 0.001, expiresIn: 0 }, 1, 1],
+    [{ interval: -5, expiresIn: -5 }, 1, 1],
+    [{ interval: 1e9, expiresIn: 1e12 }, 60, 3600],
+    [{ interval: 1e999, expiresIn: 1e999 }, 3, 600], // JSON reads 1e999 as Infinity
+    [{ interval: 60, expiresIn: 3600 }, 60, 3600],
+  ]) {
+    const t0 = Date.now();
+    const { h, answer } = await hubPair({ code: HUB_GOOD.code, pollToken: 'pt', verificationUri: HUB_GOOD.verificationUri, ...sent }, { status: 'pending' });
+    const p = h.storage.cloud.pairing;
+    assert.equal(answer.ok, true);
+    assert.equal(p.interval, interval, `interval for ${JSON.stringify(sent)}`);
+    assert.ok(p.expires >= t0 + lives * 1000 && p.expires <= Date.now() + lives * 1000, `the code lives ${lives} s for ${JSON.stringify(sent)} (got ${(p.expires - t0) / 1000})`);
+    // The poll loop asks for that wait, and for no other: never 0, never "not a number".
+    assert.deepEqual(h.timers.map((t) => t.ms).filter((ms) => !(ms >= 1000)), [], `no timer shorter than a second for ${JSON.stringify(sent)}`);
+    assert.ok(h.timers.some((t) => t.ms === interval * 1000), `the first poll waits ${interval} s`);
+  }
+});
+
 test('cloud: pairing keeps polling through a busy hub (429 slow_down: 5s slower) or a failing one (5xx) — either used to end it', async () => {
   const polls = [];
   const replies = [
