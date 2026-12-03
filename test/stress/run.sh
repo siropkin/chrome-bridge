@@ -1362,6 +1362,17 @@ s_trusted() {
   assert_grep "a line break for a single-line <input> is refused, with the next step" "$OUT/trusted-lines.log" '^ERROR: the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: .* Nothing was typed — type one line, then press <match> Enter --trusted$'
   got=$("${CLI[@]}" eval "$N" 'JSON.stringify([document.getElementById("single").value, window.sent])' --profile "$P1" 2>/dev/null)
   [ "$got" = '["",0]' ] && ok "and nothing was typed or sent" || bad "a refused line break typed or sent something (value and submit count: ${got:-nothing})"
+  # P77: a tab character in trusted text is put in as the character. As a key
+  # event Chrome reads it as the Tab key, which moves the focus: the textarea
+  # kept what came before it and the rest went into the next field (#code,
+  # whose model would then read ["ab","cdx"]), behind "typed 4 chars".
+  "${CLI[@]}" type "$N" '#plain' --trusted --profile "$P1" -- $'\tx\ty' >"$OUT/trusted-tab.log" 2>&1
+  "${CLI[@]}" type "$N" '#single' --trusted --profile "$P1" -- $'a\tb' >>"$OUT/trusted-tab.log" 2>&1
+  "${CLI[@]}" type "$N" '#code' --trusted --profile "$P1" -- $'\te' >>"$OUT/trusted-tab.log" 2>&1
+  got=$("${CLI[@]}" eval "$N" 'JSON.stringify([document.getElementById("plain").value.slice(7), document.getElementById("single").value, window.model, document.activeElement.id])' --profile "$P1" 2>/dev/null)
+  if [ "$got" = '["\tx\ty","a\tb",["ab","cd\te"],"code"]' ]; then ok "trusted type keeps a tab character where it was typed: a textarea, an <input> and an EditContext editor, and the next field gets nothing"
+  else bad "trusted type keeps a tab character where it was typed (wanted [\"\\tx\\ty\",\"a\\tb\",[\"ab\",\"cd\\te\"],\"code\"], got ${got:-nothing}; see out/trusted-tab.log)"; fi
+  assert_grep "and the answer says the tab went in as a character" "$OUT/trusted-tab.log" '^typed 4 chars into <textarea> \(trusted\) — 2 tabs put in as characters, not the Tab key$'
   "${CLI[@]}" close "$N" --profile "$P1" >/dev/null 2>&1
   # One way to aim (#70): click, hover, drag and the trusted point each read the
   # target's box by themselves. A box with no size answered a bare 'clicked'

@@ -5084,6 +5084,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         // one long line in a code editor, behind "typed 7 chars".
         const chars = [...msg.value.replace(/\r\n?/g, '\n')];
         const breaks = chars.filter((c) => c === '\n').length;
+        const tabs = chars.filter((c) => c === '\t').length;
         // A single-line field can't hold one: Enter there sends its form, and
         // the rest of the text would be typed into whatever page comes next.
         if (breaks && what === '<input>')
@@ -5106,10 +5107,18 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
           // readback instead of retrying the whole payload.
           if (!drivenTabs.has(tab.id))
             throw new Error('released mid-type — the tab was released (⏏?) after ' + i + '/' + chars.length + ' chars; readback with eval before deciding');
-          await cdpKeyEvent(tab.id, chars[i] === '\n' ? 'Enter' : chars[i]);
+          // A tab character is put in as text (P77; Puppeteer and Playwright
+          // do the same). As a key event Chrome reads it as the Tab key, which
+          // moves the focus: "a<tab>b" left "a" in the field and typed "b"
+          // into the next one, behind "typed 3 chars".
+          if (chars[i] === '\t') await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.insertText', { text: '\t' });
+          else await cdpKeyEvent(tab.id, chars[i] === '\n' ? 'Enter' : chars[i]);
           await new Promise((r) => setTimeout(r, delay));
         }
-        res = `typed ${chars.length} chars into ${what} (trusted)` + (breaks ? ` — ${breaks} line break${breaks === 1 ? '' : 's'} sent as the Enter key` : '');
+        const said = [];
+        if (breaks) said.push(`${breaks} line break${breaks === 1 ? '' : 's'} sent as the Enter key`);
+        if (tabs) said.push(`${tabs} tab${tabs === 1 ? '' : 's'} put in as ${tabs === 1 ? 'a character' : 'characters'}, not the Tab key`);
+        res = `typed ${chars.length} chars into ${what} (trusted)` + (said.length ? ' — ' + said.join('; ') : '');
       }
     } finally {
       if (typing) await runEval(tab.id, 'window.__bridgeTyping = false').catch(() => {});

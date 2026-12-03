@@ -875,6 +875,19 @@ test('trusted type sends a line break as the Enter key, a Windows line ending as
   assert.deepEqual(await typed('ab'), ['typed 2 chars into #target (trusted)', ['a', 'b']], 'text on one line answers as before');
 });
 
+test('trusted type puts a tab character in as text, never as the Tab key, and says so (P77: as a key it moved the focus, and "a<tab>b" typed "b" into the next field)', async () => {
+  const typed = async (value) => {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const sent = [];
+    harness.context.cdpKeyEvent = async (_tabId, key) => sent.push(key);
+    const answer = await harness.context.routeTrusted({ type: 'type', trusted: true, diff: false, deadlineAt: Date.now() + 70_000, target: '#target', value });
+    return [answer, sent, harness.commands.filter(({ method }) => method === 'Input.insertText').map(({ params }) => params.text)];
+  };
+  assert.deepEqual(await typed('a\tb'), ['typed 3 chars into #target (trusted) — 1 tab put in as a character, not the Tab key', ['a', 'b'], ['\t']]);
+  assert.deepEqual(await typed('\ta\n\tb'), ['typed 5 chars into #target (trusted) — 1 line break sent as the Enter key; 2 tabs put in as characters, not the Tab key', ['a', 'Enter', 'b'], ['\t', '\t']]);
+  assert.deepEqual((await typed('ab'))[2], [], 'text without one is keys only');
+});
+
 test('trusted type refuses a line break for a single-line <input> before any key, and after an Enter a cloud link looks at where the tab is before the next key (P61 review: Enter there sends the form, and the rest was typed into the next page)', async () => {
   const run = async (value, { field = '<textarea>', off = () => false } = {}) => {
     const harness = cdpActionHarness({ pause: 'never' });
