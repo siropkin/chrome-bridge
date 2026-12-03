@@ -965,7 +965,12 @@ s_edges() {
   "${CLI[@]}" eval csp.html "document.body.insertAdjacentHTML('beforeend','<div style=\'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.4)\'>cover</div>'); 'ok'" --profile "$P1" >>"$OUT/09.log" 2>&1
   "${CLI[@]}" click csp.html '#csp-btn' --profile "$P1" >>"$OUT/09.log" 2>&1 || true
   assert_grep "covered click on CSP page leads with the message" "$OUT/09.log" 'ERROR: cdp: Uncaught.*click covered by'
-  assert_ngrep "CDP error no longer duplicates its own message" "$OUT/09.log" 'element first Error: click covered'
+  assert_ngrep "CDP error no longer duplicates its own message" "$OUT/09.log" 'click covered by.*click covered by'
+  # P62: the cover here has no close button, like a sticky bar or a stuck menu.
+  # The refusal names the way out, and that click works under the cover.
+  assert_grep "a covered click names the way out when the cover can't be closed: a click from the page, then a reload with what it costs" "$OUT/09.log" "click covered by <div> \"cover\" — close the overlay or click that element first; if it can't be closed \(a sticky bar, a menu a hover left open\), click from the page: eval <match> \"document.querySelector\('<css>'\)\.click\(\)\"; a reload \(nav <match> <its url>\) also clears a stuck menu, and loses unsaved input"
+  "${CLI[@]}" eval csp.html "document.querySelector('#csp-btn').click(); document.getElementById('csp-out').textContent" --profile "$P1" >"$OUT/09-under.log" 2>&1
+  assert_grep "and the click from the page lands under the cover" "$OUT/09-under.log" '^csp: clicked$'
   "${CLI[@]}" close csp.html --profile "$P1" >/dev/null 2>&1
   # snap --text (P44): the page's visible text, injected as a function. The
   # fixture's CSP lets no script run, so every string-built page script (the

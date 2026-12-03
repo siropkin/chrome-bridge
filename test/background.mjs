@@ -907,6 +907,18 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
 });
 
+test('a covered click still refuses, and names the way out when the cover can\'t be closed: click from the page first, a reload second with what it costs (P62)', () => {
+  const cover = { tagName: 'DIV', className: ' bar sticky third ', innerText: ' Cookie \n bar ', contains: () => false, closest: () => null };
+  const el = { contains: () => false, getRootNode: () => ({}) };
+  const page = vm.createContext({ pierceFromPoint: () => cover, el, at: el, covX: 10, covY: 20, ShadowRoot: class {} });
+  assert.throws(() => vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}})()`, page), (e) => {
+    assert.equal(e.message, 'click covered by <div.bar.sticky> "Cookie bar" — close the overlay or click that element first; if it can\'t be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> "document.querySelector(\'<css>\').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
+    return true;
+  });
+  page.pierceFromPoint = () => el;
+  assert.equal(vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}; return 'clear'})()`, page), 'clear');
+});
+
 const cdpActions = ['click', 'hover', 'drag', 'press', 'type', 'upload', 'chooser'];
 function cdpActionMessage(action, diff = true) {
   return {

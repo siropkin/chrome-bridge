@@ -3760,7 +3760,14 @@ const COVERAGE_SRC = `
   if (covered) {
     const cls = typeof top.className === 'string' && top.className.trim() ? '.' + top.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
     const txt = (top.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
-    throw new Error('click covered by <' + top.tagName.toLowerCase() + cls + '>' + (txt ? ' "' + txt + '"' : '') + ' — close the overlay or click that element first');
+    // The second half (P62): a sticky bar or a menu an earlier hover left open
+    // has no close button, and "close the overlay" then names a step that does
+    // not exist. The click from the page comes first: it changes nothing else.
+    // A reload clears a stuck menu, not a bar the page draws again, and it
+    // loses what was typed. The refusal stays: it is what keeps a click from
+    // going through a dialog. (Two string kinds, so the page code needs no escape.)
+    throw new Error('click covered by <' + top.tagName.toLowerCase() + cls + '>' + (txt ? ' "' + txt + '"' : '') + ' — close the overlay or click that element first'
+      + "; if it can't be closed (a sticky bar, a menu a hover left open), click from the page: eval <match> " + '"document.querySelector(' + "'<css>'" + ').click()"; a reload (nav <match> <its url>) also clears a stuck menu, and loses unsaved input');
   }
 `;
 
