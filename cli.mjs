@@ -457,7 +457,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   unemulate <match>                 clear emulation + detach debugger
   resize <match> <w> <h>            resize the window
   health                            server + extension status; ⚠ lines on stderr name any
-                                    version drift (server vs its checkout, extension vs repo)
+                                    version drift (server vs its checkout, extension vs repo);
+                                    fails, saying what holds the port, when the program
+                                    there can't prove it is this OS user's bridge server
   update [--check]                  bring this checkout to the code matching the connected
                                     extension and restart the server on it: a Chrome Web
                                     Store install pins to that extension's release tag, an
@@ -570,8 +572,24 @@ async function runCommand(cmdName, args) {
     }
 
     case 'health': {
+      // The signed check `start` makes (P68). Answering /health proves nothing:
+      // another program on the port read as a healthy bridge until the first
+      // command was refused. What it says about itself is not printed (it is
+      // not this user's program): only whether it answers like a bridge.
+      let res;
       try {
-        const res = await fetch(`${BASE}/health`);
+        res = await bridgeFetch(BASE, '/health');
+      } catch (e) {
+        if (!(e instanceof LocalAuthError)) fail(NOT_RUNNING);
+        if (e.code !== 'unverified') fail(e.message);
+        const there = await fetch(`${BASE}/health`).then((r) => r.json()).catch(() => null);
+        const what =
+          there?.ok === true && /^\d+\.\d+\.\d+$/.test(String(there.v))
+            ? `Its /health reads like a chrome-bridge server's (version ${there.v}): one started by another OS user, or by code from before this user's key existed`
+            : 'Its /health does not read like a chrome-bridge server\'s: another program holds the port';
+        fail(`the program on 127.0.0.1:${PORT} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. ${what}. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${SELF} start`);
+      }
+      try {
         const h = await res.json();
         print(h);
         // Stale-extension-code warnings, precomputed by the server (#63).

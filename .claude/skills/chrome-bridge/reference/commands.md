@@ -245,7 +245,9 @@ emulate <match> <w> <h> [mobile] [dsf=N]   CDP device view (no window resize); d
 unemulate <match>                 clear emulation + detach debugger
 resize <match> <w> <h>            resize the window
 health                            server + extension status; ⚠ lines on stderr name any
-                                  version drift (server vs its checkout, extension vs repo)
+                                  version drift (server vs its checkout, extension vs repo);
+                                  fails, saying what holds the port, when the program
+                                  there can't prove it is this OS user's bridge server
 update [--check]                  bring this checkout to the code matching the connected
                                   extension and restart the server on it: a Chrome Web
                                   Store install pins to that extension's release tag, an

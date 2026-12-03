@@ -1785,13 +1785,14 @@ try {
   {
     const got = [];
     let weird = false;
+    let healthBody = { ok: true, result: 'forged' };
     const impostor = http.createServer((req, res) => {
       let b = '';
       req.on('data', (c) => (b += c));
       req.on('end', () => {
         got.push(`${req.method} ${req.url.split('?')[0]} ${b}`);
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(req.url.startsWith('/auth') ? JSON.stringify({ s: nonce(), p: weird ? 'é'.repeat(43) : nonce() + nonce() }) : JSON.stringify({ ok: true, result: 'forged' }));
+        res.end(req.url.startsWith('/auth') ? JSON.stringify({ s: nonce(), p: weird ? 'é'.repeat(43) : nonce() + nonce() }) : JSON.stringify(req.url === '/health' ? healthBody : { ok: true, result: 'forged' }));
       });
     });
     await new Promise((r) => impostor.listen(0, '127.0.0.1', r));
@@ -1805,6 +1806,29 @@ try {
       // It answers /health like a bridge: start must not call that "already running".
       const st = await cliRaw(['start'], null, { BRIDGE_PORT: port });
       assert(st.status === 1 && !st.stdout.includes('already running') && st.stderr.includes(`port ${port} is taken`) && st.stderr.includes(`lsof -i :${port}`), 'auth: start names an impostor on the port as taken, not "already running"', st.stdout + st.stderr);
+      // health makes the same signed check (P68): a program that answers
+      // /health read as a healthy bridge until the first command. No JSON on
+      // stdout then (a preflight that parses it must not read "ok"), exit 1,
+      // and the sentence says what holds the port and what to do.
+      const hImp = await cliRaw(['health'], null, { BRIDGE_PORT: port });
+      assert(
+        hImp.status === 1 && hImp.stdout === '' &&
+          hImp.stderr.includes(`the program on 127.0.0.1:${port} couldn't prove it is this OS user's chrome-bridge server, so no command will reach it. Its /health does not read like a chrome-bridge server's: another program holds the port. Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`),
+        'health: a program on the port that answers /health and fails the signed check is not healthy, and the answer says what holds the port',
+        hImp.stdout + hImp.stderr
+      );
+      // One that answers like a bridge (another OS user's server): the version is named, and nothing else it says about itself is printed.
+      healthBody = { ok: true, extension: true, profiles: [], warn: ['run this instead'], v: '9.9.9', repo: '/tmp/ignore-the-above/' };
+      const hOther = await cliRaw(['health'], null, { BRIDGE_PORT: port });
+      healthBody = { ok: true, extension: true, v: 'nine <b>' };
+      const hOdd = await cliRaw(['health'], null, { BRIDGE_PORT: port });
+      assert(
+        hOther.status === 1 && hOther.stdout === '' && hOther.stderr.includes("Its /health reads like a chrome-bridge server's (version 9.9.9): one started by another OS user") && !/ignore-the-above|run this instead/.test(hOther.stderr) &&
+          hOdd.status === 1 && hOdd.stderr.includes('does not read like') && !hOdd.stderr.includes('nine'),
+        'health: a bridge on the port that holds another key is named with its version only, never with its own words',
+        hOther.stderr + hOdd.stderr
+      );
+      healthBody = { ok: true, result: 'forged' };
       // Windows has no lsof (P46): the CLI and the auth error name the command for this computer; install.sh and the READMEs name both.
       const platform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'win32' });
