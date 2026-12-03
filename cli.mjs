@@ -9,7 +9,7 @@ import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { updateTarget, versionNewer } from './drift.mjs';
-import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, SEE_HOLDER, shellPath, stateDir } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
+import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, portFetch, SEE_HOLDER, shellPath, stateDir } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
 // script the extension can load too, so it publishes a global, not exports.
@@ -46,7 +46,27 @@ async function reportCompletion(type, started, error) {
   } catch {}
 }
 
-// /stop, signed. null: nothing answered.
+// The open /health, unsigned, as JSON; null when nothing readable came in
+// time. For the two reads that ask an unproven program on purpose (how it
+// answers after a failed proof, and `update`, see there): what comes back is
+// never printed. A timer of its own, not AbortSignal.timeout, whose timer does
+// not keep the process alive: on Node 18 a connection reset as it was made
+// never settles the request, and `update` ended with no word at all (exit 13).
+async function openHealth(ms) {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(), ms);
+  try {
+    return await (await portFetch(`${BASE}/health`, { signal: limit.signal })).json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// /stop, signed. null: nothing listens on the port (the connection was
+// refused). A program that took the connection and hung up is a LocalAuthError
+// like the others: `stop` said "stopped (nothing was running)" of it (P91).
 async function stopServer() {
   serverStopped = true;
   try {
@@ -113,15 +133,16 @@ const withPath = (text) => String(text).replace(/(?<![\w/\\."'-])(?:node )?cli\.
 // read as a healthy bridge, and what it listed as profiles was printed into
 // an agent's context. What an unproven program says about itself is never
 // printed: only whether it answers like a bridge.
-// null: nothing answers on the port.
+// null: nothing listens on the port (the connection was refused). Every other
+// failure of the proof is a program on the port, with its own sentence (P91).
 async function provenHealth() {
   let res;
   try {
     res = await bridgeFetch(BASE, '/health');
   } catch (e) {
     if (!(e instanceof LocalAuthError)) return null;
-    if (e.code !== 'unverified') fail(e.message); // a program that never answers, a key folder that can't be read, or one other OS users can: each names its own step
-    const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
+    if (e.code !== 'unverified') fail(e.message); // a program that never answers, hangs up or speaks no HTTP, a key folder that can't be read, or one other OS users can: each names its own step
+    const there = await openHealth(2000);
     // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
     const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
     const what =
@@ -742,13 +763,21 @@ async function runCommand(cmdName, args) {
           return null;
         }
       };
-      const getHealth = () => fetch(`${BASE}/health`, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).then((x) => (x?.ok === true ? x : null)).catch(() => null);
+      const getHealth = () => openHealth(4000).then((x) => (x?.ok === true ? x : null));
       let h = await getHealth();
+      // Why there is none to read, in the words of the check every command
+      // makes: `start`'s own when it could not start one, and for --check
+      // (which starts nothing) the check itself. A program that holds the
+      // port and answers nothing got "not running … start" here, one hop
+      // before the sentence that names it (P91).
+      let why = '';
       if (!h && !check) {
-        runCli('start');
+        const start = runCli('start');
+        if (start.status) why = start.stderr.trim().replace(/^ERROR: /, '');
         h = await getHealth();
       }
-      if (!h) fail(`bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
+      if (!h && check) why = await bridgeFetch(BASE, '/health').then(() => '', (e) => (e instanceof LocalAuthError ? e.message : ''));
+      if (!h) fail(why ? `update found no bridge server to read the connected extension's version from — ${why}; after that, run node ${SELF} update${check ? ' --check' : ''} again` : `bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
       // update reads a server that can't make the proof too (one from before
       // the key must be updatable), so what such a program says is held to two
       // rules: the folder it names never becomes a line to paste, and the
@@ -854,12 +883,14 @@ async function runCommand(cmdName, args) {
           const said = (r) => (r.status ? r.stderr : r.stdout).trim().replace(/^ERROR: /, '') || 'nothing';
           // Two different states, each with its own next step: a stop that was
           // refused will be refused again, and after a stop that worked no
-          // server runs at all. A refused stop's own words end with that step
-          // (P80): it is not said twice.
+          // server runs at all. A refused stop's own words end with its step
+          // (P80), whichever refusal it was: a step added here was said twice
+          // after one, and was the wrong one after a key folder that can't be
+          // read or belongs to someone else (P91).
           steps.push(
             start
               ? `server stopped but NOT started, so no bridge server runs now — start said: ${said(start)}. Next: node ${SELF} start`
-              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}${said(stop).includes('Next: ') ? '' : `. Next: ${SEE_HOLDER(PORT)}, quit it, then run node ${SELF} start`}`
+              : `server NOT restarted, so it still runs the code from before — stop said: ${said(stop)}`
           );
           process.exitCode = 1;
         }

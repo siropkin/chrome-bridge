@@ -69,7 +69,7 @@ export const SEE_HOLDER = (port) =>
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'silent' | 'unsafe' | 'unreadable'
+    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable'
   }
 }
 
@@ -131,7 +131,7 @@ export function readKey(dir = stateDir(), port = 9333) {
   const d = inspect(dir);
   const f = d && inspect(file);
   if (!f) return null;
-  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users, and the program on the port did not replace it as this user's chrome-bridge server does — a server started now does: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
+  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users, and the program on the port did not replace it as this user's chrome-bridge server does — a server started now does. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
   const key = fs.readFileSync(file, 'utf8');
   return KEY_RE.test(key) ? key : null;
 }
@@ -164,30 +164,90 @@ export function createGuard(dir = stateDir()) {
 export const UNAUTHENTICATED =
   `not authenticated — local requests must be signed with this OS user's chrome-bridge key. Use node ${CLI} <command> (it signs automatically); a raw HTTP client can import bridgeFetch from localauth.mjs`;
 
+// Node 24 throws out of fetch's own write when the other side reset the
+// connection as it was made (nodejs/undici#6075): no promise carries that
+// error, so a program that did so, or this user's own server as it exits,
+// ended the CLI with a stack from node:net. Every read of the port goes
+// through here: while one is in flight that error is caught and handed to it
+// as a plain failed request. One listener for all of them (a caller may run
+// many at once). Any other uncaught error ends the process as it would have,
+// unless the program that imported this file has a handler of its own: then
+// that one decides (and it is called for this error too, as every listener is).
+const readsInFlight = new Set();
+const onUncaught = (e) => {
+  if (e?.syscall === 'setTypeOfService') for (const reject of readsInFlight) reject(e);
+  else if (process.listenerCount('uncaughtException') === 1) {
+    console.error(e);
+    process.exit(1);
+  }
+};
+export async function portFetch(url, init) {
+  let reject;
+  const reset = new Promise((_, r) => (reject = r));
+  if (!readsInFlight.size) process.on('uncaughtException', onUncaught);
+  readsInFlight.add(reject);
+  try {
+    return await Promise.race([fetch(url, init), reset]);
+  } finally {
+    readsInFlight.delete(reject);
+    if (!readsInFlight.size) process.off('uncaughtException', onUncaught);
+  }
+}
+
 // Client side: fetch(base + path, init), signed — and only after the server
-// proved it holds this user's key. Network errors propagate unchanged.
+// proved it holds this user's key. Of the read that asks for the proof, a
+// failure passes unchanged when no connection was made: a refused one, which
+// means nothing listens on the port, and one this program was not allowed to
+// make or could not address (a sandbox with no network, a port that is no
+// number), which says nothing about the port. Every other one is a program on
+// the port, and a LocalAuthError with the step (P91): one that took the
+// connection and hung up, or is not a web server, read as "nothing there", so
+// `health` said "not running", `stop` said "stopped (nothing was running)" and
+// `start` started a server onto the taken port. A failure of the signed
+// request after the proof passes unchanged too: that server proved itself.
+// (A reset can carry the name of the connect call, on Node 24 after the error
+// above: that one is the program's doing.)
+const neverConnected = (e) => e?.cause?.code === 'ECONNREFUSED' || e?.cause?.code === 'ERR_INVALID_URL' || (e?.cause?.syscall === 'connect' && e.cause.code !== 'ECONNRESET');
+// This user's own server drops a connection too, for a moment while it exits
+// (`stop`, then `start` right behind it: the connection lands on a process
+// that is going away). So the read asks again, twice: the port of a server
+// that left refuses by then, and a program that holds it hangs up every time.
+const HANGUP_RETRIES = 2;
+const HANGUP_PAUSE_MS = 150;
+// On Node 18 and 20 that dropped connection never settles the request, so it
+// ends at the limit. One short read more before the sentence, for the same
+// reason: a server that left refuses it, a program that never answers does not.
+const RECHECK_MS = 1000;
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   const cn = nonce();
   const where = base.replace(/^https?:\/\//, '');
   const port = where.split(':')[1] || 9333;
-  // A caller's own limit stands (the one there is, is shorter). A timer of
-  // our own, not AbortSignal.timeout: that one does not keep the process alive,
-  // and on Node 18 a connection the program closed at once left nothing that
-  // did, so the CLI ended with no word at all (exit 13).
-  const limit = init.signal ? null : new AbortController();
-  const timer = limit && setTimeout(() => limit.abort(), AUTH_TIMEOUT_MS);
+  const next = `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`;
   let a;
-  try {
-    const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit.signal });
-    a = await r.json().catch((e) => {
-      if (limit?.signal.aborted) throw e;
-      return null;
-    });
-  } catch (e) {
-    if (!limit?.signal.aborted) throw e;
-    throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`);
-  } finally {
-    clearTimeout(timer);
+  for (let hangups = 0, ms = AUTH_TIMEOUT_MS; ; ) {
+    // A caller's own limit stands (the one there is, is shorter). A timer of
+    // our own, not AbortSignal.timeout: that one does not keep the process alive,
+    // and on Node 18 a connection the program closed at once left nothing that
+    // did, so the CLI ended with no word at all (exit 13).
+    const limit = init.signal ? null : new AbortController();
+    const timer = limit && setTimeout(() => limit.abort(), ms);
+    try {
+      const r = await portFetch(`${base}/auth?c=${cn}`, { signal: init.signal ?? limit.signal });
+      a = await r.json().catch((e) => {
+        if (limit?.signal.aborted) throw e;
+        return null;
+      });
+      break;
+    } catch (e) {
+      if (limit?.signal.aborted) {
+        if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);
+        ms = RECHECK_MS;
+      } else if (init.signal?.aborted || neverConnected(e)) throw e;
+      else if (hangups++ < HANGUP_RETRIES) await new Promise((r) => setTimeout(r, HANGUP_PAUSE_MS));
+      else throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer like a chrome-bridge server (it closed the connection, or it is not a web server), ${next}`);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   let key;
   try {
@@ -211,7 +271,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   }
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;
-  return fetch(base + path, { ...init, headers: { ...init.headers, 'x-bridge-auth': header } });
+  return portFetch(base + path, { ...init, headers: { ...init.headers, 'x-bridge-auth': header } });
 }
 
 // Checkouts that started a server with this key folder — uninstall removes the

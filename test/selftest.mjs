@@ -1975,7 +1975,7 @@ try {
           c.on('close', (status) => resolve({ status, stderr }));
         });
         assert(
-          openKey.status === 1 && openKey.stderr.includes('is readable by other OS users') && !openKey.stderr.includes('stop &&') && openKey.stderr.includes(`${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`) &&
+          openKey.status === 1 && openKey.stderr.includes('is readable by other OS users') && !openKey.stderr.includes('stop &&') && openKey.stderr.includes(`a server started now does. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start`) &&
             noVar.status === 1 && noVar.stderr.includes(`so nothing was sent to it. Next: ${SEE_HOLDER(port)}`) && !noVar.stderr.includes('BRIDGE_STATE_DIR'),
           'auth: a key other OS users can read, before a program that does not replace it, names the same step (not stop); and the refusal names BRIDGE_STATE_DIR only where it is set',
           openKey.stderr + noVar.stderr
@@ -2113,24 +2113,53 @@ try {
   }
 
   // P85: the reads `start` makes while it waits for the server it spawned go
-  // through the same check. A program that took the port in between (here: one
-  // that drops the first connection, so start finds "nothing there", and
-  // answers /health like a bridge from then on) is not "started".
+  // through the same check. A program that took the port in between (start
+  // finds nothing there, and it answers /health like a bridge from then on)
+  // is not "started".
   {
-    // The first connection is dropped once its request has arrived: closed as
-    // it is accepted, Node 18's fetch never settles and the CLI ends with exit 13.
-    let first = true;
+    // The port is free when start asks first, and taken before the server it
+    // spawns wants it. (The holder used to drop the first connection: that is
+    // a program on the port now, not a free one, P91.) A preload in the CLI
+    // tells this process when its first read was refused, and goes on once
+    // the holder listens. The server the CLI spawns inherits NODE_OPTIONS:
+    // the preload does nothing there.
     const late = http.createServer((req, res) => {
-      if (first) return (first = false), req.socket.destroy();
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(req.url.startsWith('/auth') ? JSON.stringify({ s: nonce(), p: nonce() + nonce() }) : JSON.stringify({ ok: true, extension: true, v: '9.9.9' }));
     });
-    await new Promise((r) => late.listen(0, '127.0.0.1', r));
+    const port = await new Promise((r) => {
+      const probe = net.createServer();
+      probe.listen(0, '127.0.0.1', () => {
+        const free = probe.address().port;
+        probe.close(() => r(free));
+      });
+    });
+    const go = http.createServer((req, res) => late.listen(port, '127.0.0.1', () => res.end('listening')));
+    await new Promise((r) => go.listen(0, '127.0.0.1', r));
+    const preload = scratchFile('late-holder.cjs');
+    fs.writeFileSync(
+      preload,
+      `if (/cli\\.mjs$/.test(process.argv[1] || '')) {
+  const real = globalThis.fetch;
+  let told = false;
+  globalThis.fetch = async (...a) => {
     try {
-      const port = late.address().port;
+      return await real(...a);
+    } catch (e) {
+      if (!told && e && e.cause && e.cause.code === 'ECONNREFUSED') {
+        told = true;
+        await real(process.env.LATE_GO).then((r) => r.text());
+      }
+      throw e;
+    }
+  };
+}
+`
+    );
+    try {
       // Only what this start adds to server.log counts: an earlier run may have had the same port number.
       const logFrom = fs.statSync(`${ROOT}server.log`, { throwIfNoEntry: false })?.size ?? 0;
-      const st = await cliRaw(['start'], null, { BRIDGE_PORT: String(port) });
+      const st = await cliRaw(['start'], null, { BRIDGE_PORT: String(port), NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${preload.replace(/\\/g, '/')}"`.trim(), LATE_GO: `http://127.0.0.1:${go.address().port}/` });
       // That start did spawn a server: its line about the taken port lands in server.log (the same sentence, from the same check).
       const logged = `[bridge] 127.0.0.1:${port} is already taken, so this server did not start: the program on 127.0.0.1:${port} couldn't prove`;
       let log = '';
@@ -2144,6 +2173,7 @@ try {
         st.stdout + st.stderr + log.slice(-600)
       );
     } finally {
+      go.close();
       late.closeAllConnections?.();
       late.close();
     }
@@ -2188,6 +2218,101 @@ try {
       for (const socket of held) socket.destroy();
       mute.close();
     }
+  }
+
+  // P91: a program that takes the connection and hangs up, or answers with
+  // something that is no HTTP. Both read as "nothing on the port": `health`
+  // said "bridge server not running — start it", `stop` said "stopped (nothing
+  // was running)" with exit 0, and `start` started a server onto the taken
+  // port and gave up after 5 s. Only a refused connection means nothing is
+  // there; these two are named, with the step, and nothing is started.
+  {
+    const run = (file, args, port) =>
+      new Promise((resolve) => {
+        const t0 = Date.now();
+        const p = spawn('node', [file, ...args], { env: { ...env, BRIDGE_PORT: String(port) } });
+        let stdout = '';
+        let stderr = '';
+        p.stdout.on('data', (c) => (stdout += c));
+        p.stderr.on('data', (c) => (stderr += c));
+        const kill = setTimeout(() => p.kill(), 20000);
+        p.on('close', (status) => (clearTimeout(kill), resolve({ status, stdout, stderr, ms: Date.now() - t0 })));
+      });
+    const holder = async (onSocket) => {
+      const srv = net.createServer((socket) => (socket.on('error', () => {}), onSocket(socket)));
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      return srv;
+    };
+    const step = (port) => `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start\n`;
+    const oddly = (port) => `ERROR: the program on 127.0.0.1:${port} holds the port and does not answer like a chrome-bridge server (it closed the connection, or it is not a web server), ${step(port)}`;
+    const logFrom = fs.statSync(`${ROOT}server.log`, { throwIfNoEntry: false })?.size ?? 0;
+    // The connection is dropped once its request has arrived (closed as it is
+    // accepted, Node 18's fetch never settles and the 5 s limit names it), and
+    // an SSH server's first line stands for every program that is no web server.
+    const hangsUp = await holder((socket) => socket.once('data', () => socket.destroy()));
+    const noHttp = await holder((socket) => socket.write('SSH-2.0-OpenSSH_9.6\r\n'));
+    // Reset as it is accepted: Node 24's fetch throws that out of its own
+    // write (nodejs/undici#6075), which ended the CLI with a stack from
+    // node:net; older Nodes wait out the 5 s limit. Either sentence names it.
+    const resets = await holder((socket) => (socket.resetAndDestroy ? socket.resetAndDestroy() : socket.destroy()));
+    try {
+      for (const [what, srv] of [['hangs up', hangsUp], ['is not a web server', noHttp]]) {
+        const port = srv.address().port;
+        const [h, stop, st, tabs] = await Promise.all(['health', 'stop', 'start', 'tabs'].map((c) => run(`${ROOT}/cli.mjs`, [c], port)));
+        assert(
+          [h, stop, st, tabs].every((r) => r.status === 1 && r.stdout === '' && r.stderr === oddly(port) && r.ms < 4000),
+          `health, stop, start and tabs: a program on the port that ${what} is named with the step — not "not running", not "stopped (nothing was running)", and start does not wait for a server of its own`,
+          [h, stop, st, tabs].map((r) => `${r.ms} ms, exit ${r.status}: ${r.stdout}${r.stderr}`).join('\n')
+        );
+      }
+      // `update --check` reads the port once more by itself, unsigned: the same guard stands there.
+      const rsts = await Promise.all([['health'], ['start'], ['update', '--check']].map((a) => run(`${ROOT}/cli.mjs`, a, resets.address().port)));
+      assert(
+        rsts.every((r) => r.status === 1 && r.stdout === '' && /^ERROR: (update found no bridge server to read the connected extension's version from — )?the program on 127\.0\.0\.1:\d+ holds the port and does not answer /.test(r.stderr) && r.stderr.includes(step(resets.address().port).trim()) && !r.stderr.includes('node:net')),
+        'health, start and update --check: a program that resets the connection as it is made is named with the step (Node 24 ended with a stack from node:net)',
+        rsts.map((r) => `${r.ms} ms, exit ${r.status}: ${r.stdout}${r.stderr}`).join('\n')
+      );
+      // Nothing was started onto either port: a server that finds its port taken says so in server.log.
+      const log = fs.readFileSync(`${ROOT}server.log`).subarray(logFrom).toString();
+      assert(![hangsUp, noHttp, resets].some((srv) => log.includes(`127.0.0.1:${srv.address().port} is already taken`)), 'start: no server is started onto a port whose holder hangs up, resets or is not a web server', log.slice(-600));
+      // `update` ran `start`, dropped what it said and answered "bridge server
+      // not running — … start": one hop before the sentence that names the
+      // program. It gives start's sentence, and --check (which starts nothing)
+      // the check's own. From a copy with no server.mjs and no .git: whatever
+      // this update did, it could start nothing and move nothing.
+      const copy = join(fs.realpathSync(scratch), 'p91-copy'); // the CLI names itself by its real path
+      fs.mkdirSync(join(copy, 'extension'), { recursive: true });
+      for (const f of ['cli.mjs', 'drift.mjs', 'localauth.mjs', 'nativehost.mjs', 'extension/commands.js']) fs.copyFileSync(join(ROOT, f), join(copy, f));
+      fs.writeFileSync(join(copy, 'package.json'), JSON.stringify({ name: 'chrome-bridge', version: '1.0.0', type: 'module' }));
+      const port = hangsUp.address().port;
+      const copyCli = shellPath(join(copy, 'cli.mjs'));
+      const [up, upCheck] = await Promise.all([run(join(copy, 'cli.mjs'), ['update'], port), run(join(copy, 'cli.mjs'), ['update', '--check'], port)]);
+      const none = (again) => `ERROR: update found no bridge server to read the connected extension's version from — ${oddly(port).slice('ERROR: '.length).trim().replaceAll(CLI, copyCli)}; after that, run node ${copyCli} ${again} again\n`;
+      assert(
+        up.status === 1 && up.stdout === '' && up.stderr === none('update') && upCheck.status === 1 && upCheck.stdout === '' && upCheck.stderr === none('update --check'),
+        'update and update --check: a program on the port that hangs up is named with the step, in the words every command gives (not "bridge server not running … start"), and with what to run after it',
+        `${up.status}: ${up.stdout}${up.stderr}\n${upCheck.status}: ${upCheck.stdout}${upCheck.stderr}`
+      );
+    } finally {
+      for (const srv of [hangsUp, noHttp, resets]) srv.close();
+    }
+    // A connection that was never made says nothing about the port: a sandbox
+    // that allows no network fails `connect` with EPERM, and "a program holds
+    // the port … quit it" would send the reader to quit a healthy bridge. It
+    // reads as before (a preload stands in for the sandbox).
+    const sandbox = scratchFile('no-network.cjs');
+    fs.writeFileSync(sandbox, `globalThis.fetch = async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect EPERM 127.0.0.1'), { code: 'EPERM', syscall: 'connect' }) }); };\n`);
+    const boxed = await cliRaw(['health'], null, { NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require "${sandbox.replace(/\\/g, '/')}"`.trim() });
+    assert(boxed.status === 1 && !/holds the port|quit it/.test(boxed.stderr) && boxed.stderr.includes('bridge server not running'), 'health: a connection this program was not allowed to make (a sandbox with no network) is not read as a program on the port', boxed.stdout + boxed.stderr);
+    // The setup texts tell their reader to look for "Next: see who holds the
+    // port …" at the end of a refusal: every sentence that names that step
+    // leads to it so (the one for a key other users can read did not). And
+    // update adds no step of its own to what a refused stop said.
+    const authSrc = fs.readFileSync(`${ROOT}localauth.mjs`, 'utf8');
+    assert(
+      authSrc.split('${SEE_HOLDER(port)}').length > 3 && authSrc.split('${SEE_HOLDER(port)}').length === authSrc.split('Next: ${SEE_HOLDER(port)}').length && fs.readFileSync(`${ROOT}cli.mjs`, 'utf8').includes('stop said: ${said(stop)}`'),
+      'auth: every sentence that names the step for a program on the port leads to it with "Next: ", and update gives what a refused stop said as it is (it added the step a second time, or a wrong one)'
+    );
   }
 
   // The extension's half (1.34+): it reads the key through Chrome native
