@@ -61,7 +61,7 @@ export const WHO_HOLDS = (port) => (process.platform === 'win32' ? `netstat -ano
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'unsafe'
+    this.code = code; // 'unverified' | 'unsafe' | 'unreadable'
   }
 }
 
@@ -109,12 +109,15 @@ export function ensureKey(dir = stateDir()) {
 }
 
 // Client side: read only. A key other users could read can't vouch for anything.
-export function readKey(dir = stateDir()) {
+// This user's server replaces such a key at every request, before the client
+// reads it: one that is still open means another program answered, so the step
+// is the one for an unproven program, never `stop` (the same check refuses it).
+export function readKey(dir = stateDir(), port = 9333) {
   const file = join(dir, 'key');
   const d = inspect(dir);
   const f = d && inspect(file);
   if (!f) return null;
-  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users — restarting the bridge replaces it with a private key: node ${CLI} stop && node ${CLI} start`);
+  if (d.open || f.open) throw new LocalAuthError('unsafe', `${file} is readable by other OS users, and the program on the port did not replace it as this user's chrome-bridge server does — a server started now does: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`);
   const key = fs.readFileSync(file, 'utf8');
   return KEY_RE.test(key) ? key : null;
 }
@@ -152,15 +155,29 @@ export const UNAUTHENTICATED =
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   const cn = nonce();
   const where = base.replace(/^https?:\/\//, '');
+  const port = where.split(':')[1] || 9333;
   const r = await fetch(`${base}/auth?c=${cn}`, { signal: init.signal });
   const a = await r.json().catch(() => null);
-  const key = readKey(dir);
-  if (!key || typeof a?.s !== 'string' || !same(a.p, mac(key, 'server', cn, a.s)))
+  let key;
+  try {
+    key = readKey(dir, port);
+  } catch (e) {
+    if (e instanceof LocalAuthError) throw e;
+    // The key folder could not be read (a sandbox that hides it, a wrong
+    // owner). Something answered on the port, so no caller may take this for
+    // "not running" (stop said "nothing was running", exit 0).
+    throw new LocalAuthError('unreadable', `can't read this OS user's chrome-bridge key (${e.message}), so the bridge on port ${port} was not checked — it may be running. Give this user access to that folder, then run node ${CLI} health again`);
+  }
+  if (!key || typeof a?.s !== 'string' || !same(a.p, mac(key, 'server', cn, a.s))) {
+    // The step below works, so it must not be taken for the one cause where
+    // the server is this user's own and healthy: a CLI that reads another key folder.
+    const otherFolder = process.env.BRIDGE_STATE_DIR ? " BRIDGE_STATE_DIR is set here, so this CLI reads its key from another folder than a server started without it: if the server is yours, run the CLI with the server's value instead of quitting it." : '';
     throw new LocalAuthError(
       'unverified',
       // No `stop && start` here: stop is refused by the same check, so the start after && never ran (P80).
-      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(where.split(':')[1] || 9333)}), quit it, then run node ${CLI} start`
+      `the program on ${where} couldn't prove it is this OS user's chrome-bridge server, so nothing was sent to it.${otherFolder} Next: see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`
     );
+  }
   const method = (init.method || 'GET').toUpperCase();
   const header = `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, bodyHash(init.body))}`;
   return fetch(base + path, { ...init, headers: { ...init.headers, 'x-bridge-auth': header } });

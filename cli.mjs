@@ -8,7 +8,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve as resolvePath, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
-import { updateTarget } from './drift.mjs';
+import { updateTarget, versionNewer } from './drift.mjs';
 import { bridgeFetch, CLI as SELF, listCheckouts, LocalAuthError, shellPath, stateDir, WHO_HOLDS } from './localauth.mjs'; // SELF: this file's path, quoted when it holds a space
 import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // The shared command grammar (registry, tokenizer, parse/render) — a classic
@@ -96,6 +96,17 @@ const imgDims = (b) => {
 // works from the checkout, and an agent's shell is rarely there.
 const NOT_RUNNING = `bridge server not running — start it: node ${SELF} start`;
 
+// The worker and the shared parser can't know this file's path, so their
+// pointers name a bare `cli.mjs <command>` (the worker's "unknown type … match
+// them with cli.mjs update", the parser's "(see: cli.mjs profiles)"), and so do
+// the warnings of a server from before P67, which is the server a CLI talks to
+// right after an update. A bare name runs only from the checkout: the CLI fills
+// its own path in where an error or a warning leaves it (P82), as the worker's
+// cloudWords rewrites the same pointer for Cloud Bridge; the strings in the
+// extension stay as they are. Only before a command these messages name, and
+// never a name that already follows a folder or a quote.
+const withPath = (text) => String(text).replace(/(?<![\w/\\."'-])(?:node )?cli\.mjs (?=(?:update|extreload|profiles|health|start|stop)\b)/g, () => `node ${SELF} `);
+
 // /health, read only after the program on the port made the proof every
 // command asks for (`health` since P68; `profiles`, `start` and `uninstall`
 // since P81). Answering /health proves nothing: another program on the port
@@ -108,11 +119,8 @@ async function provenHealth() {
   try {
     res = await bridgeFetch(BASE, '/health');
   } catch (e) {
-    // The key folder could not be read (a sandbox that hides it, a wrong
-    // owner): the server may well be running, so "not running" would lie.
-    if (!(e instanceof LocalAuthError) && e?.path) fail(`can't read this OS user's chrome-bridge key (${e.message}), so the bridge on port ${PORT} was not checked — it may be running. Give this user access to that folder, then run node ${SELF} health again`);
     if (!(e instanceof LocalAuthError)) return null;
-    if (e.code !== 'unverified') fail(e.message);
+    if (e.code !== 'unverified') fail(e.message); // a key folder that can't be read, or one other OS users can: each names its own step
     const there = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).catch(() => null);
     // BRIDGE_STATE_DIR set for the CLI and not for the server reads the same: say so before "quit it".
     const otherFolder = process.env.BRIDGE_STATE_DIR ? ', or one that keeps its key in another folder than this CLI (BRIDGE_STATE_DIR is set here: if the server is yours, run the CLI with the server\'s value instead)' : '';
@@ -151,7 +159,7 @@ async function cmd(msg, soft) {
   // Server hygiene warnings and new page errors ride every reply; stderr, like
   // health's version warning, so they survive stdout pipes (stdout stays the
   // command's own result).
-  for (const line of replyWarnings(out)) console.error(line);
+  for (const line of replyWarnings(out)) console.error(withPath(line));
   if (out.ok) lastStop = batchStop(msg, out.result);
   if (!out.ok) {
     if (soft) return { error: String(out.error) };
@@ -606,7 +614,7 @@ async function runCommand(cmdName, args) {
       try {
         print(h);
         // Stale-extension-code warnings, precomputed by the server (#63).
-        for (const w of h.warn || []) console.error('⚠ ' + w);
+        for (const w of h.warn || []) console.error('⚠ ' + withPath(w));
         // Not a fault to fix: the human switched these profiles off for local
         // agents (popup → ⚙ Settings → Local AI agents).
         if (h.localOff?.length) console.error(`note: Local AI agents is switched off in the chrome-bridge popup of: ${h.localOff.join(', ')} — unreachable until the user switches it on (⚙ Settings)`);
@@ -702,7 +710,7 @@ async function runCommand(cmdName, args) {
       // chrome://extensions reload.
       for (let i = 0; i < 8 && !health.extension; i++) {
         await new Promise((r) => setTimeout(r, 250));
-        health = await provenHealth();
+        health = (await provenHealth()) || health;
       }
       const started = 'started (log: ' + logPath + ')';
       print(
@@ -741,6 +749,11 @@ async function runCommand(cmdName, args) {
         h = await getHealth();
       }
       if (!h) fail(`bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
+      // update reads a server that can't make the proof too (one from before
+      // the key must be updatable), so what such a program says is held to two
+      // rules: the folder it names never becomes a line to paste, and the
+      // release it names can only move this checkout forward.
+      const proven = await bridgeFetch(BASE, '/health').then(() => true, () => false);
       const plan = updateTarget((h.profiles || []).map((p) => ({ pid: p.id, name: p.name, v: p.v, install: p.install })), SELF);
       if (plan.error) fail(plan.error);
       const target = plan.target === 'tag' ? plan.tag : 'the branch';
@@ -748,6 +761,11 @@ async function runCommand(cmdName, args) {
       const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
       const serverHere = !!h.repo && samePath(String(h.repo).replace(/[\\/]$/, ''), repo);
       const before = pkgVersion();
+      // Back is where the releases from before the key are: their CLI sends
+      // every command unsigned to whatever holds the port. Any program on the
+      // port could name one, and a clean clone followed it there (the review).
+      if (!proven && plan.target === 'tag' && before && versionNewer(before, plan.tag.slice(1)))
+        fail(`update would move this checkout back, from ${before} to ${plan.tag}, and the program on port ${PORT} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, run node ${SELF} start, then node ${SELF} update again`);
       const steps = [];
       let changed = false;
       const isGit = fs.existsSync(join(repo, '.git'));
@@ -817,10 +835,8 @@ async function runCommand(cmdName, args) {
       const restart = serverHere && (changed || h.v !== after || serverDrift);
       // The folder comes from /health, which anything on the port can answer:
       // it becomes a line to paste only once that program has made the proof
-      // every command asks for (update itself still reads an unproven server:
-      // one from before the key must be updatable).
-      const proven = !serverHere && typeof h.repo === 'string' && (await bridgeFetch(BASE, '/health').then(() => true, () => false));
-      const elsewhere = proven ? `it runs from ${h.repo}; run node ${shellPath(join(h.repo, 'cli.mjs'))} update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
+      // every command asks for.
+      const elsewhere = proven && typeof h.repo === 'string' ? `it runs from ${h.repo}; run node ${shellPath(join(h.repo, 'cli.mjs'))} update` : `it isn't this OS user's bridge server — run node ${SELF} start to see what holds the port`;
       if (check) {
         print({ repo, target, via: isGit ? 'git' : 'download', steps, restart: serverHere ? 'when anything changed or the server runs older code' : `no — ${elsewhere}`, ...(plan.note ? { note: plan.note } : {}) });
         break;
@@ -871,13 +887,23 @@ async function runCommand(cmdName, args) {
       // server is someone else's install).
       // The folder it names is printed, so it is read from a server that made
       // the proof (P81); a program that can't is left alone, in fixed words.
-      const answers = await fetch(`${BASE}/health`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json()).then((x) => x?.ok === true, () => false);
-      const h = answers ? await bridgeFetch(BASE, '/health').then((r) => r.json()).catch(() => null) : null;
+      // It can't be stopped either (stop makes the same check), and it must not
+      // hold the uninstall up: any program on the port could, forever.
+      let h = null;
+      try {
+        h = await (await bridgeFetch(BASE, '/health')).json();
+      } catch (e) {
+        if (e instanceof LocalAuthError)
+          kept.push(
+            e.code === 'unverified'
+              ? `the program on port ${PORT} couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it (${WHO_HOLDS(PORT)} shows what holds the port)`
+              : `the server on port ${PORT} is left running — ${e.message}`
+          );
+      }
       const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
       if (h?.ok && (!h.repo || samePath(String(h.repo).replace(/[\\/]$/, ''), repo)))
         actions.push(['stop the bridge server', () => stopServer()]);
       else if (h?.ok) kept.push(`the running bridge server belongs to another folder (${h.repo}) — left running`);
-      else if (answers) kept.push(`the program on port ${PORT} answers like a bridge server and couldn't prove it is this OS user's — left running (${WHO_HOLDS(PORT)} shows what holds the port)`);
       // The agent skill: our symlink, or a copy of our skill.
       const skill = join(homedir(), '.claude', 'skills', 'chrome-bridge');
       let st = null;
@@ -1308,14 +1334,6 @@ try {
   const [, , cmdName, ...args] = process.argv;
   await run(cmdName, args);
 } catch (cause) {
-  // The worker and the shared parser can't know this file's path, so their
-  // pointers name a bare `cli.mjs <command>` (the worker's "unknown type …
-  // match them with cli.mjs update", the parser's "(see: cli.mjs profiles)"),
-  // and that runs only from the checkout. The CLI fills its own path in on the
-  // way out (P82), as the worker's cloudWords rewrites the same pointer for
-  // Cloud Bridge; the strings in the extension stay as they are. A name that
-  // already follows a folder or a quote is left alone.
-  const withPath = (text) => text.replace(/(?<![\w/\\."'-])(?:node )?cli\.mjs (?=[a-z])/g, () => `node ${SELF} `);
   console.error(`ERROR: ${withPath(String(cause).replace(/^(Error:\s*)+/, ''))}`);
   process.exitCode = 1;
 }

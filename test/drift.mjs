@@ -58,6 +58,7 @@ test('update never targets a store version that is not a release number (S1: dot
   const evil = updateTarget([{ v: '99./../../../../../../attacker/evil/archive/main', install: 'store' }]);
   assert.equal(evil.target, undefined);
   assert.match(evil.error, /is not a release number — nothing changed/);
+  assert.ok(!evil.error.includes('attacker'), 'the version is not quoted: update may have read it from a program that proved nothing');
   assert.match(updateTarget([{ v: '1.33.1', install: 'store' }, { v: '2.0.0-x', install: 'store' }]).error, /not a release number/);
 });
 

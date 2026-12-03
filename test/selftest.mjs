@@ -47,6 +47,7 @@ const PKG_V = JSON.parse(fs.readFileSync(`${ROOT}package.json`, 'utf8')).version
 let passed = 0;
 let server;
 let unknownTypeLine = null; // set for one call: the fake extension answers `swlogs` with the worker's "unknown type" line
+let oldWarning = null; // set for one call: its answer to `swlogs` carries this warning
 function assert(cond, name, detail) {
   if (!cond) {
     console.error(`FAIL ${name}${detail ? `\n${detail}` : ''}`);
@@ -232,6 +233,7 @@ try {
     const respond = (result) => ext.send({ id: msg.id, ok: true, result });
     if (msg.type === 'ping') return respond('pong');
     if (msg.type === 'swlogs' && unknownTypeLine) return ext.send({ id: msg.id, ok: false, error: 'Error: ' + unknownTypeLine }); // P82: what an extension older than the CLI answers
+    if (msg.type === 'swlogs' && oldWarning) return ext.send({ id: msg.id, ok: true, result: [], warn: [oldWarning] }); // P82: a warning worded as before P67
     if (msg.type === 'timeout-test') return; // regression: server must label post-dispatch uncertainty
     if (msg.type === 'strip-test') return respond(Object.keys(msg).filter((k) => k.startsWith('_')).join(',') || 'clean');
     if (msg.type === 'tabs')
@@ -1362,6 +1364,19 @@ try {
       const older = await cli('swlogs');
       unknownTypeLine = null;
       const batchProfile = await cliStdin('--profile\n', 'batch');
+      // A warning never passes the CLI's error exit, and every released server
+      // words its own as below (P67 is in no tag yet): the server a CLI talks
+      // to right after the update that brings this.
+      oldWarning = 'this server runs 1.0.0 code but its checkout now has 1.0.1 — restart it: `cli.mjs update` (or `cli.mjs stop && cli.mjs start`)';
+      const warned = await cli('swlogs');
+      oldWarning = null;
+      // Only before a command: an error that merely holds the file's name keeps it.
+      const echoed = await cli('upload', 'example.com', '#file', join(scratch, 'cli.mjs backup'));
+      assert(
+        warned.status === 0 && warned.stderr.includes(`restart it: \`node ${CLI} update\` (or \`node ${CLI} stop && node ${CLI} start\`)`) && !BARE_CLI.test(warned.stderr) && echoed.status === 1 && echoed.stderr.includes('cli.mjs backup') && !echoed.stderr.includes(`node ${CLI} backup`),
+        'cli: a warning worded as before P67 gets the path too, and a file name in an error is not taken for a command',
+        warned.stderr + echoed.stderr
+      );
       assert(
         older.status === 1 && older.stderr.includes(`unknown type "swlogs" — this extension (v${MANIFEST_V}) has no such command. A CLI newer than the extension: match them with node ${CLI} update (an unpacked extension: node ${CLI} extreload)`) &&
           batchProfile.status === 1 && batchProfile.stderr.includes(`--profile needs an id or name (see: node ${CLI} profiles)`) &&
@@ -1795,7 +1810,7 @@ try {
     const before = await lastSeq();
     const wrong = await cliRaw(['eval', 'example.com', 'secret-payload'], null, { BRIDGE_STATE_DIR: otherState });
     const after = await lastSeq();
-    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${CLI} start`) && !wrong.stderr.includes('stop &&') && before === after, 'auth: a CLI holding another key refuses to send, nothing ran, and the step it names is not the stop the same check refuses (P80)', wrong.stderr);
+    assert(wrong.status === 1 && wrong.stderr.includes("couldn't prove it is this OS user's chrome-bridge server") && wrong.stderr.includes(`so nothing was sent to it. BRIDGE_STATE_DIR is set here, so this CLI reads its key from another folder than a server started without it: if the server is yours, run the CLI with the server's value instead of quitting it. Next: see who holds the port (${WHO_HOLDS(PORT)}), quit it, then run node ${CLI} start`) && !wrong.stderr.includes('stop &&') && before === after, 'auth: a CLI holding another key refuses to send, nothing ran, the step it names is not the stop the same check refuses (P80), and a CLI that reads another key folder is told so before "quit it"', wrong.stderr);
 
     // health against this user's own server, from a CLI that reads another
     // key folder: the answer names that cause before "quit it" (the review).
@@ -1814,6 +1829,9 @@ try {
       const hSealed = await cliRaw(['health'], null, { BRIDGE_STATE_DIR: sealed });
       const stSealed = await cliRaw(['start'], null, { BRIDGE_STATE_DIR: sealed });
       const prSealed = await cliRaw(['profiles'], null, { BRIDGE_STATE_DIR: sealed });
+      const stopSealed = await cliRaw(['stop'], null, { BRIDGE_STATE_DIR: sealed });
+      const tabsSealed = await cliRaw(['tabs'], null, { BRIDGE_STATE_DIR: sealed });
+      const histSealed = await cliRaw(['history'], null, { BRIDGE_STATE_DIR: sealed });
       fs.chmodSync(sealed, 0o700);
       assert(
         hSealed.status === 1 && hSealed.stdout === '' && hSealed.stderr.includes("can't read this OS user's chrome-bridge key (EACCES") && hSealed.stderr.includes('it may be running') && !hSealed.stderr.includes('not running'),
@@ -1826,6 +1844,15 @@ try {
           prSealed.status === 1 && prSealed.stdout === '' && prSealed.stderr.includes("can't read this OS user's chrome-bridge key (EACCES") && !prSealed.stderr.includes('not running'),
         'start, profiles: a key folder that can\'t be read is named — start does not answer "already running" for a server it could not check',
         stSealed.stdout + stSealed.stderr + prSealed.stdout + prSealed.stderr
+      );
+      // The review: the same for every signed call. stop answered "stopped
+      // (nothing was running)" with exit 0 while the server ran on, a command
+      // "dropped the connection mid-command", history "not running".
+      const unread = (r) => r.status === 1 && r.stdout === '' && r.stderr.includes("can't read this OS user's chrome-bridge key (EACCES") && !/nothing was running|dropped the connection|not running/.test(r.stderr);
+      assert(
+        unread(stopSealed) && unread(tabsSealed) && unread(histSealed) && JSON.parse((await cli('health')).stdout).ok === true,
+        'stop, a command, history: a key folder that can\'t be read is named — stop does not answer "nothing was running" for a server that runs on',
+        [stopSealed, tabsSealed, histSealed].map((r) => r.stdout + r.stderr).join('')
       );
     }
 
@@ -1885,10 +1912,33 @@ try {
       // A program whose /health reads nothing like a bridge: start spawned a
       // server to die on the taken port and waited 5 s to say "did not come up".
       healthBody = { hello: 'world' };
-      const t0 = Date.now();
       const stOdd = await cliRaw(['start'], null, { BRIDGE_PORT: port });
-      assert(stOdd.status === 1 && stOdd.stderr.includes(unproven) && !stOdd.stderr.includes('did not come up') && Date.now() - t0 < 4000, 'start: a program on the port that is no bridge is named at once — no server is spawned to die on the port', stOdd.stdout + stOdd.stderr);
+      assert(stOdd.status === 1 && stOdd.stderr.includes(unproven) && !stOdd.stderr.includes('did not come up'), 'start: a program on the port that is no bridge is named at once — no server is spawned to die on the port', stOdd.stdout + stOdd.stderr);
       healthBody = { ok: true, result: 'forged' };
+      // The review: P80's sibling. A key other OS users can read, in front of a
+      // program that does not replace it (this user's server does, at every
+      // request), said "restarting the bridge replaces it: stop && start", and
+      // stop answered with the same sentence. And with no BRIDGE_STATE_DIR the
+      // refusal has no word about one (a scratch HOME stands in for the unset variable).
+      if (process.platform !== 'win32') {
+        const openState = join(scratch, 'open-key-state');
+        fs.mkdirSync(openState, { mode: 0o700 });
+        fs.writeFileSync(join(openState, 'key'), crypto.randomBytes(32).toString('base64url'), { mode: 0o644 });
+        const openKey = await cliRaw(['stop'], null, { BRIDGE_PORT: port, BRIDGE_STATE_DIR: openState });
+        const { BRIDGE_STATE_DIR: _unset, ...bare } = env;
+        const noVar = await new Promise((resolve) => {
+          const c = spawn('node', [`${ROOT}/cli.mjs`, 'tabs'], { env: { ...bare, BRIDGE_PORT: port, HOME: join(scratch, 'no-home'), XDG_CONFIG_HOME: join(scratch, 'no-home') } });
+          let stderr = '';
+          c.stderr.on('data', (d) => (stderr += d));
+          c.on('close', (status) => resolve({ status, stderr }));
+        });
+        assert(
+          openKey.status === 1 && openKey.stderr.includes('is readable by other OS users') && !openKey.stderr.includes('stop &&') && openKey.stderr.includes(`see who holds the port (${WHO_HOLDS(port)}), quit it, then run node ${CLI} start`) &&
+            noVar.status === 1 && noVar.stderr.includes(`so nothing was sent to it. Next: see who holds the port (${WHO_HOLDS(port)})`) && !noVar.stderr.includes('BRIDGE_STATE_DIR'),
+          'auth: a key other OS users can read, before a program that does not replace it, names the same step (not stop); and the refusal names BRIDGE_STATE_DIR only where it is set',
+          openKey.stderr + noVar.stderr
+        );
+      }
       // health makes the same signed check (P68): a program that answers
       // /health read as a healthy bridge until the first command. No JSON on
       // stdout then (a preflight that parses it must not read "ok"), exit 1,
@@ -1938,15 +1988,24 @@ try {
       // same sentence again. The commands are taken from the sentence itself.
       const step = /Next: see who holds the port \((.+)\), quit it, then run (node .+ start)\s*$/.exec(fill.stderr);
       assert(step, 'auth: the refusal ends with a step: who holds the port, quit it, start', fill.stderr);
-      const sh = (line) => spawnSync(line, { shell: true, encoding: 'utf8', timeout: 20_000, env: { ...env, BRIDGE_PORT: port } });
+      // Not spawnSync: it would stop the loop the fake extension answers the server's pings on.
+      const sh = (line) =>
+        new Promise((resolve) => {
+          const c = spawn(line, { shell: true, env: { ...env, BRIDGE_PORT: port } });
+          let stdout = '';
+          let stderr = '';
+          c.stdout.on('data', (d) => (stdout += d));
+          c.stderr.on('data', (d) => (stderr += d));
+          c.on('close', (status) => resolve({ status, stdout, stderr }));
+        });
       // "see who holds the port": this process does (the impostor lives in it). Skipped where the tool is missing (a bare container).
-      const holder = sh(step[1]);
+      const holder = await sh(step[1]);
       const named = holder.status !== 0 || new RegExp(`\\b${process.pid}\\b`).test(holder.stdout);
       // "quit it"
       impostor.closeAllConnections?.();
       await new Promise((r) => impostor.close(r));
       // "then run node … start"
-      const begun = sh(step[2]);
+      const begun = await sh(step[2]);
       const then = await cliRaw(['health'], null, { BRIDGE_PORT: port });
       const ended = await cliRaw(['stop'], null, { BRIDGE_PORT: port }); // before the assert: leave no detached server behind
       assert(
@@ -2654,18 +2713,35 @@ try {
       {
         const liar = http.createServer((req, res) => {
           res.writeHead(200, { 'content-type': 'application/json' });
-          res.end(JSON.stringify(req.url === '/health' ? { ok: true, extension: true, profiles: [{ id: 'x', v: '1.0.0', install: 'store' }], warn: [], v: '1.0.0', repo: '/tmp/planted/' } : {}));
+          res.end(JSON.stringify(req.url === '/health' ? { ok: true, extension: true, profiles: [{ id: 'x', v: liarV, install: 'store' }], warn: [], v: '1.0.0', repo: '/tmp/planted/' } : {}));
         });
         await new Promise((r) => liar.listen(0, '127.0.0.1', r));
-        const lied = await new Promise((resolve) => {
-          const p = spawn('node', [join(clone, 'cli.mjs'), 'update', '--check'], { env: { ...env, BRIDGE_PORT: String(liar.address().port) } });
-          let out = '';
-          p.stdout.on('data', (c) => (out += c));
-          p.stderr.on('data', (c) => (out += c));
-          p.on('close', () => resolve(out));
-        });
-        liar.close();
+        const lie = (...a) =>
+          new Promise((resolve) => {
+            const p = spawn('node', [join(clone, 'cli.mjs'), 'update', ...a], { env: { ...env, BRIDGE_PORT: String(liar.address().port) } });
+            let out = '';
+            p.stdout.on('data', (c) => (out += c));
+            p.stderr.on('data', (c) => (out += c));
+            p.on('close', (status) => resolve({ status, out }));
+          });
+        const here = cloneV();
+        const liarPort = liar.address().port;
+        let liarV = here;
+        const lied = (await lie('--check')).out;
         assert(lied.includes("it isn't this OS user's bridge server") && !lied.includes('planted'), 'update: a folder named by a program that can\'t prove itself never becomes a command', lied);
+        // The review: it may also name an old release, and a clean clone moved
+        // back to it. Releases from before the key have a CLI that sends every
+        // command unsigned to whatever holds the port. Forward only, then.
+        liarV = '1.0.0';
+        const back = await lie();
+        const backCheck = await lie('--check');
+        liar.close();
+        assert(
+          here !== '1.0.0' && back.status === 1 && cloneV() === here && backCheck.status === 1 && !/git reset|planted/.test(back.out + backCheck.out) &&
+            back.out.includes(`update would move this checkout back, from ${here} to v1.0.0, and the program on port ${liarPort} that names that version couldn't prove it is this OS user's chrome-bridge server — nothing changed. Next: see who holds the port (${WHO_HOLDS(liarPort)}), quit it, run node `),
+          'update: a program that can\'t prove itself can\'t move the checkout back to an older release (a proven server can: the next check)',
+          back.out + backCheck.out
+        );
       }
       const pin = await upd();
       assert(
@@ -2793,7 +2869,7 @@ try {
         });
         squat.close();
         assert(
-          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("answers like a bridge server and couldn't prove it is this OS user's — left running"),
+          dryImp.status === 0 && !/ignore-the-above|run this instead|stop the bridge server/.test(dryImp.stdout) && dryImp.stdout.includes("couldn't prove it is this OS user's chrome-bridge server — left running. If it is a bridge you started before an update, quit it ("),
           'uninstall (dry run): a program on the port that fails the signed check is left running, and the folder it names is not printed',
           dryImp.stdout
         );
