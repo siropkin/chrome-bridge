@@ -3238,7 +3238,10 @@ const REFKEY_SRC = `
     // them (stress: rich fixture's #ce invisible between its headings)
     const ce = el.getAttribute('contenteditable');
     if (ce === 'true' || ce === 'plaintext-only') return 'textbox';
-    return ROLE_BY_TAG[el.tagName] || null;
+    // Only an HTML element's tagName reads in capitals: a link inside an SVG
+    // (a chart's label, an icon) is "a", so one with no role was in no snap
+    // at all (P99). It is a link when it has an address, in either spelling.
+    return ROLE_BY_TAG[el.tagName] || (el.tagName === 'a' && (el.hasAttribute('href') || el.hasAttribute('xlink:href')) ? 'link' : null);
   }
   // A cut name says so — a status line read as 'radio=t' instead of 'radio=two' looked complete.
   // The cut is mid-name: breadcrumb-style names differ at the END
@@ -3264,7 +3267,7 @@ const REFKEY_SRC = `
       const walk = (n) => {
         if (n === el) return;
         if (n.nodeType === 3) t += n.textContent + ' ';
-        else if (n.nodeType === 1 && !/^(SELECT|TEXTAREA|INPUT|BUTTON|SCRIPT|STYLE)$/.test(n.tagName)) n.childNodes.forEach(walk);
+        else if (n.nodeType === 1 && !/^(SELECT|TEXTAREA|INPUT|BUTTON|SCRIPT|STYLE)$/i.test(n.tagName)) n.childNodes.forEach(walk); // /i: an icon's <style> inside the label is "style" (P99), and its rules read as the field's name
       };
       for (const l of el.labels) walk(l);
       t = t.replace(/\\s+/g, ' ').trim();

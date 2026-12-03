@@ -1223,6 +1223,20 @@ s_refs() {
   assert_grep "and one with no name shows its address" "$OUT/refs-svg.log" '^[* ]*link @e[0-9]+ (file|http)://[^ ]+$'
   cat "$OUT/refs-svg-href.log" "$OUT/refs-svg.log" >"$OUT/refs-svg-both.log" 2>/dev/null
   assert_ngrep "no SVG link prints an object's name" "$OUT/refs-svg-both.log" 'object SVGAnimatedString'
+  # P99: the same links as a chart writes them, with no role. An SVG link's
+  # tagName is "a", which the role lookup did not know: they were in no snap.
+  # One with an address in the old spelling (xlink:href) and one with none,
+  # which is a group and no link. A click on the ref follows the link.
+  "${CLI[@]}" eval "$H" "const p = document.createElement('div'); p.innerHTML = '<svg width=\"400\" height=\"30\"><a href=\"static.html?x=refs-plain\"><text x=\"0\" y=\"20\">Plain chart link</text></a><a xlink:href=\"static.html?x=refs-old\"><text x=\"140\" y=\"20\">Old chart link</text></a><a><text x=\"280\" y=\"20\">No address</text></a></svg>'; document.body.append(p); 'added'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" snap "$H" --href --profile "$P1" >"$OUT/refs-svg-plain.log" 2>&1
+  assert_grep "snap lists an SVG link that has no role" "$OUT/refs-svg-plain.log" '^[* ]*link "Plain chart link" @e[0-9]+ (file|http)://[^ ]*/static\.html\?x=refs-plain$'
+  assert_grep "and one whose address is spelled xlink:href" "$OUT/refs-svg-plain.log" '^[* ]*link "Old chart link" @e[0-9]+ (file|http)://[^ ]*/static\.html\?x=refs-old$'
+  assert_ngrep "an SVG <a> with no address is no link" "$OUT/refs-svg-plain.log" 'No address'
+  "${CLI[@]}" click "$H" "@$(grep -m1 'link "Plain chart link"' "$OUT/refs-svg-plain.log" | grep -oE '@e[0-9]+' | tr -d '@')" --profile "$P1" >"$OUT/refs-svg-click.log" 2>&1
+  "${CLI[@]}" wait "x=refs-plain" --js "document.readyState === 'complete'" --profile "$P1" >/dev/null 2>&1
+  got=$("${CLI[@]}" eval "x=refs-plain" "document.title" --profile "$P1" 2>/dev/null)
+  [ "$got" = "stress static" ] && ok "a click on its ref follows the link" || bad "a click on an SVG link's ref follows the link (the click said: $(head -1 "$OUT/refs-svg-click.log" | cut -c1-200); the page it should open has the title: ${got:-nothing})"
+  "${CLI[@]}" nav "x=refs-plain" "$FX/$H" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" nav "$H" "$long" --profile "$P1" >/dev/null 2>&1
   got=$("${CLI[@]}" eval "x=refs-long" "document.title + ' ' + location.search.length" --profile "$P1" 2>/dev/null)
   [ "$got" = "stress static 300" ] && ok "and the printed address, given to nav, opens the page" || bad "the printed address, given to nav, opens the page (title and query length: ${got:-nothing})"

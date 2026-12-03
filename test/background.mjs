@@ -4225,6 +4225,22 @@ test('snap --href gives a link\'s address whole; without the flag a nameless lin
   assert.deepEqual(refPage([['Playlist', long], ['', long]]).snap().split('\n').filter((l) => l.includes('link')), ['link "Playlist" @e3', `link @e4 ${long.slice(0, 57)}…`], 'no flag: a named link has no address, a nameless one its first 57 characters');
 });
 
+test('an SVG link with no role is in the snap, and an icon\'s <style> inside a label is not the field\'s name (P99: an SVG element\'s tagName is as written, "a" and "style", and the lookups knew capitals only)', () => {
+  const svg = (baseVal) => ({ baseVal, animVal: baseVal });
+  const link = (attr) => ({ tagName: 'a', baseURI: 'https://example.test/reports/index.html', hasAttribute: (name) => name === attr });
+  const text = (textContent) => ({ nodeType: 3, textContent });
+  const icon = { nodeType: 1, tagName: 'svg', childNodes: [{ nodeType: 1, tagName: 'style', childNodes: [text('.a{fill:red}')] }, { nodeType: 1, tagName: 'title', childNodes: [text('Info')] }] };
+  const field = { tagName: 'INPUT', type: 'text', value: '', labels: [{ nodeType: 1, tagName: 'LABEL', childNodes: [icon, text(' Email ')] }] };
+  const lines = refPage([['Plain', svg('chart?year=2026'), link('href')], ['Old', svg('/old'), link('xlink:href')], ['No address', svg(''), link('')], ['Html', 'https://example.test/h'], ['', '', field]]).snap(true).split('\n').slice(2);
+  assert.deepEqual(lines, [
+    'link "Plain" @e3 https://example.test/reports/chart?year=2026',
+    'link "Old" @e4 https://example.test/old',
+    // an <a> with no address is no link, as in an SVG it is only a group
+    'link "Html" @e5 https://example.test/h',
+    'textbox "Info Email" @e6',
+  ]);
+});
+
 test('snap names the address of a link inside an SVG, whole against the page\'s own address (P89: its href is an object, and the line read "[object SVGAnimatedString]")', () => {
   const svg = (baseVal) => ({ baseVal, animVal: baseVal, toString: () => '[object SVGAnimatedString]' });
   const at = { baseURI: 'https://example.test/reports/index.html' };
