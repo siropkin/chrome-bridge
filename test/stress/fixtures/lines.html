@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress lines</title>
+<style>#code { width: 300px; height: 40px; border: 1px solid #999; }</style>
+</head>
+<body>
+  <!-- P61: text with line breaks, typed with real keys. #plain is a textarea.
+       #code works the way a code editor in a page does today (Monaco 0.55):
+       no textarea and no contenteditable, a <div> with an EditContext. It
+       keeps its own lines: typed text adds to the current line, the Enter
+       KEY starts a new one, and nothing else does. Every key is recorded by
+       name (P48), so a failed check can name a key the suite did not send. -->
+  <h1>Lines fixture</h1>
+  <textarea id="plain" rows="4" cols="30"></textarea>
+  <div id="code" tabindex="0" role="textbox" aria-label="code editor"></div>
+  <!-- a single-line field: Enter here sends the form (window.sent counts) -->
+  <form onsubmit="window.sent++; return false"><input id="single"></form>
+  <pre id="model"></pre>
+  <script>
+    window.__keys = [];
+    document.addEventListener('keydown', (e) => window.__keys.push(e.key === ' ' ? 'Space' : e.key), true);
+    window.model = [''];
+    window.sent = 0;
+    const code = document.getElementById('code');
+    const draw = () => { document.getElementById('model').textContent = window.model.join('\n'); };
+    code.editContext = new EditContext();
+    code.editContext.addEventListener('textupdate', (e) => { window.model[window.model.length - 1] += e.text; draw(); });
+    code.addEventListener('keydown', (e) => { if (e.keyCode === 13) { e.preventDefault(); window.model.push(''); draw(); } });
+  </script>
+</body>
+</html>

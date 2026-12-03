@@ -4784,7 +4784,8 @@ const trustedFocusSrc = (target, key) => `(() => {
   // (Shift alone still types: Shift+a = 'A').
   const shortcut = parts.some((m) => ['Control', 'Ctrl', 'Alt', 'Meta', 'Cmd', 'Command'].includes(m));
   const needsField = !keyIn || (!shortcut && (base.length === 1 || ['Backspace', 'Delete', 'Insert'].includes(base)));
-  if (needsField && !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))
+  // el.editContext: a code editor's input today (Monaco 0.55 on Chrome is a <div> with an EditContext, no textarea).
+  if (needsField && !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.editContext))
     throw new Error('no text field focused — pass an @ref|css target or click the field first' + (keyIn ? ' (only text-editing keys need a field; Escape/Enter/Tab/arrows dispatch to whatever holds focus)' : ''));
   return '<' + el.tagName.toLowerCase() + (el.isContentEditable ? ' contenteditable' : '') + '>';
 })()`;
@@ -5054,13 +5055,26 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         typing = true;
         const what = await runEval(tab.id, trustedFocusSrc(msg.target));
         const delay = Math.min(25, 15000 / (msg.value.length || 1));
-        const chars = [...msg.value];
+        // A line break is the Enter key (P61; Puppeteer and Playwright type it
+        // the same way). Sent as a character it has no key and Chrome inserts
+        // nothing for it: "one\ntwo" arrived as "onetwo" in a textarea and as
+        // one long line in a code editor, behind "typed 7 chars".
+        const chars = [...msg.value.replace(/\r\n?/g, '\n')];
+        const breaks = chars.filter((c) => c === '\n').length;
+        // A single-line field can't hold one: Enter there sends its form, and
+        // the rest of the text would be typed into whatever page comes next.
+        if (breaks && what === '<input>')
+          throw new Error('the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
         await noFrame();
         let checked = Date.now();
         beforeDispatch();
         for (let i = 0; i < chars.length; i++) {
           // Typing can take 15 s: long enough for the page to load a frame and focus it.
-          if (cloudLink(msg._link) && Date.now() - checked > 1000) {
+          // An Enter can take the tab itself somewhere else (a chat that
+          // opens a page, a script that follows a link): looked at after each
+          // one. runCommand's catch names where the tab is now.
+          if (cloudLink(msg._link) && (Date.now() - checked > 1000 || chars[i - 1] === '\n')) {
+            if (await offLimitsNow(msg)) throw new Error(`typing stopped after ${i} of ${chars.length} chars`);
             await refuseOffLimitsFrame(tab.id, msg, `Typing stopped after ${i} of ${chars.length} chars: the rest could have gone into such a frame. Read the field back before deciding`);
             checked = Date.now();
           }
@@ -5069,10 +5083,10 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
           // readback instead of retrying the whole payload.
           if (!drivenTabs.has(tab.id))
             throw new Error('released mid-type — the tab was released (⏏?) after ' + i + '/' + chars.length + ' chars; readback with eval before deciding');
-          await cdpKeyEvent(tab.id, chars[i]);
+          await cdpKeyEvent(tab.id, chars[i] === '\n' ? 'Enter' : chars[i]);
           await new Promise((r) => setTimeout(r, delay));
         }
-        res = `typed ${msg.value.length} chars into ${what} (trusted)`;
+        res = `typed ${chars.length} chars into ${what} (trusted)` + (breaks ? ` — ${breaks} line break${breaks === 1 ? '' : 's'} sent as the Enter key` : '');
       }
     } finally {
       if (typing) await runEval(tab.id, 'window.__bridgeTyping = false').catch(() => {});

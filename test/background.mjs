@@ -821,7 +821,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
     },
     findTab: async () => ({ id: 7 }), awaitMark: async () => {},
     // The off-limits frame check (P45): state.frame stands for a page that holds such a frame.
-    cloudLink: () => true, FRAME_UNDER_INPUT: 'input', FRAME_UNDER_CHOOSER: 'chooser',
+    cloudLink: () => true, FRAME_UNDER_INPUT: 'input', FRAME_UNDER_CHOOSER: 'chooser', offLimitsNow: async () => null,
     refuseOffLimitsFrame: async (tabId, _msg, outcome) => {
       assert.equal(tabId, 7);
       state.frameChecks.push(outcome);
@@ -862,6 +862,50 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
     mutations: () => commands.filter(({ method }) => method.startsWith('Input.') || method === 'DOM.setFileInputFiles' || method === 'Runtime.callFunctionOn'),
   };
 }
+
+test('trusted type sends a line break as the Enter key, a Windows line ending as one, and says so (P61: as a character it has no key, and "one\\ntwo" arrived as "onetwo")', async () => {
+  const typed = async (value) => {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const keys = [];
+    harness.context.cdpKeyEvent = async (_tabId, key) => keys.push(key);
+    return [await harness.context.routeTrusted({ type: 'type', trusted: true, diff: false, deadlineAt: Date.now() + 70_000, target: '#target', value }), keys];
+  };
+  assert.deepEqual(await typed('a\nb'), ['typed 3 chars into #target (trusted) — 1 line break sent as the Enter key', ['a', 'Enter', 'b']]);
+  assert.deepEqual(await typed('a\r\nb\rc\n'), ['typed 6 chars into #target (trusted) — 3 line breaks sent as the Enter key', ['a', 'Enter', 'b', 'Enter', 'c', 'Enter']], 'the count is of the keys sent');
+  assert.deepEqual(await typed('ab'), ['typed 2 chars into #target (trusted)', ['a', 'b']], 'text on one line answers as before');
+});
+
+test('trusted type refuses a line break for a single-line <input> before any key, and after an Enter a cloud link looks at where the tab is before the next key (P61 review: Enter there sends the form, and the rest was typed into the next page)', async () => {
+  const run = async (value, { field = '<textarea>', off = () => false } = {}) => {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const keys = [];
+    const runEval = harness.context.runEval;
+    Object.assign(harness.context, {
+      cdpKeyEvent: async (_tabId, key) => keys.push(key),
+      runEval: async (tabId, payload) => (payload.startsWith('focus:') ? field : runEval(tabId, payload)),
+      offLimitsNow: async () => off(keys),
+    });
+    const result = await harness.context.routeTrusted({ type: 'type', trusted: true, diff: false, deadlineAt: Date.now() + 70_000, target: '#target', value }).catch((e) => e.message); // an Error of the vm's realm
+    assertCdpCleanup(harness);
+    return [result, keys];
+  };
+  const [refused, none] = await run('query\nmore', { field: '<input>' });
+  assert.equal(refused, 'the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
+  assert.deepEqual(none, []);
+  assert.deepEqual(await run('query', { field: '<input>' }), ['typed 5 chars into <input> (trusted)', ['q', 'u', 'e', 'r', 'y']], 'an <input> still takes text on one line');
+  // The tab went somewhere off-limits with the Enter: no key after it. (runCommand's catch then names where the tab is.)
+  assert.deepEqual(await run('a\nbc', { off: (keys) => keys.includes('Enter') }), ['typing stopped after 2 of 4 chars', ['a', 'Enter']]);
+  assert.deepEqual((await run('a\nbc'))[1], ['a', 'Enter', 'b', 'c']);
+});
+
+test('trusted typing takes an element with an EditContext as a text field (P61: Monaco 0.55 is a <div> with one, and was refused as "no text field focused")', () => {
+  const context = vm.createContext({ DEEPQ: '' });
+  vm.runInContext(source.slice(source.indexOf('const trustedFocusSrc ='), source.indexOf('// SW-side CDP dispatch.')), context);
+  const focused = (el) => vm.runInContext(vm.runInContext('trustedFocusSrc', context)('', ''), vm.createContext({ document: { activeElement: { tagName: 'DIV', ...el } } }));
+  assert.equal(focused({ editContext: {} }), '<div>');
+  assert.equal(focused({ isContentEditable: true }), '<div contenteditable>');
+  assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
+});
 
 const cdpActions = ['click', 'hover', 'drag', 'press', 'type', 'upload', 'chooser'];
 function cdpActionMessage(action, diff = true) {

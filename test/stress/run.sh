@@ -1306,6 +1306,29 @@ s_trusted() {
   if grep -q '^submitted:hello$' "$OUT/trusted-enter.log"; then ok "trusted Enter fires keypress + implicit submit"
   else bad "trusted Enter fires keypress + implicit submit (wanted submitted:hello, see out/trusted-enter.log) — $(why "keypress.html?x=trusted" Enter)"; fi
   "${CLI[@]}" close "keypress.html?x=trusted" --profile "$P1" >/dev/null 2>&1
+  # P61: a line break in trusted text is the Enter key. Sent as a character it
+  # has no key, and Chrome inserts no text below a space: a textarea got
+  # "onetwo" and a code editor one long line, behind "typed 7 chars". #code is
+  # what a code editor in a page is today (Monaco 0.55): a <div> with an
+  # EditContext, which trusted typing refused as "no text field focused"; it
+  # keeps its own lines, and only the Enter KEY starts one.
+  local N="lines.html?x=trusted" got
+  "${CLI[@]}" open "$FX/$N" --profile "$P1" >/dev/null 2>&1
+  front "$N" --profile "$P1"
+  "${CLI[@]}" type "$N" '#plain' --trusted --profile "$P1" -- $'one\ntwo' >"$OUT/trusted-lines.log" 2>&1
+  "${CLI[@]}" type "$N" '#code' --trusted --profile "$P1" -- $'ab\ncd' >>"$OUT/trusted-lines.log" 2>&1
+  got=$("${CLI[@]}" eval "$N" 'JSON.stringify([document.getElementById("plain").value, window.model])' --profile "$P1" 2>/dev/null)
+  if [ "$got" = '["one\ntwo",["ab","cd"]]' ]; then ok "trusted type keeps a line break: two lines in a textarea, and in an EditContext editor that takes only the Enter key"
+  else bad "trusted type keeps a line break (wanted [\"one\\ntwo\",[\"ab\",\"cd\"]], got ${got:-nothing}; see out/trusted-lines.log) — $(why "$N" o n e Enter t w o a b Enter c d)"; fi
+  assert_grep "and the answer says the line break went as the Enter key" "$OUT/trusted-lines.log" '^typed 7 chars into <textarea> \(trusted\) — 1 line break sent as the Enter key$'
+  assert_grep "an element with an EditContext is a text field for trusted typing" "$OUT/trusted-lines.log" '^typed 5 chars into <div> \(trusted\) — 1 line break sent as the Enter key$'
+  # a single-line <input> can't hold a line break: Enter there sends the form,
+  # and the rest of the text would be typed into the next page
+  "${CLI[@]}" type "$N" '#single' --trusted --profile "$P1" -- $'find\nmore' >"$OUT/trusted-lines.log" 2>&1 && bad "a line break typed into an <input> must be refused" || true
+  assert_grep "a line break for a single-line <input> is refused, with the next step" "$OUT/trusted-lines.log" '^ERROR: the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: .* Nothing was typed — type one line, then press <match> Enter --trusted$'
+  got=$("${CLI[@]}" eval "$N" 'JSON.stringify([document.getElementById("single").value, window.sent])' --profile "$P1" 2>/dev/null)
+  [ "$got" = '["",0]' ] && ok "and nothing was typed or sent" || bad "a refused line break typed or sent something (value and submit count: ${got:-nothing})"
+  "${CLI[@]}" close "$N" --profile "$P1" >/dev/null 2>&1
   # One way to aim (#70): click, hover, drag and the trusted point each read the
   # target's box by themselves. A box with no size answered a bare 'clicked'
   # (Gmail's action buttons are 0x0 until their row is hovered), and on a page
@@ -1620,7 +1643,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue

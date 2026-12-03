@@ -288,6 +288,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     per-char typing — triggers autocomplete/keystroke UIs;
                                     '--' separator for '--'-leading text, same as fill;
                                     long-form text (>2000 chars) is paste's job; --trusted = CDP keys
+                                    (a line break in the text is then the Enter key; an <input> refuses one)
   press <match> <key> [@ref|css] [--diff] [--trusted]  key press on focused or given element
                                     (Enter/Tab/Escape/Backspace/Delete/Insert/arrows/Home/End/
                                     PageUp/PageDown, or one char — space = " "; unknown names
