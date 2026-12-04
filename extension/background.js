@@ -5850,8 +5850,27 @@ const dragSrc = (from, to) => `(async () => {
 // pages with scroll-behavior: smooth. up/down page by 85% of the scroller.
 // App shells (Linear, Gmail) scroll an inner panel, not the window — when the
 // document itself can't move, scroll the tallest visible overflow panel instead.
+const MAIN_SCROLLER = `
+  const mainScroller = () => {
+    let scroller = document.scrollingElement || document.documentElement;
+    if (scroller.scrollHeight <= scroller.clientHeight + 8) {
+      let best = null;
+      for (const el of document.querySelectorAll('*')) {
+        const cs = getComputedStyle(el);
+        if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 8 && el.clientHeight > 100) {
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0 && (!best || el.clientHeight > best.clientHeight)) best = el;
+        }
+      }
+      if (best) scroller = best;
+    }
+    return scroller;
+  };
+  const scrollerName = (s) => s === document.scrollingElement || s === document.documentElement || s === document.body ? 'window' : '<' + s.tagName.toLowerCase() + (s.id ? '#' + s.id : '') + '>';
+`;
 const scrollSrc = (what) => `(() => {
   ${DEEPQ}
+  ${MAIN_SCROLLER}
   const what = ${JSON.stringify(what)};
   const o = { behavior: 'instant' };
   if (!['top', 'bottom', 'up', 'down'].includes(what)) {
@@ -5859,18 +5878,7 @@ const scrollSrc = (what) => `(() => {
     el.scrollIntoView({ ...o, block: 'center' });
     return 'scrolled ' + what + ' into view';
   }
-  let scroller = document.scrollingElement || document.documentElement;
-  if (scroller.scrollHeight <= scroller.clientHeight + 8) {
-    let best = null;
-    for (const el of document.querySelectorAll('*')) {
-      const cs = getComputedStyle(el);
-      if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 8 && el.clientHeight > 100) {
-        const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && (!best || el.clientHeight > best.clientHeight)) best = el;
-      }
-    }
-    if (best) scroller = best;
-  }
+  const scroller = mainScroller();
   const isWin = scroller === document.scrollingElement || scroller === document.documentElement || scroller === document.body;
   const y0 = Math.round(scroller.scrollTop);
   const d = Math.round((isWin ? innerHeight : scroller.clientHeight) * 0.85);
@@ -5878,9 +5886,47 @@ const scrollSrc = (what) => `(() => {
   else if (what === 'bottom') scroller.scrollTo({ ...o, top: scroller.scrollHeight });
   else scroller.scrollTo({ ...o, top: scroller.scrollTop + (what === 'up' ? -d : d) });
   const y1 = Math.round(scroller.scrollTop);
-  const name = isWin ? 'window' : '<' + scroller.tagName.toLowerCase() + (scroller.id ? '#' + scroller.id : '') + '>';
+  const name = scrollerName(scroller);
   return 'scrolled ' + what + ' ' + name + ' (' + y0 + ' → ' + y1 + ')' + (y1 !== y0 ? '' : ' — nothing moved (at the end, or no scrollable content)');
 })()`;
+
+// scroll --until (backlog 14): the page (down|bottom) or a box (@ref|css) to
+// its end, again and again, until the text is on the page; then the text into
+// view. A list that loads 30 rows a scroll cost a scroll and a look for every
+// 30 rows. Ends when the text shows, when the box stopped growing twice, or
+// after 20 s (run it again to go on).
+const scrollUntilSrc = (what, until) => `(async () => {
+  ${DEEPQ}
+  ${MAIN_SCROLLER}
+  const what = ${JSON.stringify(what)}, until = ${JSON.stringify(until)};
+  const text = () => { const b = document.getElementById('bridge-banner'); const t = document.body?.innerText || ''; return b ? t.replace(b.innerText, '') : t; };
+  const box = what === 'down' || what === 'bottom' ? mainScroller() : mustQuery(what);
+  const name = what === 'down' || what === 'bottom' ? scrollerName(box) : what;
+  const t0 = Date.now();
+  let rounds = 0, still = 0;
+  while (!text().includes(until)) {
+    if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + rounds + ' scrolls of ' + name + ' in 20 s, and it was still growing — run the same command again to go on');
+    const h0 = box.scrollHeight;
+    box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+    rounds++;
+    const grew = await new Promise((done) => {
+      const t1 = Date.now();
+      const tick = () => (box.scrollHeight > h0 || text().includes(until) ? done(true) : Date.now() - t1 > 1500 ? done(false) : setTimeout(tick, 100));
+      tick();
+    });
+    if (grew) still = 0;
+    else if (++still >= 2) throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
+  }
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode())
+    if (n.nodeValue.includes(until) && !n.parentElement?.closest('#bridge-banner')) { n.parentElement?.scrollIntoView({ behavior: 'instant', block: 'center' }); break; }
+  return 'scrolled ' + name + ' ' + rounds + ' time' + (rounds === 1 ? '' : 's') + ' until "' + until + '" showed, and brought it into view';
+})()`;
+
+// A hidden tab's page holds back what loads as it is scrolled (backlog 14:
+// four scrolls of an empty list before the agent found emulate focus). Said
+// once per tab, under the first scroll there.
+const ASLEEP = 'this tab is in the background, where pages often hold back what loads as you scroll (long lists, images, animations): if nothing new shows, scroll <match> <down|@box> --until "<text>" runs under focus emulation, or run emulate <match> focus once for several steps';
 
 // Mutation-driven wait (puppeteer `polling: 'mutation'` style): the predicate
 // re-runs on every mutation batch (microtask latency) instead of a fixed
@@ -8479,7 +8525,10 @@ async function handle(msg) {
     const tab = await findTab(msg);
     // --diff shines here: lazy-loaded content is DOM mutations, so the
     // settle + snap-diff returns exactly what the scroll revealed.
-    return await actAndVerify(tab.id, msg, () => runEval(tab.id, scrollSrc(msg.target)));
+    if (msg.until != null) return await inFront(tab, msg, 'scroll without --until, step by step', () => actAndVerify(tab.id, msg, () => runEval(tab.id, scrollUntilSrc(msg.target, msg.until))));
+    const scrolled = await actAndVerify(tab.id, msg, () => runEval(tab.id, scrollSrc(msg.target)));
+    if ((await runEval(tab.id, 'document.visibilityState').catch(() => null)) === 'hidden') msg._aside = onceFor(tab.id, 'asleep', ASLEEP, null);
+    return scrolled;
   }
 
   if (msg.type === 'upload') {

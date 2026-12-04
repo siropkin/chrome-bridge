@@ -127,10 +127,13 @@ press <match> <key> [@ref|css] [--diff] [--trusted]   key press (Enter/Tab/Escap
 hover <match> <@ref|css> [--diff] [--trusted]   hover (opens hover menus); --trusted = CDP Input
                                   (a menu that opens on CSS :hover needs it: a synthetic
                                   hover nothing reacted to ends 'no observable page effect')
-scroll <match> <up|down|top|bottom|@ref|css> [--diff]
+scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]
                                   scroll (finds the real scroller — app shells like
                                   Linear/Gmail scroll an inner panel, not the window);
-                                  --diff shows what lazy-loaded in
+                                  --diff shows what lazy-loaded in; --until text scrolls
+                                  the page or a box to its end until the text shows
+                                  (one command for a list that loads as it is scrolled;
+                                  on a hidden tab under focus emulation of its own)
                                   [--diff] on an action: baseline snap, act, settle (100ms DOM
                                   quiet, 3s cap), then the diff of exactly the action's effects,
                                   prefixed with a VERDICT — succeeded / needs_human / blocked /

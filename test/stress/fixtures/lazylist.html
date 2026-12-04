@@ -1,0 +1,15 @@
+<!doctype html>
+<title>bridge lazy list</title>
+<body style="font:14px sans-serif;margin:0">
+  <!-- backlog 14: a list that loads 30 rows each time its end comes into view
+       (IntersectionObserver), as long lists do; a hidden tab's page loads none -->
+  <h1 style="margin:12px">Lazy list</h1>
+  <div id="list" style="height:300px;overflow-y:auto;border:1px solid #ccc;margin:12px"><ul id="rows"></ul><div id="end">loading…</div></div>
+  <script>
+    let n = 0;
+    const rows = document.getElementById('rows');
+    const more = () => { for (let i = 0; i < 30 && n < 600; i++) { const li = document.createElement('li'); li.textContent = 'Item ' + ++n; rows.appendChild(li); } };
+    more();
+    new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) setTimeout(more, 150); }, { root: document.getElementById('list') }).observe(document.getElementById('end'));
+  </script>
+</body>

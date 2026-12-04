@@ -476,7 +476,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'tabs', 'tabs git', 'doctor', 'doctor --fix', 'open https://a.test/x', 'nav gh https://a.test --diff', 'close gh', 'close gh --all',
     'snap gh', 'snap gh main --diff --href --skeleton --find "the box"', 'snap gh --no-fold', 'snap gh --text', 'snap gh main --text --from 20000', 'click gh @e1 --dbl --diff --trusted', 'drag gh @e1 @e2 --diff --trusted',
     'dialog gh accept', 'dialog gh dismiss --text hunter2', 'fill gh @e1 --diff -- hunter2', 'clear gh @e1 --diff', 'type gh @e1 --diff --trusted -- hunter2',
-    'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff',
+    'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff', 'scroll gh "#list" --until "Item 437" --diff',
     'upload gh @e1 a.txt b.txt --chooser --diff', 'ask gh "what now?"', 'wait gh .done', 'wait gh --text Saved --timeout 5000', 'wait gh --js "a === 1" --world main', 'wait gh --human', 'wait gh --pixel-change',
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
@@ -524,4 +524,13 @@ test('replayLine: failed, redacted and worker-restarting steps are comments; --p
     { type: 'wait', js: true }, { type: 'shot', crop: 'z' }, { type: 'emulate', dsf: '2' }, { type: 'fetch', headers: 'x' }, { type: 'upload', files: 'a.txt' }])
     assert.doesNotThrow(() => [C.replayLine(msg), C.replayLine(msg, { raw: true })], json(msg));
   for (const type of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) assert.equal(C.replayLine({ type }), null, type);
+});
+
+test('scroll --until: the text rides the message; up/top, a missing text and a stray flag are refused by name (backlog 14)', async () => {
+  assert.deepEqual((await parse('scroll gh "#list" --until "Item 437"')).msg, { type: 'scroll', urlMatch: 'gh', target: '#list', until: 'Item 437' });
+  assert.deepEqual((await parse('scroll gh down --until Done --diff')).msg, { type: 'scroll', urlMatch: 'gh', target: 'down', until: 'Done', diff: true });
+  await assert.rejects(parse('scroll gh top --until Done'), /--until scrolls toward the end: use down, bottom, or the box's @ref\|css \(not top\)/);
+  await assert.rejects(parse('scroll gh down --until'), /^Error: --until needs the text to scroll until: scroll <match> <down\|bottom\|@ref\|css> --until "Item 437"$/);
+  await assert.rejects(parse('scroll gh down --until --diff'), /--until needs the text/);
+  await assert.rejects(parse('scroll gh down --fast'), /unknown flag --fast \(flags: --diff, --until\)/);
 });

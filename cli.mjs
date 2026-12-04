@@ -404,9 +404,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     --html: the -- text is markup — the paste event carries
                                     text/html + a tag-stripped text/plain fallback, and
                                     block editors parse it into native blocks in one shot
-  scroll <match> <up|down|top|bottom|@ref|css> [--diff]
+  scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]
                                     scroll the page (or an element into view); --diff
-                                    shows what lazy-loaded in
+                                    shows what lazy-loaded in. --until text scrolls the
+                                    page (down|bottom) or a box (@ref|css) to its end
+                                    again and again until the text is on the page, then
+                                    brings it into view (≤20 s; a list that loads as it
+                                    is scrolled); on a hidden tab it runs under focus
+                                    emulation for that one command, like --trusted
                                     [--diff] on an action: baseline snap, act, settle (100ms DOM
                                     quiet, 3s cap), then the diff of exactly the action's effects,
                                     prefixed with a VERDICT — succeeded / needs_human / blocked /

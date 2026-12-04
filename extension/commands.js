@@ -114,7 +114,7 @@
     entry('press', 'Act', B, 'press <match> <key> [@ref|css] [--diff] [--trusted]'),
     entry('hover', 'Act', B, 'hover <match> <@ref|css> [--diff] [--trusted]'),
     entry('paste', 'Act', B, 'paste <match> [@ref|css] [--diff] [--html] [-- <text>]', { diskBound: 'clipboard' }),
-    entry('scroll', 'Navigate', B, 'scroll <match> <up|down|top|bottom|@ref|css> [--diff]'),
+    entry('scroll', 'Navigate', B, 'scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]'),
     entry('upload', 'Act', B, 'upload <match> <@ref|css> <file...> [--chooser] [--diff]', { diskBound: '<file...>' }),
     entry('ask', 'Observe', B, 'ask <match> <question>', RO),
     entry('wait', 'Hand-off', B, 'wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]', { pageCode: '--js' }),
@@ -513,8 +513,16 @@
       }
 
       case 'scroll': {
-        const rest = takeFlags(args, ['--diff'], 2, 'scroll <match> <up|down|top|bottom|@ref|css> [--diff]');
-        return out({ type: 'scroll', urlMatch: rest[0], target: rest[1], ...(args.includes('--diff') ? { diff: true } : {}) });
+        // --until text: scroll the page (down|bottom) or a box (@ref|css) to its
+        // end again and again until the text is on the page — a list that loads
+        // 30 rows a scroll cost a call per 30 rows (backlog 14).
+        const usage = 'scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]';
+        const u = args.indexOf('--until');
+        const until = u < 0 ? null : args[u + 1];
+        if (u >= 0 && (until === undefined || until.startsWith('--') || !until)) fail('--until needs the text to scroll until: scroll <match> <down|bottom|@ref|css> --until "Item 437"');
+        const rest = takeFlags(u < 0 ? args : [...args.slice(0, u), ...args.slice(u + 2)], ['--diff', '--until'], 2, usage);
+        if (until != null && ['up', 'top'].includes(rest[1])) fail(`--until scrolls toward the end: use down, bottom, or the box's @ref|css (not ${rest[1]})`);
+        return out({ type: 'scroll', urlMatch: rest[0], target: rest[1], ...(until != null ? { until } : {}), ...(args.includes('--diff') ? { diff: true } : {}) });
       }
 
       case 'ask':
@@ -996,7 +1004,7 @@
     paste: (m, raw) => `paste ${shellq(m.urlMatch)}${m.target ? ' ' + shellq(m.target) : ''}${m.html ? ' --html' : ''}${D(m)} -- ${V(raw, m.value)}`,
     press: (m) => `press ${shellq(m.urlMatch)} ${shellq(m.key)}${m.target ? ' ' + shellq(m.target) : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     hover: (m) => `hover ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
-    scroll: (m) => `scroll ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)}`,
+    scroll: (m) => `scroll ${shellq(m.urlMatch)} ${shellq(m.target)}${m.until != null ? ' --until ' + shellq(m.until) : ''}${D(m)}`,
     // Absolute paths and filenames are local sensitive data; never preserve
     // them in a durable replay file. raw: each file as the caller gave it — a
     // path, the address of one not downloaded yet ({url}), else its name.
