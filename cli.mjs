@@ -667,6 +667,16 @@ async function run(cmdName, args) {
     await runCommand(cmdName, args);
     await reportCompletion(cmdName || 'help', started);
   } catch (cause) {
+    // --help later in the line (scroll <match> <target> --help) reached the
+    // command's own flags and was refused (an unknown flag, an extra argument): the help it asked for
+    // is that command's usage (backlog 16). Where the word is the command's
+    // text (note <match> --help) nothing refuses it, and it stays text.
+    const h = args.find((x) => x === '--help' || x === '-h');
+    if (h && (new RegExp(`(?:flag |argument ')${h}(?![\\w-])`).test(String(cause)) || /^(?:Error: )?usage: /.test(String(cause))) && usageOf(cmdName)) {
+      console.log(usageOf(cmdName));
+      await reportCompletion('help', started);
+      return;
+    }
     await reportCompletion(cmdName || 'help', started, String(cause));
     throw cause;
   } finally {

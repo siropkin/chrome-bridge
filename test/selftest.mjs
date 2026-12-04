@@ -1076,6 +1076,14 @@ try {
   assert(helpUnknown.status !== 0 && helpUnknown.stderr.includes('unknown command: nope — did you mean: note?'), 'cli help <wrong word> is the one-line unknown-command answer', helpUnknown.stdout + helpUnknown.stderr);
   const helpLater = await cli('note', 'help-later-probe', '--help');
   assert(helpLater.stdout.includes('"type":"note"') && helpLater.stdout.includes('"text":"--help"'), 'cli --help after the first word is the command\'s own text, not a request for help', helpLater.stdout + helpLater.stderr);
+  // Backlog 16: `scroll id:7 "#list" --help` was "unknown flag --help": a --help
+  // later in the line that the command would refuse is a request for its help.
+  const helpScroll = await cli('help', 'scroll');
+  for (const argv of [['scroll', 'id:7', '#list', '--help'], ['click', 'example.com', '@e1', '-h'], ['shot', 'example.com', 'a.png', '--help'], ['dialog', 'example.com', '--help']]) {
+    const r = await cli(...argv);
+    const want = argv[0] === 'scroll' ? helpScroll.stdout : (await cli('help', argv[0])).stdout;
+    assert(r.status === 0 && r.stdout === want && !r.stderr, `cli ${argv.join(' ')} = help ${argv[0]} (a --help the command refuses)`, r.stdout + r.stderr);
+  }
 
   // Stress-fix tripwires: selftest drives a FAKE extension, so the service
   // worker's own guards can't be executed here — assert them at source level.
