@@ -2,4 +2,8 @@
 # The only pre-landing gate: CI runs on push (after landing), and agents
 # commit straight to master. Enable once per clone:
 #   git config core.hooksPath .githooks
+# Git gives a hook its own GIT_DIR (in a linked worktree, and under `git -C`),
+# and every git command the selftest runs in its scratch folders would then
+# write into this repository instead. Dropped here, and by the selftest itself.
+unset $(git rev-parse --local-env-vars)
 exec node test/selftest.mjs

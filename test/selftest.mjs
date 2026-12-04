@@ -6,10 +6,23 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { bridgeFetch, CLI, listCheckouts, mac, nonce, otherPort, portNonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
+
+// Git hands a hook its own GIT_DIR (in a linked worktree, and under
+// `git -C` or `git rebase --exec`). The update tests below run `git init`,
+// `commit` and `tag` in scratch folders, and with GIT_DIR set each of them
+// writes into the repository the variable names: a push from a worktree,
+// through the pre-push hook, set core.bare in this checkout and gave it
+// three commits and a tag v1.0.0 (P106). No GIT_* variable reaches this run
+// or what it starts. (`--git-env`: this file's own check of that line.)
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+if (process.argv[2] === '--git-env') {
+  console.log(JSON.stringify(Object.keys(process.env).filter((k) => k.startsWith('GIT_'))));
+  process.exit(0);
+}
 
 // A free ephemeral port per run, not a fixed one: with a fixed port two
 // concurrent selftests (two agents, a pre-push hook beside a manual run)
@@ -1538,6 +1551,20 @@ try {
     assert(spawnSync('node', ['--check', `${ROOT}extension/background.js`]).status === 0, 'ext: background.js parses (node --check)');
     assert(spawnSync('node', ['--check', `${ROOT}extension/commands.js`]).status === 0, 'ext: commands.js parses (node --check)');
     assert(spawnSync('bash', ['-n', `${ROOT}install.sh`]).status === 0, 'install.sh parses (bash -n)');
+
+    // P106: git's own variables never reach the tests' git calls. Asked of
+    // this file as a hook would start it, and of the hook with a `node` in
+    // front of the real one that prints what it was handed.
+    {
+      const asHook = { ...process.env, GIT_DIR: scratchFile('some-repo/.git'), GIT_INDEX_FILE: scratchFile('some-repo/.git/index'), GIT_WORK_TREE: scratch, GIT_AUTHOR_DATE: '2001-01-01T00:00:00Z' };
+      const left = spawnSync(process.execPath, [`${ROOT}test/selftest.mjs`, '--git-env'], { encoding: 'utf8', env: asHook });
+      assert(left.stdout === '[]\n', 'selftest: started with GIT_DIR set (a hook in a linked worktree), none of git\'s variables is left for its scratch `git init`, `commit` and `tag` — they landed in the real repository', left.stdout + left.stderr);
+      const bin = scratchFile('hook-bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(join(bin, 'node'), '#!/bin/sh\necho "GIT_DIR=${GIT_DIR-unset} GIT_INDEX_FILE=${GIT_INDEX_FILE-unset} GIT_WORK_TREE=${GIT_WORK_TREE-unset} $*"\n', { mode: 0o755 });
+      const hook = spawnSync('sh', [`${ROOT}.githooks/pre-push`], { cwd: ROOT, encoding: 'utf8', env: { ...asHook, PATH: bin + delimiter + process.env.PATH } });
+      assert(hook.status === 0 && hook.stdout === 'GIT_DIR=unset GIT_INDEX_FILE=unset GIT_WORK_TREE=unset test/selftest.mjs\n', 'pre-push hook: drops the variables git gave it before it runs the selftest', hook.stdout + hook.stderr);
+    }
 
     // The toolbar popup (copy tab reference): the manifest must point at real
     // files, and popup.js is never executed by this suite (the fake extension
