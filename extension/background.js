@@ -2071,6 +2071,7 @@ const ACT_VERBS = {
   unemulate: ['clearing device emulation', 'cleared device emulation'],
   resize: ['resizing window', 'resized window'],
   fetch: ['fetching', 'fetched'],
+  cookies: ['reading cookies', 'read cookies'],
 };
 function activityPhrases(msg) {
   if (msg.type === 'note') {
@@ -7929,6 +7930,33 @@ async function cmdUpload(tab, msg) {
 }
 
 const shotFallbackQ = new Map(); // windowId -> captureVisibleTab fallback chain (see cmdShot's catch)
+// cookies <match> [name] (backlog 31): the tab's cookies through its debugger
+// session (no cookies permission), HttpOnly ones included. A cookie can be a
+// login, so a list cuts every value short and hides the ones scripts cannot
+// read; only a cookie asked for by name is printed whole. The command line only.
+const COOKIE_CUT = 8;
+function cookieLines(cookies, name) {
+  const when = (c) => (c.session || !(c.expires > 0) ? 'session' : 'expires ' + new Date(c.expires * 1000).toISOString().slice(0, 10));
+  const about = (c) => `${c.domain}${c.path}${c.httpOnly ? ' HttpOnly' : ''}${c.secure ? ' Secure' : ''}${c.sameSite ? ' SameSite=' + c.sameSite : ''} · ${when(c)}`;
+  if (name !== undefined) {
+    const hits = cookies.filter((c) => c.name === name);
+    if (!hits.length) throw new Error(`no cookie named "${name}" for this tab's address — it has: ${cookies.map((c) => c.name).join(', ') || 'none'}`);
+    return hits.map((c) => `${c.name}=${c.value}\n  ${about(c)}`).join('\n');
+  }
+  if (!cookies.length) return "no cookies for this tab's address";
+  const lines = cookies.map((c) => {
+    const v = c.httpOnly ? `(hidden: HttpOnly, ${c.value.length} chars)` : c.value.length > COOKIE_CUT ? c.value.slice(0, COOKIE_CUT) + `… (${c.value.length} chars)` : c.value;
+    return `${c.name}=${v} · ${about(c)}`;
+  });
+  return lines.join('\n') + `\n(values are cut, and hidden where scripts cannot read them: cookies <match> <name> prints one whole)`;
+}
+async function cmdCookies(msg) {
+  if (cloudLink(msg._link)) throw new Error('cookies is for the command line only: a cookie can be a login');
+  const tab = await findTab(msg);
+  const { cookies = [] } = await withDbg(tab.id, () => chrome.debugger.sendCommand({ tabId: tab.id }, 'Network.getCookies', { urls: [tab.url] }));
+  return cookieLines(cookies, msg.name);
+}
+
 // shot <match> out.pdf (backlog 23): Chrome's own print of the page as it is
 // now (what was typed, opened or changed in the tab), background graphics on.
 async function shotPdf(tab, msg) {
@@ -8807,6 +8835,8 @@ async function handle(msg) {
     });
     return { id: tab.id, width: msg.width, height: msg.height };
   }
+
+  if (msg.type === 'cookies') return cmdCookies(msg);
 
   if (msg.type === 'shot') {
     const tab = await findTab(msg);

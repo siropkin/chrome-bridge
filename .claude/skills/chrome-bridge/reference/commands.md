@@ -278,6 +278,9 @@ history [match] [-n N] [--batch out]
                                   VERBATIM — a token inside the JS lands in the export, so never
                                   embed secrets in eval; use fetch/env reads instead)
 swlogs                            service-worker console tail (errors/warnings)
+cookies <match> [name]            the tab's cookies: name, domain, path, HttpOnly, Secure,
+                                  SameSite, expiry; values cut, and hidden where scripts cannot
+                                  read them — [name] prints that one whole (the command line only)
 clipboard                         print the OS clipboard as text (what a page's Copy button put
                                   there; the command line only — it can hold a password)
 extreload                         reload the extension from disk — picks up code changes

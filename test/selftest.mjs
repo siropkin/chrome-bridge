@@ -327,7 +327,7 @@ try {
     // scope 'layer': a modal appended past the cut — cli echoes it to stderr too.
     if (msg.type === 'snap' && msg.scope === 'layer')
       return respond('tree line A\n… truncated at 300 nodes\n(modal layer past the cut — shown anyway; drill: snap <match> @ref)\ndialog @e9 modal\n  button "Accept all" @e10');
-    if (['snap', 'press', 'type', 'hover', 'net', 'perf', 'click', 'fill', 'paste', 'navigate', 'scroll', 'ask', 'upload', 'console', 'note', 'measure', 'grid', 'open', 'close', 'mark', 'release', 'activate', 'unemulate', 'wait', 'emulate', 'resize', 'dialog', 'drag', 'clear'].includes(msg.type)) return respond(msg); // echo for flag-parsing checks
+    if (['snap', 'press', 'type', 'hover', 'net', 'perf', 'click', 'fill', 'paste', 'navigate', 'scroll', 'ask', 'upload', 'console', 'note', 'measure', 'grid', 'open', 'close', 'mark', 'release', 'activate', 'unemulate', 'wait', 'emulate', 'resize', 'dialog', 'drag', 'clear', 'cookies'].includes(msg.type)) return respond(msg); // echo for flag-parsing checks
     return respond(null);
   });
   await new Promise((r) => setTimeout(r, 100));
@@ -581,6 +581,11 @@ try {
   );
   const pasteEmpty = await cliRaw(['paste', 'example.com', '@e2'], null, { BRIDGE_CLIPBOARD: '' });
   assert(pasteEmpty.status !== 0 && pasteEmpty.stderr.includes('clipboard is empty'), 'cli paste fails loudly on an empty clipboard', pasteEmpty.stdout + pasteEmpty.stderr);
+  // cookies (backlog 31): the command line's own, sent to the extension as is.
+  const cookiesOne = await cli('cookies', 'example.com', 'sid');
+  assert(cookiesOne.status === 0 && cookiesOne.stdout.includes('"type":"cookies"') && cookiesOne.stdout.includes('"name":"sid"'), 'cli cookies <match> <name> asks for that cookie', cookiesOne.stdout + cookiesOne.stderr);
+  const cookiesBad = await cli('cookies');
+  assert(cookiesBad.status !== 0 && cookiesBad.stderr.includes('usage: cookies <match> [name]'), 'cli cookies needs a <match>', cookiesBad.stdout + cookiesBad.stderr);
   // clipboard (backlog 25): the OS clipboard as text, the command line only.
   const clip = await cliRaw(['clipboard'], null, { BRIDGE_CLIPBOARD: 'ORDER-42' });
   assert(clip.status === 0 && clip.stdout === 'ORDER-42\n', 'cli clipboard prints the clipboard', clip.stdout + clip.stderr);
@@ -1116,7 +1121,7 @@ try {
     // answer given ahead to a pop-up question (dialogAheadFor: its session
     // waits across commands for the question, as an emulation's does).
     assert(bg.split('await attachDbg(').length === 7 && bg.split('await detachDbg(').length === 8, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
-    assert(bg.split('withDbg(').length === 11, 'ext: all 10 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, shot to a PDF, perf)');
+    assert(bg.split('withDbg(').length === 12, 'ext: all 11 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, shot to a PDF, cookies, perf)');
     // CDP commands serialize per tab — an unemulate racing a sibling's
     // sendCommand tore the shared session mid-flight (5.5% of interleaved
     // CDP commands in stress). (Remaining bare withCdp sites: release's

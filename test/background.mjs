@@ -5338,3 +5338,29 @@ test('shot to a .pdf: Chrome prints the page as it is, background on, with the p
   assert.deepEqual(banner, ['off', 'on true']);
   await assert.rejects(context.shotPdf({ id: 7 }, { format: 'pdf', _link: 'cloud' }), /^Error: a PDF of a page is saved by the command line only/);
 });
+
+test('cookies: a list cuts every value and hides the ones scripts cannot read; one asked for by name is whole, HttpOnly too; a cloud link is refused (backlog 31)', async () => {
+  const jar = [
+    { name: 'theme', value: 'dark', domain: '127.0.0.1', path: '/', httpOnly: false, secure: false, sameSite: 'Lax', session: true },
+    { name: 'r3_sid', value: '8f2c41aa9d', domain: '127.0.0.1', path: '/', httpOnly: true, secure: false, sameSite: 'Strict', expires: Date.UTC(2026, 11, 31) / 1000, session: false },
+    { name: 'pref', value: 'a-long-preference-value', domain: '127.0.0.1', path: '/app', httpOnly: false, secure: true },
+  ];
+  const sent = [];
+  const context = vm.createContext({
+    cloudLink: (l) => l === 'cloud', findTab: async () => ({ id: 7, url: 'http://127.0.0.1:9336/settings.html' }), withDbg: async (_id, fn) => fn(),
+    chrome: { debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return { cookies: jar }; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('// cookies <match> [name] (backlog 31)'), source.indexOf('// shot <match> out.pdf')), context);
+  const list = await context.cmdCookies({ type: 'cookies', urlMatch: 'settings' });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Network.getCookies', { urls: ['http://127.0.0.1:9336/settings.html'] }]]);
+  assert.equal(list, [
+    'theme=dark · 127.0.0.1/ SameSite=Lax · session',
+    'r3_sid=(hidden: HttpOnly, 10 chars) · 127.0.0.1/ HttpOnly SameSite=Strict · expires 2026-12-31',
+    'pref=a-long-p… (23 chars) · 127.0.0.1/app Secure · session',
+    '(values are cut, and hidden where scripts cannot read them: cookies <match> <name> prints one whole)',
+  ].join('\n'));
+  assert.doesNotMatch(list, /8f2c/);
+  assert.equal(await context.cmdCookies({ urlMatch: 'settings', name: 'r3_sid' }), 'r3_sid=8f2c41aa9d\n  127.0.0.1/ HttpOnly SameSite=Strict · expires 2026-12-31');
+  await assert.rejects(context.cmdCookies({ urlMatch: 'settings', name: 'nope' }), /^Error: no cookie named "nope" for this tab's address — it has: theme, r3_sid, pref$/);
+  await assert.rejects(context.cmdCookies({ urlMatch: 'settings', _link: 'cloud' }), /^Error: cookies is for the command line only/);
+});

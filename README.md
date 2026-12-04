@@ -184,6 +184,7 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 - Fill a CMS from a CSV without logging in again.
 - Compare a staging build against the Figma mockup. [The mockup-comparison recipe](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) is the checklist, and there's an 8px alignment grid overlay.
 - Go back or forward in a tab, as its Back button does: `nav <tab> --back`, `nav <tab> --forward`.
+- See a tab's cookies, also the ones scripts cannot read (debugging a login): `cookies <tab>`, and one whole by its name: `cookies <tab> <name>` (the command line only).
 - Read what a page's Copy button put on the clipboard: `clipboard` (the command line only, never a cloud AI app).
 - Save a page as a PDF, as it is now in the tab: `shot <tab> page.pdf`.
 - Select a word in an editor, then press the page's Bold: `select <tab> <editor> "ready"`, then `click`.

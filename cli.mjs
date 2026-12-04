@@ -574,6 +574,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     but single-line eval code is kept VERBATIM: a secret inside
                                     the JS lands in the export, so don't embed any)
   swlogs                            service-worker console tail (errors/warnings)
+  cookies <match> [name]            the tab's cookies: name, domain, path, HttpOnly, Secure,
+                                    SameSite, expiry; values cut, and hidden where scripts cannot
+                                    read them — [name] prints that one whole (the command line only)
   clipboard                         print the OS clipboard as text (what a page's Copy button put
                                     there; the command line only — it can hold a password)
   extreload                         reload the extension from disk — picks up code changes
@@ -1226,6 +1229,13 @@ async function runCommand(cmdName, args) {
     // The OS clipboard as text (backlog 25: after a page's Copy button the agent
     // had only the shell's own pbpaste, and one run would not use it). The
     // command line only: never a Cloud Bridge tool, as it can hold a password.
+    // The tab's cookies (backlog 31), the command line only like the clipboard:
+    // the extension cuts the values and hides HttpOnly ones unless one is named.
+    case 'cookies':
+      if (!args[0] || args.length > 2) fail('usage: cookies <match> [name]');
+      print(await cmd({ type: 'cookies', urlMatch: args[0], ...(args.length > 1 ? { name: args[1] } : {}) }));
+      break;
+
     case 'clipboard':
       if (args.length) fail('usage: clipboard');
       process.stdout.write(io.clipboard().replace(/\n?$/, '\n'));

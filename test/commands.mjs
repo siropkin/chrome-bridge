@@ -96,6 +96,8 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   await assert.rejects(() => parse('shot m page.PDF --box @e1'), /--box is for a \.png/);
   // backlog 25: the clipboard is the command line's only — the shared parser (the cloud link's) refuses it, and no tool names it.
   await assert.rejects(() => parse('clipboard'), /^Error: clipboard is local-only/);
+  await assert.rejects(() => parse('cookies m sid'), /^Error: cookies is local-only/);
+  assert.ok(!C.TOOLS.some((t) => t.command === 'cookies'));
   assert.ok(!C.TOOLS.some((t) => t.command === 'clipboard') && !C.TOOLS.find((t) => t.name === 'chrome_batch').description.includes('clipboard,'));
   assert.equal(json((await parse('emulate m dark')).msg), json({ type: 'emulate', urlMatch: 'm', scheme: 'dark' }));
   assert.equal(json((await parse('emulate m offline')).msg), json({ type: 'emulate', urlMatch: 'm', network: 'offline' }));
