@@ -6,15 +6,19 @@
 
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![Node ≥ 18](https://img.shields.io/badge/node-%E2%89%A5%2018-339933)](https://nodejs.org) [![zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](package.json)
 
-A small, open-source CLI bridge for **shell-capable AI agents** to work in the Chrome you're already using: your open tabs, logged-in sessions and SSO. One Chrome extension connects to a local Node server and CLI with no third-party runtime dependencies. No separate browser or MCP server is required. Driven tabs show a 🟣 pill with the current action and its history.
+**Your AI agent works in the Chrome you already use.** Open tabs, logged-in accounts, SSO. No second browser, no debugging port, no logging in again.
 
-Use it to inspect a page, check a user flow, fill a form, or investigate network and performance behavior. On your computer the bridge connection is local; **your chosen AI agent may send received page content to its model provider**. With Cloud AI apps switched on (it is off until you connect it), what the AI app reads and does in your Chrome also passes through the Cloud Bridge server: [PRIVACY.md](PRIVACY.md) says what it keeps. Existing-browser access and CLI automation are not exclusive to Chrome Bridge; [compare the trade-offs](#how-it-compares).
+- **One extension and a local Node CLI** for any agent that can run a shell command: Claude Code, another coding agent, your own script.
+- **Works where Claude's own Chrome integration [doesn't](https://code.claude.com/docs/en/chrome):** Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry, an API key.
+- **Each step shows in a 🟣 pill on the tab.** One click takes the tab back. It reaches only the Chrome profiles where you install it.
 
-Claude Code through Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry or an API key? [Claude's own Chrome integration is off there](#claude-in-chrome-requires-a-claudeai-subscription); chrome-bridge works with any agent that can run a shell command.
+Try: "I'm signed in to staging. Save fails: check the console and network, and tell me why."
+
+**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg)**, then paste its setup prompt to your agent. [How it compares](#pick-this-when) · [Claude.ai instead?](#cloud-bridge-preview)
 
 ![a driven tab in motion — the 🟣 pill narrates each action, a purple frame lights up while a command runs, the pointer flashes where the agent clicks](docs/demo.gif)
 
-**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg)**, or `git clone` this repo and load the unpacked folder.
+On your computer the link is local and nothing goes to chrome-bridge's developer; **your agent may send what it reads from a page to its model provider**. With Claude.ai connected through Cloud Bridge (off until you connect it), what the AI app reads and does in your Chrome also passes through the Cloud Bridge server: [PRIVACY.md](PRIVACY.md) says what it keeps.
 
 ## Quick start
 
@@ -100,6 +104,50 @@ Load the `extension/` folder as described above, then connect your agent the way
 
 Check that it worked: `node cli.mjs health` should print a line that starts `{"ok":true,"extension":true`. You won't see anything in Chrome until the agent sends its first command; that's normal. To point the agent at one exact tab, use **Copy tab ID for my agent** in the toolbar popup and paste what it gives you (`id:… --profile <name>`). The popup's header (*Chrome Bridge · poplar profile*) shows the name the agent uses for the profile you're in, so you can answer when it asks which profile to use.
 
+## Pick this when
+
+- **The agent should work in the Chrome you have open**, not in a second browser or a copied profile ([a copy loses its logins since Chrome 136](#chrome-136-broke-copying-or-reusing-your-chrome-profile)).
+- **Your agent runs shell commands**, whatever model is behind it. That includes Claude Code on Bedrock, Vertex, Foundry or an API key, where [Claude's own Chrome integration is off](#claude-in-chrome-requires-a-claudeai-subscription).
+- **You want to see each step on the tab** and take a tab back in one click, with several Chrome profiles told apart by name.
+- **You want little to install and to read**: one extension, a local Node server and CLI with no third-party dependencies, MIT.
+
+Pick something else when:
+
+- **You need repeatable regression tests in CI.** That is [Playwright Test](https://playwright.dev/docs/intro); chrome-bridge's interactive checks don't replace a test runner.
+- **Your tools speak MCP, not shell.** The Playwright extension, Chrome DevTools MCP and Browser MCP are in the table below.
+- **You want to approve each connection and pick the tabs.** Playwright's extension asks; a local chrome-bridge agent can use any tab in a connected profile without asking first.
+- **You only use Claude on a direct Anthropic plan, or the ChatGPT desktop app.** Their own integrations are in the table too.
+
+### How it compares
+
+Based on the linked official documentation, checked 2026-11-30. These are workflow trade-offs, not a ranking or a benchmark.
+
+| Option | Where it fits |
+|---|---|
+| **Chrome Bridge** | A small, MIT-licensed extension plus local Node server/CLI with no third-party runtime dependencies. Designed around existing Chrome tabs, shell commands, scoped/diff snapshots, in-page action narration, and explicit profile routing. A local agent can use any tab in a connected profile without asking first; you see it on the tab and can take the tab back. |
+| **[Playwright extension + MCP](https://github.com/microsoft/playwright/tree/main/packages/extension#readme)** | Also connects to existing logged-in tabs. Its documented controls include connection approval, per-client tab groups and disconnection. It is a valid alternative for an MCP-based workflow. |
+| **[Playwright CLI + skills](https://github.com/microsoft/playwright-cli)** | Shell commands for coding agents, without MCP. `playwright-cli attach --extension=chrome` connects to your running Chrome through the Playwright extension: you approve the connection and pick the tabs, and each session gets its own tab group. `playwright-cli show` opens a dashboard to watch and control sessions. Works with any agent that can run a shell command. Open source (Apache-2.0). |
+| **[Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)** | The Chrome DevTools team's MCP server, with a `chrome-devtools` CLI and skills. With `--autoConnect` it attaches to the Chrome you have running (Chrome 144 or newer) after you switch on remote debugging at `chrome://inspect/#remote-debugging`. Chrome asks for permission for each debugging session and shows a banner. With several profiles open it connects to the default one. Open source (Apache-2.0). |
+| **[Browser MCP](https://browsermcp.io)** | An extension and a local MCP server for Claude Code, Cursor, Codex and other MCP apps. You allow it once with a six-digit code; agents then work in tab groups of their own, and you drag a tab in to hand it over. **Stop** in its popup pauses every agent. Its MCP server is open source (Apache-2.0). |
+| **[ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension)** | Lets the ChatGPT desktop app read and act in Chrome, Edge, Brave, Opera or Vivaldi on sites where you are signed in. ChatGPT asks per website (Allow once, Allow for this site, Allow for all sites, Decline) and keeps an allowlist and a blocklist. ChatGPT only, and it needs the desktop app. |
+| **[Claude in Chrome + Claude Code](https://code.claude.com/docs/en/chrome)** | Integrates browser testing, form filling and debugging into Claude Code, including its VS Code extension, and shares browser login state. It needs a direct Anthropic plan (Pro, Max, Ultra, Team or Enterprise) and a claude.ai sign-in ([more below](#claude-in-chrome-requires-a-claudeai-subscription)). |
+
+Working with any agent is a difference from Anthropic's and OpenAI's own integrations, not from Playwright, Chrome DevTools MCP or Browser MCP. chrome-bridge still needs an extension, Node and a local server, and some sites or commands need you or a visible tab.
+
+There is no published head-to-head benchmark establishing that Chrome Bridge is faster, safer, more reliable or more token-efficient than these alternatives. The demos show capabilities on specific pages, not superiority or universal website compatibility.
+
+### "Claude in Chrome requires a claude.ai subscription"
+
+That is the message Claude Code users on API billing report from `claude --chrome` ([anthropics/claude-code#17656](https://github.com/anthropics/claude-code/issues/17656)). [Claude's documentation](https://code.claude.com/docs/en/chrome) says its Chrome integration is not available through Amazon Bedrock, Google Cloud's Agent Platform (Vertex) or Microsoft Foundry, stays off when you sign in with an API key or a long-lived token, and is not available to organizations with Zero Data Retention.
+
+chrome-bridge has no sign-in of its own: it works with any agent that can run a shell command, however that agent reaches its model. The local link sends nothing to chrome-bridge's developer; what the agent reads from a page goes to the model provider you already chose. Playwright CLI and Chrome DevTools MCP, in the table above, don't depend on a Claude plan either.
+
+### Chrome 136 broke copying (or reusing) your Chrome profile
+
+Since Chrome 136 (May 2025), Chrome ignores `--remote-debugging-port` on your default profile, and a copied profile loses its logins ("Failed to decrypt", "Chrome is already in use"). chrome-bridge runs inside the Chrome you already have open, so none of that applies: no debugging port, no profile copy, no relaunch.
+
+Since Chrome 144 there is a built-in way back: switch on remote debugging at `chrome://inspect/#remote-debugging`, and a tool such as Chrome DevTools MCP (`--autoConnect`) can attach to the Chrome you have running. Chrome asks you to allow each new debugging session and, with several profiles open, connects to the default one; chrome-bridge is allowed once, when you install it, and you name the profile.
+
 ## How it works
 
 The extension connects to a small local server on `127.0.0.1:9333`. Your agent drives it through the CLI:
@@ -113,6 +161,8 @@ node cli.mjs shot localhost:8082 out.png # screenshot, only when pixels matter
 node cli.mjs shot localhost:8082 pr.png --max 0  # full-res screenshot for a PR or chat
 node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # the same, with a numbered red box around what changed
 ```
+
+It works in the background: reading a page and most actions don't switch your tab or window ([which ones need a page in front](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes)).
 
 A `snap` shows the page as a short text tree. The agent can limit it to one part of the page or get only what changed since the last snap, and it acts on the `@e` refs instead of guessing pixel coordinates. The tree holds controls and headings, not paragraphs: `snap <match> --text` prints the text a person sees on the page (or on one part of it), 20,000 characters at a time. A dialog that blocks the page, such as a cookie-consent banner, always shows up in it, even when the page is too big to list in full:
 
@@ -153,55 +203,18 @@ If chrome-bridge works for you, a [★ rating on the Chrome Web Store](https://c
 
 ## Cloud Bridge (preview)
 
-Cloud Bridge lets cloud AI apps (Claude.ai, ChatGPT, other remote-MCP clients) drive this Chrome through a hub you sign in to, while your local agent keeps working. It's off until you pair a profile:
+No terminal? Cloud Bridge connects Claude.ai to the same Chrome, with nothing else to install. It is a relay between the AI app and this extension, and it is off until you connect it:
 
-1. Toolbar popup → ⚙ → turn on **Cloud AI apps** → **Connect** (the public Cloud Bridge is filled in; **Use another Cloud Bridge address** if you run your own hub). While the popup's first screen shows **Copy setup prompt**, the line under it (**Using Claude.ai in your browser? Connect it here**) takes you to the same switch, already on. A tab opens on the hub: sign in with GitHub and click **Connect** (while it waits, the code on that page is also in the popup, and its first 4 characters are on the chrome-bridge toolbar icon).
-2. The page that confirms it says **Now add Cloud Bridge to your AI app**: copy the link, **Open Claude** or **Open ChatGPT**, and follow the two or three lines under it. Later, the popup's **Add to Claude** / **Add to ChatGPT** (⚙ Settings, under Cloud AI apps) copy the link and open the same steps. Claude asks before each action; reading tools (list tabs, read a page, screenshot) can be allowed once for good, and **Always allow** works for the others you trust.
+1. Install the extension and click its toolbar button. On the first screen click **Using Claude.ai in your browser? Connect it here**, then **Connect**. (That line shows while no agent on your computer is connected. Otherwise: ⚙ Settings → **Cloud AI apps** → **Connect**.)
+2. A tab opens on Cloud Bridge: sign in with GitHub (a free account works; it is only your sign-in) and click **Connect**.
+3. That page gives you a link and the steps to add it to Claude as a custom connector. Then start a new chat and type: "Use Cloud Bridge to list my open tabs."
 
-While it is connected, the **Cloud AI apps** line in the popup's ⚙ Settings names the Cloud Bridge account this Chrome is connected to (**Connected as @your-github-name**). If that isn't your account, turn the switch off. The name comes from Cloud Bridge with each connection and is never saved in the browser. Turning **Cloud AI apps** off signs this browser out of Cloud Bridge at once: it forgets the token and the hub forgets this profile, so AI apps stop listing it. Turning it on again connects anew. A connector added before any Chrome is connected already has the Chrome tools; until one connects they answer with how to connect it. The public hub (`https://cloud-bridge.ivan-seredkin.workers.dev`, a preview of [siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)) is run by the chrome-bridge developer; [PRIVACY.md](PRIVACY.md) says what it keeps. You can deploy your own instead (its README shows how).
+- **Who runs it.** The public Cloud Bridge (`https://cloud-bridge.ivan-seredkin.workers.dev`) is run by the chrome-bridge developer. While it is on, what the AI app reads and does in your Chrome passes through it: [PRIVACY.md](PRIVACY.md) says what it keeps. It is open source ([siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)), and you can deploy your own.
+- **You set the rules.** On your Cloud Bridge page every kind of step is **Allow**, **Ask** or **Off** for each Chrome profile, and **Websites AI apps can't use** lists the sites they may not read or act on. Cloud AI apps can't read files on your computer and are refused at addresses on your computer or home network. Local agents aren't affected.
+- **Off again in one switch.** Popup → ⚙ Settings → **Cloud AI apps** off signs this browser out of Cloud Bridge at once.
+- **Other AI apps.** Any app that takes a remote MCP server can add the same link (ChatGPT on the plans that allow custom connectors).
 
-**Your Cloud Bridge page** (`<hub>/app`, signed in with GitHub) lists the Chrome profiles you connected and the AI apps you allowed: **Rename** a profile (AI apps then pick it by that name, in the tools' `profile` argument or `--profile` in a command line; chrome-bridge keeps its own name on your computer), **Disconnect** one (the popup then says Cloud Bridge disconnected it; turn Cloud AI apps on to connect again), **Remove** an AI app, or **Delete my data**. It also shows what AI apps did in your Chrome, step by step as it happens (**See everything AI apps did in your Chrome**): the command (`snap`, `click`…) and the website of each step come from this extension, never a tab on your computer or local network. **Keep details for 24 hours** (off by default) also keeps each step's command line (typed text as `***`), a preview of its answer and its screenshot, so you can open a step's **Details** or download a group of steps as a script for `node cli.mjs batch`; turning it off deletes them.
-
-**What AI apps may do** (`<hub>/app/settings`, linked from that page) sets rules for each Chrome profile: every step this extension can take for an AI app (read a page, click, run code in a page…) is **Allow**, **Ask** or **Off**, each named in plain words under a heading that says what its group can do (*Acting on pages (can change or send things)*), and **Websites AI apps can't use** lists sites AI apps may not read or act on in that profile, subdomains included (their tabs still show up for AI apps, without address or title; a page that shows one of them in a frame gets no screenshot and no trusted input; a link or a redirect can still take a tab to one, and the AI app then gets nothing back from that tab). Everything is allowed until you change it, and the page names the three steps to look at before an AI app goes near your email: running a program the AI wrote inside a page, sending requests signed in as you, and recording what a page sends and receives. **Ask** brings up a small chrome-bridge window in front of that Chrome each time an AI app wants that step, naming the app, the step and the website (*“Claude” wants to Run a program the AI wrote inside a page on github.com*) and showing the exact step in full: the text it would type, the file it would upload, and what the page calls the button, link or field it points at (*@e7 is “Send” (button)*). The full step is shown only in that window, in your Chrome; the copy Cloud Bridge gets still has `***` in place of typed text and file names. The window has **Allow once** and **Deny**; Allow once lets that one step run and the next step asks again, no answer within 45 seconds counts as Deny, and nothing runs until you allow it (on exactly the tab and website you were asked about); with Ask on uploading, a file from a web link is fetched only after you allow it. When Cloud Bridge has marked an app as using Claude's or ChatGPT's name while its access went somewhere else (it checks that as you allow the app), the window asks as *An app calling itself “Claude”*. An AI app is told when something is off or denied, and where you change it, and does the task without it; the rules stay with the profile when you turn Cloud AI apps off and on. The extension runs nothing for an AI app until its connection to Cloud Bridge has brought your rules, and it doesn't connect at all while Chrome can't give it this profile's saved id (the rules are kept under it; the popup says so). Cloud Bridge's own pages (these settings, your Activity, the approval pages) are yours alone: an AI app can't read or act on them in your Chrome, so it can't change these rules, and no setting turns that off. Local agents aren't affected.
-
-What agents see while two links are on:
-
-- **Each link owns the tabs it drives.** A tab driven through the other link is read-only from yours (`snap`, `shot`, `measure`, `console`, `ask`, `perf`, `net`). Actions on it are refused with the next step: open your own tab.
-- **`tabs`** marks a tab another link drives with `"link":"Cloud Bridge"` (or `"link":"local"`). **`close --all`** closes only your link's tabs and reports the rest as `skipped` with a `note`.
-- **Cloud AI apps get one tool per step, plus two for everything else**: `chrome_tabs`, `chrome_snap`, `chrome_text`, `chrome_shot`, `chrome_measure`, `chrome_wait`, `chrome_release` (marked read-only, so you can allow them once instead of on every call), and `chrome_open`, `chrome_nav`, `chrome_click`, `chrome_fill`, `chrome_press`, `chrome_upload`, `chrome_close` (these still ask, unless you choose **Always allow**). `chrome {command}` takes any browser command line, in the same syntax as the CLI, and `chrome_batch {lines}` runs several in one round trip. `shot` returns the image (no file name needed). `upload` takes a public `https://` link or the file's bytes (base64 or a `data:` URL), up to 10 MB; Cloud Bridge downloads the link itself (only public addresses, never your network), and nothing reads your disk. `fetch --out <name>` and `net --har <name>` save the file at Cloud Bridge instead of your disk and return a download link that works for an hour and opens only when you're signed in to Cloud Bridge (the AI app can read it back through its connection). Commands that read your disk or clipboard or manage the local install (`paste` without text, `start`, `extreload`…) are refused with what to do instead. One call gets 50 seconds (an AI app waits about a minute for an answer): a wait or a hand-off to you is cut to that and the AI app is told to call again, and `chrome_batch` starts no new line after it. A tool refuses an argument it doesn't have, instead of running without it. With several profiles connected, every tool takes `profile`.
-- **Cloud AI apps stay on the public web**: through Cloud Bridge, `open`, `nav` and `fetch` refuse `localhost`, private and link-local addresses (your router, NAS, this bridge's own port), `*.local` names and `file:` / `data:` / `view-source:` pages, before anything runs, and a tab that ends up at such an address anyway (the page navigates itself, a link, a redirect) can't be read or acted on through the cloud: the AI app that took it there can only send it back to a public page, release it or close it, and a tab you opened there yourself it can't touch at all (`net` leaves out requests to such addresses; `tabs`, `doctor` and `open`'s answer give such a tab without its address or title, only `offLimits` saying where it is). A page that holds a frame from such an address gets no `shot` and no trusted (`--trusted`) input through the cloud: a picture would show the frame, and a real click or key can land inside it. Cloud Bridge's own pages are handled the same way. A cloud `fetch` that the page itself refuses (CORS, CSP) is never retried outside the page, where a redirect could land at any of these unseen. Your local agent keeps that reach. A public web name that points into your network isn't caught.
-
-## How it compares
-
-Based on the linked official documentation, checked 2026-11-30. These are workflow trade-offs, not a ranking or a benchmark.
-
-| Option | Where it fits |
-|---|---|
-| **Chrome Bridge** | A small, MIT-licensed extension plus local Node server/CLI with no third-party runtime dependencies. Designed around existing Chrome tabs, shell commands, scoped/diff snapshots, in-page action narration, and explicit profile routing. A local agent can use any tab in a connected profile without asking first; you see it on the tab and can take the tab back. |
-| **[Playwright extension + MCP](https://github.com/microsoft/playwright/tree/main/packages/extension#readme)** | Also connects to existing logged-in tabs. Its documented controls include connection approval, per-client tab groups and disconnection. It is a valid alternative for an MCP-based workflow. |
-| **[Playwright CLI + skills](https://github.com/microsoft/playwright-cli)** | Shell commands for coding agents, without MCP. `playwright-cli attach --extension=chrome` connects to your running Chrome through the Playwright extension: you approve the connection and pick the tabs, and each session gets its own tab group. `playwright-cli show` opens a dashboard to watch and control sessions. Works with any agent that can run a shell command. Open source (Apache-2.0). |
-| **[Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp)** | The Chrome DevTools team's MCP server, with a `chrome-devtools` CLI and skills. With `--autoConnect` it attaches to the Chrome you have running (Chrome 144 or newer) after you switch on remote debugging at `chrome://inspect/#remote-debugging`. Chrome asks for permission for each debugging session and shows a banner. With several profiles open it connects to the default one. Open source (Apache-2.0). |
-| **[Browser MCP](https://browsermcp.io)** | An extension and a local MCP server for Claude Code, Cursor, Codex and other MCP apps. You allow it once with a six-digit code; agents then work in tab groups of their own, and you drag a tab in to hand it over. **Stop** in its popup pauses every agent. Its MCP server is open source (Apache-2.0). |
-| **[ChatGPT browser extension](https://learn.chatgpt.com/docs/chrome-extension)** | Lets the ChatGPT desktop app read and act in Chrome, Edge, Brave, Opera or Vivaldi on sites where you are signed in. ChatGPT asks per website (Allow once, Allow for this site, Allow for all sites, Decline) and keeps an allowlist and a blocklist. ChatGPT only, and it needs the desktop app. |
-| **[Claude in Chrome + Claude Code](https://code.claude.com/docs/en/chrome)** | Integrates browser testing, form filling and debugging into Claude Code, including its VS Code extension, and shares browser login state. It needs a direct Anthropic plan (Pro, Max, Ultra, Team or Enterprise) and a claude.ai sign-in ([more below](#claude-in-chrome-requires-a-claudeai-subscription)). |
-
-Choose Chrome Bridge if its command interface, visible action feedback and small dependency footprint suit your workflow. Working with any agent is a difference from Anthropic's and OpenAI's own integrations, not from Playwright, Chrome DevTools MCP or Browser MCP. Logged-in browser access, accessibility snapshots, open source, CLI operation and human controls are not unique claims.
-
-For repeatable regression tests in CI, consider [Playwright Test](https://playwright.dev/docs/intro). Chrome Bridge's interactive checks do not replace a test runner. Its setup still requires an extension, Node and a local server; some sites or commands require human intervention or a visible tab.
-
-There is no published head-to-head benchmark establishing that Chrome Bridge is faster, safer, more reliable or more token-efficient than these alternatives. The demos show capabilities on specific pages, not superiority or universal website compatibility.
-
-### "Claude in Chrome requires a claude.ai subscription"
-
-That is the message Claude Code users on API billing report from `claude --chrome` ([anthropics/claude-code#17656](https://github.com/anthropics/claude-code/issues/17656)). [Claude's documentation](https://code.claude.com/docs/en/chrome) says its Chrome integration is not available through Amazon Bedrock, Google Cloud's Agent Platform (Vertex) or Microsoft Foundry, stays off when you sign in with an API key or a long-lived token, and is not available to organizations with Zero Data Retention.
-
-chrome-bridge has no sign-in of its own: it works with any agent that can run a shell command, however that agent reaches its model. The local link sends nothing to chrome-bridge's developer; what the agent reads from a page goes to the model provider you already chose. Playwright CLI and Chrome DevTools MCP, in the table above, don't depend on a Claude plan either.
-
-### Chrome 136 broke copying (or reusing) your Chrome profile
-
-Since Chrome 136 (May 2025), Chrome ignores `--remote-debugging-port` on your default profile, and a copied profile loses its logins ("Failed to decrypt", "Chrome is already in use"). chrome-bridge runs inside the Chrome you already have open, so none of that applies: no debugging port, no profile copy, no relaunch.
-
-Since Chrome 144 there is a built-in way back: switch on remote debugging at `chrome://inspect/#remote-debugging`, and a tool such as Chrome DevTools MCP (`--autoConnect`) can attach to the Chrome you have running. Chrome asks you to allow each new debugging session and, with several profiles open, connects to the default one; chrome-bridge is allowed once, when you install it, and you name the profile.
+Everything else is in [the cloud-bridge README](https://github.com/siropkin/cloud-bridge#using-it-with-chrome-bridge): your Cloud Bridge page, the rules and the question window, the tools an AI app gets, and what a local agent sees while both links are on.
 
 ## Security
 
@@ -236,17 +249,9 @@ Commands that work on a tab take a `<match>`: part of the tab's URL or title, or
 
 ## Local Diagnostic Logging
 
-**Background first:** reads, synthetic actions, direct-input uploads, and CDP screenshots do not activate tabs. Trusted input and chooser upload need a page that counts as in front, and refuse a hidden tab rather than switching focus. `emulate <match> focus` gives them that while no tab or window moves: the tab also draws frames and runs timers at full rate, in the background and in a covered window alike (measured 2026-12-02 on Chrome 158, macOS; on Linux a background tab whose page is changing draws only a few frames a second even so: trusted input works there, and `perf` names `activate`). A page that loads or animates only when it is seen (lazy lists, count-up numbers, a popover's opening) stays paused in a hidden tab: a `wait` that runs out of time there says so, `measure` does when a size it read is 0 or the page holds an animation, and both name `emulate <match> focus`. The bridge never switches it on by itself, because the page then believes it is seen. Screenshot fallback requires an already-active target; only explicit `activate` changes tab/window focus, and it is the second choice. See [the focus matrix](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes).
-
-Safety checks cover bulk close and queued `--diff` actions: a human-reclaimed tab cannot be closed with `--all`, and queued actions refuse to start after release or their dispatch deadline. Actions already running can still finish. Application `EvalError`s are returned without replaying the payload. `fetch --csrf` requires the tab and request to share an HTTP(S) origin, binds execution to that document in the isolated world, and refuses redirects. Pill history resets on navigation and worker restart; the current document can still read its own pill. Binary fetch streams are bounded by decoded bytes.
-
-`eval` syntax failures include a local line/column hint when available, without echoing your code. Fix the JavaScript or shell quoting before retrying; pass complex snippets through stdin with `eval <match> -`. The check runs only after Chrome reports a syntax error, so newer browser syntax is not blocked by your Node version.
-
 For a later review of failures, retry loops, and missing features, open the extension popup's ⚙ Settings and turn on **Diagnostic logs**. It is **off by default**, local only, and shared across connected profiles. Choose a rolling size limit (1-100 MiB, default 10 MiB); view usage or delete the logs in the same panel.
 
 The JSONL files in `.diagnostics/` record correlated command outcomes, timings, error categories, and privacy-preserving fingerprints, not raw page content, input values, or eval code. The existing `watch`/`history` feed stays in memory; command activity is not written to `server.log`. See [collection, privacy, and week-later analysis](docs/diagnostics.md).
-
-Popup controls work from Chrome 117. After an uncertain settings write, the popup refreshes status or shows an unknown state with Retry; it never presents the previous setting as confirmed. Releasing one tab keeps controls for the others. Logging repairs incomplete JSONL tails and reports boot-scoped recovery/loss counters through health; partial profile failures and actual single-profile dispatch versions are retained in diagnostics.
 
 ## Install detail
 
