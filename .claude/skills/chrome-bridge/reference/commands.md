@@ -18,7 +18,8 @@ doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge mar
                                   doesn't track (🟣 group, status favicon, emulation, debugger),
                                   each with its last lifecycle events; --fix releases every residue
                                   tab and prunes dead-id memory (driven tabs are never touched)
-open <url>                        open + mark a new tab (waits for load, 8s cap;
+open <url> [--snap]               open + mark a new tab (waits for load, 8s cap;
+                                  --snap prints its snap under the reply's JSON line;
                                   the reply's loaded:false means the cap fired on a
                                   still-loading page — snap/eval/wait --text work on
                                   what's there; re-nav only if the URL itself failed).

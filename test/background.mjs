@@ -483,7 +483,7 @@ test('cloud open: a new tab that landed on an off-limits website answers with it
   assert.equal(context.openedRow('local', { id: 12, url: row.url }, row), row);
   // Tripwire: open answers through it, with the tab as it is after the load wait.
   const openSrc = source.slice(source.indexOf("  if (msg.type === 'open') {"), source.indexOf("  if (msg.type === 'navigate') {"));
-  assert.match(openSrc, /return openedRow\(msg\._link, await chrome\.tabs\.get\(tab\.id\)/);
+  assert.match(openSrc, /const opened = openedRow\(msg\._link, await chrome\.tabs\.get\(tab\.id\)[^\n]*\n\s*if \(!msg\.snap \|\| opened\.offLimits\) return opened;/, 'open --snap never reads a tab the cloud link may not see');
 });
 
 test('cloud shot and trusted input: refused while the page holds a frame from an off-limits website, at any depth — a picture shows it, a point or the focus can be inside it (P45, review H5)', async () => {

@@ -101,7 +101,7 @@
     entry('tabs', 'Observe', B, 'tabs [match]', RO),
     entry('profiles', 'Local admin', L, 'profiles', RO),
     entry('doctor', 'Housekeeping', B, 'doctor [--fix]'),
-    entry('open', 'Navigate', B, 'open <url>'),
+    entry('open', 'Navigate', B, 'open <url> [--snap]'),
     entry('nav', 'Navigate', B, 'nav <match> <url> [--diff]', { aliases: ['navigate'] }),
     entry('close', 'Navigate', B, 'close <match> [--all]', { destructive: true }),
     entry('snap', 'Observe', B, 'snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]', RO),
@@ -351,9 +351,12 @@
         if (args.length < 2) fail('usage: note <match> <text>');
         return out({ type: 'note', urlMatch: args[0], text: args.slice(1).join(' ') });
 
-      case 'open':
-        if (args.length !== 1) fail('usage: open <url>'); // extras fail loud like every other command — 'open a b' silently dropped b
-        return out({ type: 'open', url: args[0] });
+      case 'open': {
+        // --snap: open and the first look in one call — open was followed by
+        // snap in 33 of 40 measured runs (backlog 13).
+        const rest = takeFlags(args, ['--snap'], 1, 'open <url> [--snap]');
+        return out({ type: 'open', url: rest[0], ...(args.includes('--snap') ? { snap: true } : {}) });
+      }
 
       case 'nav': {
         // Match/action commands fail locally on a typoed flag. Silently
@@ -964,7 +967,7 @@
   // replays. Every formatter is total over ANY parsed /cmd body, not just
   // the cli's: its throw would cost server.mjs's ring the whole entry.
   const REPLAY = {
-    open: (m) => `open ${shellq(m.url)}`,
+    open: (m) => `open ${shellq(m.url)}${m.snap ? ' --snap' : ''}`,
     navigate: (m) => `nav ${shellq(m.urlMatch)} ${shellq(m.url)}${D(m)}`,
     close: (m) => `close ${shellq(m.urlMatch)}${m.all ? ' --all' : ''}`,
     mark: (m) => `mark ${shellq(m.urlMatch)}`,

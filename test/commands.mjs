@@ -473,7 +473,7 @@ const REDACTED = { fill: ['value'], type: ['value'], paste: ['value', 'clip'], u
 test('replayLine: every browser command and flag comes back from its replay line, except the redacted values', async () => {
   const io = { stdin: async () => 'x', clipboard: async () => 'clip', syntaxError: () => false, resolveFile: (p) => '/abs/' + p };
   const lines = [
-    'tabs', 'tabs git', 'doctor', 'doctor --fix', 'open https://a.test/x', 'nav gh https://a.test --diff', 'close gh', 'close gh --all',
+    'tabs', 'tabs git', 'doctor', 'doctor --fix', 'open https://a.test/x', 'open https://a.test/x --snap', 'nav gh https://a.test --diff', 'close gh', 'close gh --all',
     'snap gh', 'snap gh main --diff --href --skeleton --find "the box"', 'snap gh --no-fold', 'snap gh --text', 'snap gh main --text --from 20000', 'click gh @e1 --dbl --diff --trusted', 'drag gh @e1 @e2 --diff --trusted',
     'dialog gh accept', 'dialog gh dismiss --text hunter2', 'fill gh @e1 --diff -- hunter2', 'clear gh @e1 --diff', 'type gh @e1 --diff --trusted -- hunter2',
     'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff', 'scroll gh "#list" --until "Item 437" --diff',

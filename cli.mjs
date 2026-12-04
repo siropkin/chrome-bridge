@@ -312,9 +312,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     doesn't track (🟣 group, status favicon, emulation, debugger),
                                     each with its last lifecycle events; --fix releases every residue
                                     tab and prunes dead-id memory (driven tabs are never touched)
-  open <url>                        open + mark a new tab (waits for load, 8s cap; the reply's
+  open <url> [--snap]               open + mark a new tab (waits for load, 8s cap; the reply's
                                     loaded:false means the cap fired on a still-loading page —
-                                    snap/eval/wait --text work on what's there)
+                                    snap/eval/wait --text work on what's there); --snap prints
+                                    the new tab's snap under the reply, in the same call
   nav <match> <url> [--diff]        navigate matching tab (waits for load, 8s cap;
                                     same loaded:false semantics as open)
   close <match> [--all]             close the matching tab — --all closes every match

@@ -8363,7 +8363,12 @@ async function handle(msg) {
     recordActivity(tab.id, msg);
     const loaded = await complete;
     const row = { id: tab.id, url: await openedTabUrl(tab.id, msg.url), loaded };
-    return openedRow(msg._link, await chrome.tabs.get(tab.id).catch(() => tab), row);
+    const opened = openedRow(msg._link, await chrome.tabs.get(tab.id).catch(() => tab), row);
+    if (!msg.snap || opened.offLimits) return opened;
+    // The row, then the tree under it, as snap gives it.
+    const tree = await withSnap(tab.id, () => runEval(tab.id, SNAP_SRC(null, false, false, false, false))).catch((e) => `(no snap: ${errText(e)} — run snap <match> when it has loaded)`);
+    const empty = typeof tree !== 'string' || !tree.trim();
+    return JSON.stringify(opened) + '\n' + (empty ? (await pdfIn(tab.id)) || '(empty tree — the page is likely still loading: snap id:' + tab.id + ' in a moment, or wait id:' + tab.id + ' --text <something>)' : tree);
   }
 
   if (msg.type === 'navigate') {

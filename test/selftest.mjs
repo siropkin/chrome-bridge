@@ -2117,7 +2117,7 @@ try {
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes('`lsof -nP -iTCP:9333 -sTCP:LISTEN` (on Windows: `netstat -ano | findstr :9333`)') &&
           fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof -nP -iTCP:9333 -sTCP:LISTEN`(Windows 上用 `netstat -ano | findstr :9333`)') &&
           fs.readFileSync(`${ROOT}README.md`, 'utf8').includes("If `lsof` lists nothing, the program has just quit (run `start` again) or another account's program holds the port") && fs.readFileSync(`${ROOT}README.zh-CN.md`, 'utf8').includes('`lsof` 什么也没列出') &&
-          fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/SKILL.md`, 'utf8').includes("`lsof` listing nothing means it has just quit (run `start` again) or another account's program holds it"),
+          fs.readFileSync(`${ROOT}.claude/skills/chrome-bridge/reference/recipes.md`, 'utf8').includes("`lsof` listing nothing means it has just quit (run `start` again) or another account's program holds it"),
         'who holds the port: netstat on Windows, lsof elsewhere and what its empty list means, in the CLI, the auth error, the skill and both READMEs',
         onWindows + '\n' + fill.stderr
       );

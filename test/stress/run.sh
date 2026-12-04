@@ -657,7 +657,10 @@ s_focus() {
   # scroll there says once that the page may hold loading back; scroll --until
   # gets to row 437 in one command, under focus emulation of its own.
   local LZ="lazylist.html?x=focus"
-  "${CLI[@]}" open "$FX/$LZ" --profile "$P1" >/dev/null 2>&1
+  # backlog 13: open and the first look in one call
+  "${CLI[@]}" open "$FX/$LZ" --snap --profile "$P1" >"$L" 2>&1
+  assert_grep "open --snap: the reply's JSON line first" "$L" '^\{"id":[0-9]*,"url":"[^"]*lazylist\.html'
+  assert_grep "and the new tab's snap under it" "$L" 'heading "Lazy list" @e'
   "${CLI[@]}" scroll "$LZ" '#end' --profile "$P1" >"$L" 2>&1
   assert_grep "a scroll on a hidden tab says once that the page may hold loading back" "$L" '^⚠ this tab is in the background, where pages often hold back what loads as you scroll'
   "${CLI[@]}" scroll "$LZ" '#end' --profile "$P1" >"$L" 2>&1
