@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createDiagnostics } from './diagnostics.mjs';
 import { driftWarnings } from './drift.mjs';
-import { bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, otherPort, portOf, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
+import { badPort, bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthError, mac, nonce, OTHER_PORT, otherPort, portFetch, portOf, registerCheckout, same, stateDir, UNAUTHENTICATED } from './localauth.mjs';
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
@@ -1063,7 +1063,7 @@ server.on('upgrade', (req, socket) => {
 // 5 s for it (P103). One line, which `start` relays.
 server.on('error', (e) => {
   if (e?.code === 'EACCES') {
-    console.error(`[bridge] this server did not start: this account may not listen on 127.0.0.1:${PORT} (the system said EACCES). Next: ${PORT === 9333 ? 'allow this account to listen there (the extension connects to 9333 only)' : `set BRIDGE_PORT to ${PORT < 1024 ? 'a port from 1024 to 65535' : 'another port'}, or unset it for 9333`}, then run node ${CLI} start`); // 1024 and up: Windows says EACCES for a port in a range it has set aside
+    console.error(`[bridge] this server did not start: this account may not listen on 127.0.0.1:${PORT} (the system said EACCES). Next: ${PORT === 9333 ? 'allow this account to listen there (the extension connects to 9333 only)' : OTHER_PORT}, then run node ${CLI} start`); // no range is named: Windows says EACCES for a port of 1024 and up in a range it has set aside, and fetch dials no port on its own list (P107)
     process.exit(1);
   }
   if (e?.code !== 'EADDRINUSE') throw e;
@@ -1082,7 +1082,18 @@ server.on('error', (e) => {
     });
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`[bridge] ws + control on 127.0.0.1:${PORT}`));
+// A port Node's fetch will not dial (6000, 10080 …: badPort in localauth.mjs)
+// is one `listen` takes all the same, and no command could then reach or stop
+// this server (P107). `start` refuses such a port before it starts one; a
+// server run by hand asks itself once, and ends in the CLI's words.
+server.listen(PORT, '127.0.0.1', async () => {
+  const bad = await portFetch(`http://127.0.0.1:${PORT}/health`).then(() => null, (e) => badPort(e, PORT));
+  if (bad) {
+    console.error(`[bridge] this server did not start: ${bad.message}`);
+    process.exit(1);
+  }
+  console.log(`[bridge] ws + control on 127.0.0.1:${PORT}`);
+});
 
 // Heartbeat: app-level ping every 20s per seat. A socket can be open at TCP
 // level with a dead service worker behind it (health says "connected" while

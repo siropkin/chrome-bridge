@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { delimiter, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { bridgeFetch, CLI, listCheckouts, mac, nonce, otherPort, portNonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
+import { bridgeFetch, CLI, listCheckouts, mac, nonce, OTHER_PORT, otherPort, portNonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
 // Git hands a hook its own GIT_DIR (in a linked worktree, and under
@@ -28,14 +28,16 @@ if (process.argv[2] === '--git-env') {
 // concurrent selftests (two agents, a pre-push hook beside a manual run)
 // took each other's server down, and the loser failed at whatever check it
 // had reached ("cli stop", "server did not boot") — a fake regression.
-const PORT = await new Promise((resolve, reject) => {
-  const probe = net.createServer();
-  probe.once('error', reject);
-  probe.listen(0, '127.0.0.1', () => {
-    const { port } = probe.address();
-    probe.close(() => resolve(port));
+const freePort = () =>
+  new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
   });
-});
+const PORT = await freePort();
 const ROOT = new URL('..', import.meta.url).pathname;
 const diagnosticDirectory = fs.mkdtempSync(join(tmpdir(), 'bridge-selftest-'));
 // Every file a run writes lives in its own scratch dir: fixed /tmp paths let
@@ -2290,14 +2292,6 @@ try {
       await new Promise((r) => srv.listen(0, '127.0.0.1', r));
       return srv;
     };
-    const freePort = () =>
-      new Promise((r) => {
-        const probe = net.createServer();
-        probe.listen(0, '127.0.0.1', () => {
-          const port = probe.address().port;
-          probe.close(() => r(port));
-        });
-      });
     const step = (port) => `so nothing was sent to it. Next: ${SEE_HOLDER(port)}, quit it, then run node ${CLI} start\n`;
     const oddly = (port) => `ERROR: the program on 127.0.0.1:${port} holds the port and does not answer like a chrome-bridge server (it closed the connection, or it is not a web server), ${step(port)}`;
     const logFrom = fs.statSync(`${ROOT}server.log`, { throwIfNoEntry: false })?.size ?? 0;
@@ -2478,28 +2472,68 @@ try {
     // P103: a port this account may not listen on. The server ended with a
     // stack (listen EACCES) and `start` said "server did not come up in 5s"
     // after its 5 s. One line from the server, and `start` relays it at once.
-    // Only where port 1 is such a port: not on Windows, not as root, not in a
-    // container that lets every account have the low ports.
+    // Only where port 1023 is such a port: not on Windows, not as root, not in a
+    // container that lets every account have the low ports. (It was port 1,
+    // which fetch never dials: P107 refuses that one before any server starts.)
     const mayNot = await new Promise((r) => {
       const probe = net.createServer();
-      probe.once('error', (e) => r(e.code === 'EACCES')).listen(1, '127.0.0.1', () => probe.close(() => r(false)));
+      probe.once('error', (e) => r(e.code === 'EACCES')).listen(1023, '127.0.0.1', () => probe.close(() => r(false)));
     });
     if (mayNot) {
-      const low = await serve('1');
-      const lowStart = await run(`${ROOT}/cli.mjs`, ['start'], 1);
-      const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1 (the system said EACCES). Next: set BRIDGE_PORT to a port from 1024 to 65535, or unset it for 9333, then run node ${CLI} start\n`;
-      assert(low.status === 1 && low.out === '' && low.err === `[bridge] ${lowWords('this server')}`, 'server: a port this account may not listen on (1) ends the server with one line and the step, no stack', `exit ${low.status}: ${low.out}${low.err.slice(0, 400)}`);
+      const low = await serve('1023');
+      const lowStart = await run(`${ROOT}/cli.mjs`, ['start'], 1023);
+      const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1023 (the system said EACCES). Next: set BRIDGE_PORT to another port (for example 19333), or unset it for 9333, then run node ${CLI} start\n`;
+      assert(low.status === 1 && low.out === '' && low.err === `[bridge] ${lowWords('this server')}`, 'server: a port this account may not listen on (1023) ends the server with one line and the step, no stack', `exit ${low.status}: ${low.out}${low.err.slice(0, 400)}`);
       assert(lowStart.status === 1 && lowStart.stdout === '' && lowStart.stderr === `ERROR: ${lowWords('the server')}` && lowStart.ms < 4500, 'start: a server that gives up is relayed at once, in the server\'s words — not "did not come up in 5s" after the 5 s', `${lowStart.ms} ms, exit ${lowStart.status}: ${lowStart.stdout}${lowStart.stderr}`);
       // install.sh puts its own "server did not start" in front: the relayed line's same words are not said twice.
       const lowInstall = await new Promise((resolve) => {
-        const p = spawn('bash', [`${ROOT}install.sh`], { env: { ...env, BRIDGE_PORT: '1' } });
+        const p = spawn('bash', [`${ROOT}install.sh`], { env: { ...env, BRIDGE_PORT: '1023' } });
         let out = '';
         p.stdout.on('data', (c) => (out += c));
         p.stderr.on('data', (c) => (out += c));
         const kill = setTimeout(() => p.kill(), 20000);
         p.on('close', (status) => (clearTimeout(kill), resolve({ status, out })));
       });
-      assert(lowInstall.status === 1 && lowInstall.out.includes('\n✗ server did not start — this account may not listen on 127.0.0.1:1 (the system said EACCES). Next: '), 'install.sh: a server that gives up is named once ("✗ server did not start — the server did not start: …" said it twice)', lowInstall.out);
+      assert(lowInstall.status === 1 && lowInstall.out.includes('\n✗ server did not start — this account may not listen on 127.0.0.1:1023 (the system said EACCES). Next: '), 'install.sh: a server that gives up is named once ("✗ server did not start — the server did not start: …" said it twice)', lowInstall.out);
+    }
+    // P107: a port Node's fetch will not dial (the ports browsers block: 6000,
+    // 10080 …) while `listen` takes it. `start` started a server there that no
+    // command could reach or stop, and every command said "the program on
+    // 127.0.0.1:6000 holds the port … quit it" of it. Every command refuses
+    // such a port in words of its own before anything is started, and so does
+    // the server; the port the step offers is one fetch dials.
+    {
+      const said = (port) => `port ${port} is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached. Next: set BRIDGE_PORT to another port (for example 19333), or unset it for 9333, then run the command again\n`;
+      const isFree = (port) =>
+        new Promise((r) => {
+          const probe = net.createServer();
+          probe.once('error', () => r(false)).listen(port, '127.0.0.1', () => probe.close(() => r(true)));
+        });
+      // The ports of 1024 and up that fetch refuses on every Node from 18.0
+      // (4190 and 6679 came later). Not the same one each time: two runs at
+      // once (a pre-push hook beside a manual run) would meet on it.
+      const ports = [1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080];
+      const from = Math.floor(Math.random() * ports.length);
+      let blocked = null;
+      for (const port of [...ports.slice(from), ...ports.slice(0, from)]) blocked ??= (await isFree(port)) ? port : null;
+      if (blocked) {
+        const asked = [];
+        for (const c of ['health', 'stop', 'tabs']) asked.push(await run(`${ROOT}/cli.mjs`, [c], blocked));
+        assert(asked.every((r) => r.status === 1 && r.stdout === '' && r.stderr === `ERROR: ${said(blocked)}`), 'a BRIDGE_PORT that fetch will not dial (10080, 6000 …) is refused by health, stop and a command in words of its own — not "not running — start it", not "stopped (nothing was running)"', asked.map((r) => `exit ${r.status}: ${r.stdout}${r.stderr}`).join('\n'));
+        const noStart = await run(`${ROOT}/cli.mjs`, ['start'], blocked);
+        assert(noStart.status === 1 && noStart.stdout === '' && noStart.stderr === `ERROR: ${said(blocked)}` && (await isFree(blocked)), 'start: refuses such a port before it starts a server — it left one listening there that no command could reach or stop', `exit ${noStart.status}: ${noStart.stdout}${noStart.stderr}`);
+        const byHand = await serve(String(blocked));
+        assert(byHand.status === 1 && byHand.out === '' && byHand.err.includes(`this server did not start: ${said(blocked)}`), 'server: run by hand on such a port it ends with the same words — it listened there', `exit ${byHand.status}: ${byHand.out}${byHand.err.slice(0, 600)}`);
+        // With a program on the port (the server an older `start` left there): the same sentence, not "quit it".
+        const there = net.createServer((socket) => socket.destroy());
+        await new Promise((r) => there.listen(blocked, '127.0.0.1', r));
+        const held = await run(`${ROOT}/cli.mjs`, ['health'], blocked);
+        await new Promise((r) => there.close(r));
+        assert(held.status === 1 && held.stdout === '' && held.stderr === `ERROR: ${said(blocked)}`, 'and with a program listening on that port the words are the same — it said "the program on 127.0.0.1:… holds the port … quit it"', `exit ${held.status}: ${held.stdout}${held.stderr}`);
+      }
+      const example = Number(/for example (\d+)/.exec(OTHER_PORT)?.[1]);
+      const dialed = await fetch(`http://127.0.0.1:${example}/`, { signal: AbortSignal.timeout(2000) }).then(() => true, (e) => e?.cause?.message !== 'bad port');
+      assert(example >= 1024 && example <= 65535 && dialed, 'the port the step offers in place of a refused one is one fetch dials and any account may listen on ("a port from 1024 to 65535" named 6000 and 10080)', `${example}: dialed ${dialed}`);
     }
     // The third line a server gives up with: a key folder it can't use. It
     // lacked the words `start` relays by, so `start` named the log instead.
@@ -3566,7 +3600,8 @@ try {
         fs.mkdirSync(lonely, { mode: 0o700 });
         fs.writeFileSync(join(lonely, 'key'), 'k'.repeat(43), { mode: 0o600 });
         fs.writeFileSync(join(lonely, 'checkouts.json'), JSON.stringify([fs.realpathSync(plain), join(tmpU, 'gone')]));
-        const u = (...a) => spawnSync(process.execPath, [join(plain, 'cli.mjs'), 'uninstall', ...a], { encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home, BRIDGE_STATE_DIR: lonely, BRIDGE_PORT: '1' } });
+        const idle = String(await freePort()); // nothing listens there (it was port 1, which fetch never dials: P107)
+        const u = (...a) => spawnSync(process.execPath, [join(plain, 'cli.mjs'), 'uninstall', ...a], { encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home, BRIDGE_STATE_DIR: lonely, BRIDGE_PORT: idle } });
         const d = u();
         assert(d.status === 0 && d.stdout.includes(`remove the local key folder ${lonely}`) && fs.existsSync(join(lonely, 'key')), 'uninstall (dry run): lists the key folder when no other existing checkout uses it', d.stdout + d.stderr);
         // A port it can't ask (P96): nothing is listed and nothing removed, with or without --yes — it went on and deleted the bridge under a server that might run on.
@@ -3583,7 +3618,7 @@ try {
         const ours = join(hosts, `${HOST_NAME}.json`);
         const theirs = join(hosts, 'com.example.other.json');
         fs.writeFileSync(theirs, JSON.stringify({ name: 'com.example.other', path: '/opt/other/host' }));
-        const ul = (...a) => spawnSync(process.execPath, [join(lonelyCopy, 'cli.mjs'), 'uninstall', ...a], { encoding: 'utf8', env: { ...hostEnv, HOME: home, USERPROFILE: home, BRIDGE_PORT: '1' } });
+        const ul = (...a) => spawnSync(process.execPath, [join(lonelyCopy, 'cli.mjs'), 'uninstall', ...a], { encoding: 'utf8', env: { ...hostEnv, HOME: home, USERPROFILE: home, BRIDGE_PORT: idle } });
         const ld = ul();
         assert(ld.status === 0 && ld.stdout.includes(`remove the extension's key helper registration ${ours}`) && fs.existsSync(ours), "uninstall (dry run): lists Chrome's helper registration with the key folder", ld.stdout + ld.stderr);
         const ly = ul('--yes');

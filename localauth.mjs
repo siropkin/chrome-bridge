@@ -293,13 +293,29 @@ export function portOf(text) {
 // said to, would never get to say it; a port that listens answers at once.)
 // Other failures name no code either, on every Node: an answer that is no
 // HTTP on Node 24, a redirect that leads nowhere. The look connects there and
-// changes nothing.
+// changes nothing. (A port fetch will not dial is read before the look: badPort.)
 const connectError = (host, port) =>
   new Promise((resolve) => {
     const socket = net.connect({ host, port });
     const done = (e) => (socket.destroy(), resolve(e));
     socket.once('connect', () => done(null)).once('error', done).setTimeout(AUTH_TIMEOUT_MS, () => done(null));
   });
+// A port Node's fetch will not dial: the ports browsers block (6000, 10080,
+// 5060, 2049, 6665 to 6669 and many below 1024, port 1 among them). fetch
+// fails there with "bad port" and no code before anything is sent (Node 18.0
+// to 24, measured), while `listen` takes the port. The plain connection above
+// then found this user's own server, so every command said "the program on
+// 127.0.0.1:6000 holds the port … quit it", `start` left the server it had
+// started running and `stop` refused: only `kill` ended it (P107). Read
+// before that look, with words of its own, so `start` refuses before it starts
+// anything; the server makes the same read of its own port as it starts.
+// The step offers a port that fetch does dial (the selftest asks it), and no
+// range: "a port from 1024 to 65535" named 6000 and 10080 as good ones.
+export const OTHER_PORT = 'set BRIDGE_PORT to another port (for example 19333), or unset it for 9333';
+export const badPort = (e, port) =>
+  e?.cause?.message === 'bad port'
+    ? new LocalAuthError('badport', `port ${port} is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached. Next: ${OTHER_PORT}, then run the command again`)
+    : null;
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // The port: all that follows the host. "9333:8" is no port either: the URL
   // did not parse, and that read as "not running" (review).
@@ -343,6 +359,8 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       break;
     } catch (e) {
       clearTimeout(timer); // the look below has its own limit
+      const bad = badPort(e, port);
+      if (bad) throw bad;
       if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError('127.0.0.1', port)) ?? e.cause;
       if (limit?.signal.aborted) {
         if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);
