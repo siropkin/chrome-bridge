@@ -75,9 +75,13 @@ front() {
 # (activate replies "tab is still hidden": a locked screen, a sleeping display).
 # Every trusted check after that fails for this reason alone, in messages that
 # read like a product regression. The summary names the sections.
-OFFSCREEN=""
+# Its answer is kept (out/activate.log): `was` is the tab that was in front,
+# and `raised` says the window had to come forward too (it was covered).
+OFFSCREEN=""; RAISED=""
 front_real() {
-  if "${CLI[@]}" activate "$@" 2>&1 | grep -q 'still hidden'; then
+  "${CLI[@]}" activate "$@" >"$OUT/activate.log" 2>&1
+  grep -q '"raised":true' "$OUT/activate.log" && RAISED=1
+  if grep -q 'still hidden' "$OUT/activate.log"; then
     echo "WARN [$SECTION] profile 1's window is off screen (activate: tab is still hidden) — the trusted checks that follow fail for that alone"
     case " $OFFSCREEN " in *" $SECTION "*) ;; *) OFFSCREEN="$OFFSCREEN $SECTION" ;; esac
   fi
@@ -108,10 +112,11 @@ restore_front() {
 # take_window <how long> / give_back: around the steps that really bring a
 # test tab to the front. Said before, undone after, and the undo is checked.
 # A window of profile 1 that is on screen stays where it is (P112: `activate`
-# raises a window only when the tab stays hidden).
-# ponytail: one that was covered is raised, and with Chrome itself as the front
-# app it then stays on top of Chrome's other windows; nothing here can read
-# their order.
+# raises a window only when the tab stays hidden), so Chrome's windows keep
+# their order. One that was covered is raised, and `activate` says so
+# (`raised`): the app is given back, and give_back says that the window stays
+# above Chrome's other windows. Nothing can put it back under them: the bridge
+# sees neither another profile's windows nor their order.
 TAKEN=""; SAVED_TABS=""; SAVED_APP=""
 take_window() {
   [ -n "$TAKEN" ] && return 0
@@ -133,6 +138,8 @@ give_back() {
   else
     bad "not given back: the front tabs were ${SAVED_TABS:-unreadable} and are$now(not in front again:${missing:- none}); the front app was ${SAVED_APP:-unknown} and is ${app:-unknown} (someone switching tabs or apps in these seconds reads the same)"
   fi
+  [ -n "$RAISED" ] && echo "note: profile 1's window was covered, so activate brought it forward: it now lies above Chrome's other windows (their order can't be read or put back)"
+  RAISED=""
   echo "done: Chrome is yours again"
   SECTION=$sec
 }
@@ -1479,24 +1486,34 @@ s_trusted() {
   # Announced, and the front tab and the front app are given back right after.
   take_window "a few seconds"
   # P112: activate selects the tab, and raises Chrome's window only when the
-  # tab stays hidden. So with profile 1's window on screen (the front tab of
-  # each of its windows reads visible) and another app in front, that app is
-  # still in front after it. Read before the suite gives anything back. macOS
-  # only: nothing else names the front app.
-  local app0 id seen0=visible
-  app0=$(front_app)
-  local fronts; fronts=$(active_ids)
-  for id in $fronts; do [ "$("${CLI[@]}" eval "id:$id" 'document.visibilityState' --profile "$P1" 2>/dev/null)" = visible ] || seen0=no; done
+  # tab stays hidden. Its answer says which tab was in front (`was`, with the
+  # command that gives it back) and whether the window came forward (`raised`).
+  # With no `raised`, another app that was in front is still in front: read
+  # before the suite gives anything back (macOS only: nothing else names the
+  # front app). In CI the one window is on screen, so `raised` is a failure.
+  local app0 fronts tid was
+  app0=$(front_app); fronts=" $(active_ids) "
+  tid=$("${CLI[@]}" tabs "x=trusted" --profile "$P1" 2>/dev/null | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
   front_real "x=trusted" --profile "$P1"
+  cp "$OUT/activate.log" "$OUT/trusted-activate.log"
   "${CLI[@]}" eval "x=trusted" 'document.visibilityState' --profile "$P1" >"$OUT/trusted-vis.log" 2>&1
   assert_grep "activate makes the tab visible" "$OUT/trusted-vis.log" '^visible$'
-  case "$app0" in
-    ""|*[Cc]hrome*) echo "SKIP [trusted] 'activate leaves the front app alone' — it needs macOS with another app than Chrome in front (the front app was ${app0:-unreadable})" ;;
-    *) if [ -z "$fronts" ] || [ "$seen0" != visible ]; then
-         echo "SKIP [trusted] 'activate leaves the front app alone' — profile 1's window was not on screen (a front tab of it did not read visible), so activate had to bring it forward"
-       elif [ "$(front_app)" = "$app0" ]; then ok "activate leaves the front app alone when the tab's window is on screen ($app0 is still in front)"
-       else bad "activate raised Chrome over $app0 although profile 1's window was on screen (the front app is now $(front_app))"; fi ;;
+  was=$(grep -o '"was":[0-9]*' "$OUT/trusted-activate.log" | cut -d: -f2)
+  case "$fronts" in
+    *" ${was:-none} "*) ok "activate answers with the tab that was in front (was: $was)" ;;
+    *) bad "activate did not name the tab that was in front: it said '${was:-nothing}', the front tabs were$fronts(out/trusted-activate.log)" ;;
   esac
+  assert_grep "and with the command that gives it back" "$OUT/trusted-activate.log" "^\{\"id\":${tid:-0},\"was\":${was:-0}[^}]*\"next\":\"[^\"]*give the person's tab back: activate id:${was:-0}\""
+  if grep -q '"raised":true' "$OUT/trusted-activate.log"; then
+    if [ -n "${CI:-}" ]; then bad "activate raised a window that is on screen (CI has one window, and nothing covers it): out/trusted-activate.log"
+    else echo "SKIP [trusted] 'activate leaves the front app alone' — profile 1's window was covered, so activate brought it forward and said so (raised)"; fi
+  else
+    case "$app0" in
+      "") [ -n "${CI:-}" ] && ok "activate leaves a window that is on screen where it is (no raised in its answer)" || echo "SKIP [trusted] 'activate leaves the front app alone' — nothing here names the front app (macOS only)" ;;
+      *[Cc]hrome*) echo "SKIP [trusted] 'activate leaves the front app alone' — Chrome itself was the front app ($app0)" ;;
+      *) [ "$(front_app)" = "$app0" ] && ok "activate leaves the front app alone when the tab's window is on screen ($app0 is still in front)" || bad "activate did not say raised, and the front app went from $app0 to $(front_app)" ;;
+    esac
+  fi
   "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-front.log" 2>&1
   assert_grep "trusted click works once the tab is in front" "$OUT/trusted-front.log" 'clicked button \(trusted\)'
   "${CLI[@]}" close "x=trusted" --profile "$P1" >/dev/null 2>&1

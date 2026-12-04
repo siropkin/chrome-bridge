@@ -1943,14 +1943,22 @@ test('measure on a hidden tab answers with the sizes alone, and puts the hidden-
 });
 
 // P112: activate. reads: what document.visibilityState answers, one entry per
-// read (the last one repeats); null is a page that can't be asked.
-function activateHarness(reads) {
+// read (the last one repeats); null is a page that can't be asked. front: the
+// tab in front of the window before ('gone': Chrome can't say).
+function activateHarness(reads, front = 5) {
   const calls = [];
   let n = 0;
   const context = vm.createContext({
     setTimeout: (fn) => { calls.push('wait'); fn(); },
     chrome: {
-      tabs: { update: async (id, props) => { calls.push(`tabs.update ${id} ${JSON.stringify(props)}`); } },
+      tabs: {
+        query: async (q) => {
+          calls.push(`tabs.query ${JSON.stringify(q)}`);
+          if (front === 'gone') throw new Error('No window with id: 3.');
+          return [{ id: front }];
+        },
+        update: async (id, props) => { calls.push(`tabs.update ${id} ${JSON.stringify(props)}`); },
+      },
       windows: { update: async (id, props) => { calls.push(`windows.update ${id} ${JSON.stringify(props)}`); } },
     },
     runEval: async () => {
@@ -1964,30 +1972,35 @@ function activateHarness(reads) {
   return { context, calls, raises: () => calls.filter((c) => c.startsWith('windows.update')) };
 }
 
-test('activate selects the tab and leaves the window where it is when the page then reads visible; the window comes forward only for a tab that stays hidden or a page that can\'t be asked (P112)', async () => {
+test('activate selects the tab and leaves the window where it is when the page then reads visible; the window comes forward only for a tab that stays hidden or a page that can\'t be asked; the answer names the tab that was in front, the command that gives it back, and a raised window (P112)', async () => {
   const tab = { id: 7, windowId: 3 };
+  const BACK = "when the step that needed this tab in front is done, give the person's tab back: activate id:5";
   // A window on screen: the page says visible at once, or a moment after the tab was selected.
   for (const reads of [['visible'], ['hidden', 'hidden', 'visible']]) {
     const h = activateHarness(reads);
-    assert.deepEqual(JSON.parse(JSON.stringify(await h.context.cmdActivate(tab))), { id: 7 }, reads.join());
-    assert.equal(h.calls[0], 'tabs.update 7 {"active":true}');
+    assert.deepEqual(JSON.parse(JSON.stringify(await h.context.cmdActivate(tab))), { id: 7, was: 5, next: BACK }, reads.join());
+    assert.deepEqual(h.calls.slice(0, 2), ['tabs.query {"active":true,"windowId":3}', 'tabs.update 7 {"active":true}'], 'the front tab of the tab\'s own window is read before the tab is selected');
     assert.deepEqual(h.raises(), [], 'no window was raised: ' + reads.join());
   }
   // A covered or minimized window: six reads 50 ms apart say hidden, then the window is raised and the page is read again.
   const covered = activateHarness(['hidden', 'hidden', 'hidden', 'hidden', 'hidden', 'hidden', 'visible']);
-  assert.deepEqual(JSON.parse(JSON.stringify(await covered.context.cmdActivate(tab))), { id: 7 });
+  assert.deepEqual(JSON.parse(JSON.stringify(await covered.context.cmdActivate(tab))), { id: 7, was: 5, raised: true, next: BACK }, 'the answer says the window came forward too');
   assert.deepEqual(covered.raises(), ['windows.update 3 {"focused":true}']);
-  assert.equal(covered.calls.indexOf('windows.update 3 {"focused":true}'), 1 + 6 + 5, 'the raise comes after the sixth read (five waits of 50 ms), not before');
+  assert.equal(covered.calls.indexOf('windows.update 3 {"focused":true}'), 2 + 6 + 5, 'the raise comes after the sixth read (five waits of 50 ms), not before');
   assert.equal(covered.calls.at(-1), 'read visible', 'and the page is asked again after it');
   // A page that can't be asked is raised, as before.
   const mute = activateHarness([null]);
-  assert.deepEqual(JSON.parse(JSON.stringify(await mute.context.cmdActivate(tab))), { id: 7 });
+  assert.deepEqual(JSON.parse(JSON.stringify(await mute.context.cmdActivate(tab))), { id: 7, was: 5, raised: true, next: BACK });
   assert.equal(mute.raises().length, 1);
+  // The tab was in front already, or Chrome can't say which one was: nothing to give back, so no step is named.
+  assert.deepEqual(JSON.parse(JSON.stringify(await activateHarness(['visible'], 7).context.cmdActivate(tab))), { id: 7, was: 7 });
+  assert.deepEqual(JSON.parse(JSON.stringify(await activateHarness(['visible'], 'gone').context.cmdActivate(tab))), { id: 7, was: 7 });
   // A locked screen: raised, still hidden, and the answer says so.
   const locked = activateHarness(['hidden']);
   const out = await locked.context.cmdActivate(tab);
   assert.equal(locked.raises().length, 1);
   assert.match(out.warning, /^tab is still hidden — /);
+  assert.deepEqual([out.id, out.was, out.raised], [7, 5, true]);
   assert.equal(locked.calls.filter((c) => c === 'read hidden').length, 6 + 18, 'six reads before the raise, eighteen after');
 });
 

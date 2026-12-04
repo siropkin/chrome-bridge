@@ -480,10 +480,15 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     the tab still reads hidden after that (a window that is
                                     covered, minimized or on another desktop; a window on
                                     screen stays where it is, under the app the person is
-                                    in). Rarely needed: for --trusted input, upload
-                                    --chooser and perf on a hidden tab, emulate <match>
-                                    focus does the job while no tab or window comes
-                                    forward — activate only when that changed nothing.
+                                    in). It answers {id, was}: was is the tab the person
+                                    had in front of that window. Give it back when the
+                                    step that needed the tab is done: activate id:<was>
+                                    (raised: true says the window came forward too, and
+                                    nothing gives that back). Rarely needed: for
+                                    --trusted input, upload --chooser and perf on a hidden
+                                    tab, emulate <match> focus does the job while no tab
+                                    or window comes forward — activate only when that
+                                    changed nothing.
                                     Warns when the tab STAYS hidden after it: emulate
                                     <match> focus is the remedy there too
   note <match> <text>              narrate to the human — shows in the driven tab's pill + history

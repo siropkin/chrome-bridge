@@ -202,7 +202,11 @@ activate <match>                  make a background tab its window's front tab: 
                                   person's tab, and brings Chrome's window forward only if the
                                   tab still reads hidden after that (a window that is covered,
                                   minimized or on another desktop; a window on screen stays
-                                  where it is, under the app the person is in). Rarely needed:
+                                  where it is, under the app the person is in). It answers
+                                  {id, was}: was is the tab the person had in front of that
+                                  window. Give it back when the step that needed the tab is
+                                  done: activate id:<was> (raised: true says the window came
+                                  forward too, and nothing gives that back). Rarely needed:
                                   for --trusted input, upload --chooser and perf on a hidden
                                   tab, emulate <match> focus does the job while no tab or
                                   window comes forward — activate only when that changed

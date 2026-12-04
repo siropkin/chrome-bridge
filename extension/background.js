@@ -5218,7 +5218,13 @@ async function cmdMeasure(tab, msg) {
 //     screen moved to the other desktop)
 // So: 300 ms for the page to say visible, then the raise. A page that can't
 // be asked (chrome://, a PDF) is raised as before.
+// The answer says what was taken, so it can be given back: `was` is the tab
+// the person had in front of that window (activate id:<was> selects it
+// again), and `raised` says the window came forward too. Nothing gives a
+// raised window's place back: the bridge can't see the other apps or another
+// profile's windows.
 async function cmdActivate(tab) {
+  const front = (await chrome.tabs.query({ active: true, windowId: tab.windowId }).catch(() => []))[0];
   await chrome.tabs.update(tab.id, { active: true });
   const seen = async (polls) => {
     let vis = null;
@@ -5229,16 +5235,22 @@ async function cmdActivate(tab) {
     return vis;
   };
   let vis = await seen(6);
-  if (vis !== 'visible') {
+  const raised = vis !== 'visible';
+  if (raised) {
     await chrome.windows.update(tab.windowId, { focused: true });
     vis = await seen(18);
   }
-  // Seen with the screen locked and with the display asleep (the stress
-  // suite's runs of 2026-12-02): the window is in front and the page still
-  // reads hidden.
-  return vis === 'hidden'
-    ? { id: tab.id, warning: 'tab is still hidden — the window is occluded or minimized and activate cannot un-occlude it. For trusted input: emulate <match> focus' }
-    : { id: tab.id };
+  const was = front?.id ?? tab.id;
+  return {
+    id: tab.id,
+    was,
+    ...(raised ? { raised: true } : {}),
+    ...(was !== tab.id ? { next: `when the step that needed this tab in front is done, give the person's tab back: activate id:${was}` } : {}),
+    // Seen with the screen locked and with the display asleep (the stress
+    // suite's runs of 2026-12-02): the window is in front and the page still
+    // reads hidden.
+    ...(vis === 'hidden' ? { warning: 'tab is still hidden — the window is occluded or minimized and activate cannot un-occlude it. For trusted input: emulate <match> focus' } : {}),
+  };
 }
 
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
