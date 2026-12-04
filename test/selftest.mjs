@@ -58,6 +58,7 @@ process.env.BRIDGE_STATE_DIR = stateDirectory;
 const hostDirectory = join(scratch, 'NativeMessagingHosts');
 process.env.BRIDGE_HOST_DIRS = hostDirectory;
 const env = { ...process.env, BRIDGE_PORT: String(PORT), BRIDGE_CMD_TIMEOUT_MS: '750', BRIDGE_DIAGNOSTICS_DIR: diagnosticDirectory, BRIDGE_DIAGNOSTICS_TEST: '1' };
+delete env.BRIDGE_PROFILE; // a person's own (backlog 12) would route every test command
 const authed = (path, init) => bridgeFetch(`http://127.0.0.1:${PORT}`, path, init);
 // The fake extension's handshake version mirrors the repo manifest — cli
 // health compares the two, and a hardcode here would trip its warning.
@@ -3109,8 +3110,9 @@ try {
     assert(pinned.status === 0 && pinned.stdout.includes('"urlMatch":"sample.org"'), 'multi-seat: --profile prefix routes to the named profile', pinned.stdout + pinned.stderr);
 
     // Backlog 12: BRIDGE_PROFILE names the profile for a whole job; the flag wins.
-    const byEnv = await cliRaw(['snap', 'sample.org'], null, { BRIDGE_PROFILE: 'beta' });
-    assert(byEnv.status === 0 && byEnv.stdout.includes('"urlMatch":"sample.org"'), 'multi-seat: BRIDGE_PROFILE routes a match found in two profiles', byEnv.stdout + byEnv.stderr);
+    // dupe.example is in both profiles: without the variable it is refused above.
+    const byEnv = await cliRaw(['snap', 'dupe.example'], null, { BRIDGE_PROFILE: 'beta' });
+    assert(byEnv.status === 0 && byEnv.stdout.includes('"urlMatch":"dupe.example"'), 'multi-seat: BRIDGE_PROFILE routes a match found in two profiles', byEnv.stdout + byEnv.stderr);
     const envLoses = await cliRaw(['--profile', 'nope', 'snap', 'sample.org'], null, { BRIDGE_PROFILE: 'beta' });
     assert(envLoses.status !== 0 && envLoses.stderr.includes("no connected profile matching 'nope'"), 'multi-seat: the --profile flag wins over BRIDGE_PROFILE', envLoses.stdout + envLoses.stderr);
     // zsh hands an unquoted variable over as one word: T="sample.org --profile

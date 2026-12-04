@@ -697,7 +697,7 @@ function deferred() {
 
 function actionQueue({ baseline = async () => {} } = {}) {
   const context = vm.createContext({
-    ownershipSeq: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
+    ownershipSeq: new Map(), tabOwner: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
     runEval: baseline, SNAP_SRC: () => '', WALL_SRC: '', observeDiff: async (_tabId, result) => result,
     watched: (_tabId, _msg, run) => run(),
@@ -816,7 +816,7 @@ test('an address that changed inside the same document keeps its old walls old; 
 test('a --diff action reads the walls before it acts, and hands them to the verdict', async () => {
   const order = [];
   const context = vm.createContext({
-    ownershipSeq: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
+    ownershipSeq: new Map(), tabOwner: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
     runEval: async (_tabId, src) => { order.push(src); if (src === 'WALL') return { captcha: 'reCAPTCHA' }; },
     SNAP_SRC: () => 'SNAP', WALL_SRC: 'WALL',
@@ -1045,6 +1045,20 @@ test('two trusted steps at once on a tab that is not in front share one emulatio
   assert.deepEqual([a._aside, b._aside], [LENT, LENT_AGAIN], 'both ran under it, both say so: the full words once a tab, a few after (backlog 15)');
   assert.equal(harness.state.dbg, 0);
   assert.equal(vm.runInContext('focusLent.size', harness.context), 0);
+});
+
+test('the full warning is said again to the next agent on the tab: after a release, a new mark or another link (Part 2 review: the second agent got only "as said above" and never saw the words)', async () => {
+  const harness = cdpActionHarness({ pause: 'never' });
+  harness.state.hidden = true;
+  const { inFront, ownershipSeq, tabOwner } = harness.context;
+  const asides = [];
+  const step = async () => { const m = { type: 'click' }; await inFront({ id: 7 }, m, 'or', async () => 'ok'); asides.push(m._aside); };
+  await step(); await step();
+  ownershipSeq.set(7, 1); // release
+  await step();
+  tabOwner.set(7, 'cloud:abc'); // another link took the tab
+  await step(); await step();
+  assert.deepEqual(asides, [LENT, LENT_AGAIN, LENT, LENT, LENT_AGAIN]);
 });
 
 test('trusted type sends a line break as the Enter key, a Windows line ending as one, and says so (P61: as a character it has no key, and "one\\ntwo" arrived as "onetwo")', async () => {
@@ -5394,6 +5408,30 @@ test('click/hover --at x,y: the page gets the events at that point, inside the w
     await assert.rejects(run('click', 'frame'), /^Error: \(120, 80\) is inside <iframe#pay> from another website: a made-up event stays outside such a frame — add --trusted for a real click$/);
     await assert.rejects(run('click', null, 900, 10), /^Error: \(900, 10\) is outside the window, which is 800x600 CSS px/);
   })();
+});
+
+test('scroll --until goes a screen at a time and looks after each step, so a list that draws only the rows on screen shows the row asked for (Part 2 review: a jump to the end passed it)', async () => {
+  const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
+  vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);
+  // 30 px rows, 10 on screen, 2 drawn past each edge; 30 more load when the view reaches the end.
+  let rows = 30, top = 0;
+  const box = {
+    clientHeight: 300,
+    get scrollHeight() { return rows * 30; },
+    get scrollTop() { return top; },
+    scrollTo({ top: t }) {
+      top = Math.max(0, Math.min(t, rows * 30 - 300));
+      if (top + 300 >= rows * 30 && rows < 600) setImmediate(() => { rows += 30; });
+    },
+  };
+  const drawn = () => { const a = []; for (let i = Math.max(0, Math.floor(top / 30) - 2); i < Math.min(rows, Math.ceil((top + 300) / 30) + 2); i++) a.push('Item ' + i); return a.join('\n'); };
+  const page = vm.createContext({
+    innerHeight: 300, setTimeout: (fn) => setImmediate(fn), Date, NodeFilter: { SHOW_TEXT: 4 },
+    mustQuery: () => box, scrollerName: () => '#list',
+    document: { getElementById: () => null, get body() { return { innerText: drawn() + '\n' }; }, createTreeWalker: () => ({ nextNode: () => null }) },
+  });
+  const said = await vm.runInContext(worker.scrollUntilSrc('#list', 'Item 437'), page);
+  assert.match(said, /^scrolled #list \d+ times until "Item 437" showed/);
 });
 
 test('a closed web component is looked into: snap and selectors reach its fields through chrome.dom, the page\'s own world gets the open ones only (backlog 28)', () => {

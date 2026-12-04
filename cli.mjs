@@ -608,9 +608,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     changing draws only a few frames a second even so, and
                                     perf says it). The page believes it is seen (read
                                     receipts, autoplay) and Chrome's debugging bar stays:
-                                    unemulate when done. --trusted input and upload
-                                    --chooser switch it on by themselves for their one
-                                    command when the tab is not in front;
+                                    unemulate when done. --trusted input, upload --chooser,
+                                    scroll --until and perf --load switch it on by themselves
+                                    for their one command when the tab is not in front;
                                     'dark' or 'light': the page's colour-scheme setting, for
                                     this tab only; 'offline' or 'slow' (2 s a request, 50 kB/s):
                                     this tab's network, seen on its next request (a reload);

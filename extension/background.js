@@ -5613,10 +5613,14 @@ const LENT_FOCUS = 'this tab is not in front, so focus emulation was switched on
 // The long warnings an agent needs once per tab: after that a few words
 // (backlog 15: the same 110 words up to three times a run, and agents cut
 // answers with tail -1, losing the lines that mattered with them).
-const saidOnce = new Map(); // tabId -> Set of warnings said in full
+// Once per tab and per agent: a release, a new mark or another link starts the
+// count again (review: the next agent on the tab got only "as said above").
+const saidOnce = new Map(); // tabId -> { who, said: Set of warnings said in full }
 const onceFor = (tabId, kind, full, short) => {
-  const said = saidOnce.get(tabId) || new Set();
-  saidOnce.set(tabId, said);
+  const who = (ownershipSeq.get(tabId) || 0) + ' ' + (tabOwner.get(tabId) || '');
+  const was = saidOnce.get(tabId);
+  const said = was?.who === who ? was.said : new Set();
+  saidOnce.set(tabId, { who, said });
   if (said.has(kind)) return short;
   said.add(kind);
   return full;
@@ -6101,7 +6105,9 @@ const scrollSrc = (what) => `(() => {
 // its end, again and again, until the text is on the page; then the text into
 // view. A list that loads 30 rows a scroll cost a scroll and a look for every
 // 30 rows. Ends when the text shows, when the box stopped growing twice, or
-// after 20 s (run it again to go on).
+// after 20 s (run it again to go on). It goes a screen at a time and looks
+// after each step: a list that draws only the rows on screen never shows the
+// rows a jump to its end passes (review).
 const scrollUntilSrc = (what, until) => `(async () => {
   ${DEEPQ}
   ${MAIN_SCROLLER}
@@ -6113,9 +6119,10 @@ const scrollUntilSrc = (what, until) => `(async () => {
   let rounds = 0, still = 0;
   while (!text().includes(until)) {
     if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + rounds + ' scrolls of ' + name + ' in 20 s, and it was still growing — run the same command again to go on');
-    const h0 = box.scrollHeight;
-    box.scrollTo({ top: box.scrollHeight, behavior: 'instant' });
+    const h0 = box.scrollHeight, y0 = box.scrollTop, view = box.clientHeight || innerHeight;
+    box.scrollTo({ top: y0 + Math.round(view * 0.85), behavior: 'instant' });
     rounds++;
+    if (box.scrollTop > y0 + 1 && box.scrollTop + view < box.scrollHeight - 2) { await new Promise((r) => setTimeout(r, 100)); continue; }
     const grew = await new Promise((done) => {
       const t1 = Date.now();
       const tick = () => (box.scrollHeight > h0 || text().includes(until) ? done(true) : Date.now() - t1 > 1500 ? done(false) : setTimeout(tick, 100));
@@ -8848,7 +8855,7 @@ async function handle(msg) {
       if (!e?.navigated || (msg.type !== 'click' && msg.type !== 'press')) throw e;
       return (msg.type === 'click' ? `clicked ${msg.at ? `at (${msg.at.join(', ')})` : msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
-    const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above)') : r);
+    const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above: confirm a save fired with net before nav/close)') : r);
     return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then(once, landed));
   }
 
