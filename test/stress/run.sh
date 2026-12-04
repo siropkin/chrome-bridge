@@ -93,8 +93,9 @@ p1_ids() { # p1_ids active|all
 active_ids() { p1_ids active; }
 front_app() { command -v lsappinfo >/dev/null 2>&1 && lsappinfo info -only bundleid "$(lsappinfo front 2>/dev/null)" 2>/dev/null | cut -d'"' -f4; }
 # restore_front <ids> <app>: select each saved front tab that is no longer in
-# front, then bring the saved app back. `activate` raises Chrome each time (it
-# is the only command that selects a tab), so the app comes last.
+# front, then bring the saved app back. `activate` is the only command that
+# selects a tab, and it raises Chrome when its window was covered (P112), so
+# the app comes last.
 restore_front() {
   local id now; now=" $(active_ids) "
   for id in $1; do case "$now" in *" $id "*) ;; *) "${CLI[@]}" activate "id:$id" --profile "$P1" >/dev/null 2>&1 || true ;; esac; done
@@ -106,8 +107,11 @@ restore_front() {
 }
 # take_window <how long> / give_back: around the steps that really bring a
 # test tab to the front. Said before, undone after, and the undo is checked.
-# ponytail: when Chrome itself was the front app, the window of profile 1 ends
-# on top of Chrome's other windows; nothing here can read their order.
+# A window of profile 1 that is on screen stays where it is (P112: `activate`
+# raises a window only when the tab stays hidden).
+# ponytail: one that was covered is raised, and with Chrome itself as the front
+# app it then stays on top of Chrome's other windows; nothing here can read
+# their order.
 TAKEN=""; SAVED_TABS=""; SAVED_APP=""
 take_window() {
   [ -n "$TAKEN" ] && return 0
@@ -1474,9 +1478,25 @@ s_trusted() {
   # The one real `activate` of a local run: this is the check of that command.
   # Announced, and the front tab and the front app are given back right after.
   take_window "a few seconds"
+  # P112: activate selects the tab, and raises Chrome's window only when the
+  # tab stays hidden. So with profile 1's window on screen (the front tab of
+  # each of its windows reads visible) and another app in front, that app is
+  # still in front after it. Read before the suite gives anything back. macOS
+  # only: nothing else names the front app.
+  local app0 id seen0=visible
+  app0=$(front_app)
+  local fronts; fronts=$(active_ids)
+  for id in $fronts; do [ "$("${CLI[@]}" eval "id:$id" 'document.visibilityState' --profile "$P1" 2>/dev/null)" = visible ] || seen0=no; done
   front_real "x=trusted" --profile "$P1"
   "${CLI[@]}" eval "x=trusted" 'document.visibilityState' --profile "$P1" >"$OUT/trusted-vis.log" 2>&1
   assert_grep "activate makes the tab visible" "$OUT/trusted-vis.log" '^visible$'
+  case "$app0" in
+    ""|*[Cc]hrome*) echo "SKIP [trusted] 'activate leaves the front app alone' — it needs macOS with another app than Chrome in front (the front app was ${app0:-unreadable})" ;;
+    *) if [ -z "$fronts" ] || [ "$seen0" != visible ]; then
+         echo "SKIP [trusted] 'activate leaves the front app alone' — profile 1's window was not on screen (a front tab of it did not read visible), so activate had to bring it forward"
+       elif [ "$(front_app)" = "$app0" ]; then ok "activate leaves the front app alone when the tab's window is on screen ($app0 is still in front)"
+       else bad "activate raised Chrome over $app0 although profile 1's window was on screen (the front app is now $(front_app))"; fi ;;
+  esac
   "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-front.log" 2>&1
   assert_grep "trusted click works once the tab is in front" "$OUT/trusted-front.log" 'clicked button \(trusted\)'
   "${CLI[@]}" close "x=trusted" --profile "$P1" >/dev/null 2>&1

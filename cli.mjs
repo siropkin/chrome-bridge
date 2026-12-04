@@ -475,14 +475,17 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     (console.error + uncaught, newest 5) to stderr on its own
   grid <match>                      toggle 8px alignment grid
   mark|release <match>              add/remove driven-tab markers; release clears emulation too
-  activate <match>                  bring a background tab to the front: it takes the person's
-                                    tab AND raises Chrome over their other apps. Rarely
-                                    needed: for --trusted input, upload --chooser and perf
-                                    on a hidden tab, emulate <match> focus does the job
-                                    while no tab or window comes forward — activate only
-                                    when that changed nothing. Warns when the tab STAYS
-                                    hidden after it: emulate <match> focus is the remedy
-                                    there too
+  activate <match>                  make a background tab its window's front tab: it takes the
+                                    person's tab, and brings Chrome's window forward only if
+                                    the tab still reads hidden after that (a window that is
+                                    covered, minimized or on another desktop; a window on
+                                    screen stays where it is, under the app the person is
+                                    in). Rarely needed: for --trusted input, upload
+                                    --chooser and perf on a hidden tab, emulate <match>
+                                    focus does the job while no tab or window comes
+                                    forward — activate only when that changed nothing.
+                                    Warns when the tab STAYS hidden after it: emulate
+                                    <match> focus is the remedy there too
   note <match> <text>              narrate to the human — shows in the driven tab's pill + history
                                     (use sparingly: before a risky/long sequence, or to explain why)
   watch                            live feed of every bridge command — the terminal twin of the pill;

@@ -1942,6 +1942,55 @@ test('measure on a hidden tab answers with the sizes alone, and puts the hidden-
   assert.equal(await measured({ hidden: 'gone', rects: '[]' }), undefined, 'a tab that can\'t be asked gets no guess');
 });
 
+// P112: activate. reads: what document.visibilityState answers, one entry per
+// read (the last one repeats); null is a page that can't be asked.
+function activateHarness(reads) {
+  const calls = [];
+  let n = 0;
+  const context = vm.createContext({
+    setTimeout: (fn) => { calls.push('wait'); fn(); },
+    chrome: {
+      tabs: { update: async (id, props) => { calls.push(`tabs.update ${id} ${JSON.stringify(props)}`); } },
+      windows: { update: async (id, props) => { calls.push(`windows.update ${id} ${JSON.stringify(props)}`); } },
+    },
+    runEval: async () => {
+      const vis = reads[Math.min(n++, reads.length - 1)];
+      calls.push('read ' + vis);
+      if (vis === null) throw new Error('Cannot access a chrome:// URL');
+      return vis;
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('async function cmdActivate('), source.indexOf('async function trustedInput(')), context);
+  return { context, calls, raises: () => calls.filter((c) => c.startsWith('windows.update')) };
+}
+
+test('activate selects the tab and leaves the window where it is when the page then reads visible; the window comes forward only for a tab that stays hidden or a page that can\'t be asked (P112)', async () => {
+  const tab = { id: 7, windowId: 3 };
+  // A window on screen: the page says visible at once, or a moment after the tab was selected.
+  for (const reads of [['visible'], ['hidden', 'hidden', 'visible']]) {
+    const h = activateHarness(reads);
+    assert.deepEqual(JSON.parse(JSON.stringify(await h.context.cmdActivate(tab))), { id: 7 }, reads.join());
+    assert.equal(h.calls[0], 'tabs.update 7 {"active":true}');
+    assert.deepEqual(h.raises(), [], 'no window was raised: ' + reads.join());
+  }
+  // A covered or minimized window: six reads 50 ms apart say hidden, then the window is raised and the page is read again.
+  const covered = activateHarness(['hidden', 'hidden', 'hidden', 'hidden', 'hidden', 'hidden', 'visible']);
+  assert.deepEqual(JSON.parse(JSON.stringify(await covered.context.cmdActivate(tab))), { id: 7 });
+  assert.deepEqual(covered.raises(), ['windows.update 3 {"focused":true}']);
+  assert.equal(covered.calls.indexOf('windows.update 3 {"focused":true}'), 1 + 6 + 5, 'the raise comes after the sixth read (five waits of 50 ms), not before');
+  assert.equal(covered.calls.at(-1), 'read visible', 'and the page is asked again after it');
+  // A page that can't be asked is raised, as before.
+  const mute = activateHarness([null]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await mute.context.cmdActivate(tab))), { id: 7 });
+  assert.equal(mute.raises().length, 1);
+  // A locked screen: raised, still hidden, and the answer says so.
+  const locked = activateHarness(['hidden']);
+  const out = await locked.context.cmdActivate(tab);
+  assert.equal(locked.raises().length, 1);
+  assert.match(out.warning, /^tab is still hidden — /);
+  assert.equal(locked.calls.filter((c) => c === 'read hidden').length, 6 + 18, 'six reads before the raise, eighteen after');
+});
+
 // --- Ask (D3b): the question window, with fake chrome.windows and the page's messages.
 const askSource = source.slice(source.indexOf('// --- Ask: the person'), source.indexOf('// --- Commands ---'));
 function askFakes({ create } = {}) {
@@ -4266,7 +4315,7 @@ test('perf on Linux names activate for a tab that is not in front, hidden or und
     vm.runInContext(source.slice(source.indexOf('const PERF_PAGE_SRC'), source.indexOf('// --- page-error tap')), context);
     return context.capturePerf(7, 1).then((out) => out.split('\n')[0]);
   };
-  const LINUX = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+  const LINUX = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that).";
   const HIDDEN = "⚠ tab is hidden — Chrome throttles hidden tabs, so these numbers don't describe the visible page. ";
   assert.equal(await perf('mac', false, 'hidden'), HIDDEN + 'QUIET.');
   assert.match(await perf('mac', false, 'visible'), /^perf [0-9.]+s · visible$/, 'macOS under focus emulation: no warning (120 frames a second measured)');

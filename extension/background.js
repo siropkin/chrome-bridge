@@ -4394,7 +4394,7 @@ const PERF_PAGE_SRC = `JSON.stringify((() => {
 // background tab with a running animation drew 1 to 4 frames a second under
 // focus emulation, and 60 with nothing changing on the page. Not measured: a
 // Linux desktop with a real display.
-const PERF_LINUX_BG = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab and raises Chrome over their other apps).";
+const PERF_LINUX_BG = "On Linux, Chrome draws a background tab only a few times a second, also under emulate <match> focus (measured under xvfb: 1 to 4 frames a second with an animation running), so a page that animates reads low here. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that).";
 
 const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
 
@@ -5146,10 +5146,11 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
 // Chrome 158 on macOS (P69, the stress suite's `focus` section), a tab that is
 // not in front takes trusted input, the chooser, perf and shots under it, in a
 // background tab and in a covered window alike, and no tab or window moves.
-// activate takes the person's tab AND raises Chrome, so it comes second. The
+// activate takes the person's tab, and the screen when the window was covered,
+// so it comes second. The
 // bridge never switches the emulation on by itself: the page then believes it
 // is seen (read receipts, autoplay).
-const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front while no tab or window comes forward; Chrome's debugging bar stays until unemulate <match>). Only if that changes nothing: activate <match> (it takes the person's tab and raises Chrome over their other apps).";
+const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front while no tab or window comes forward; Chrome's debugging bar stays until unemulate <match>). Only if that changes nothing: activate <match> (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that).";
 
 // What a hidden tab does to a page, for the two reads that answer as if
 // nothing were wrong (P59): a wait that ran out of time, and measure. Chrome
@@ -5202,6 +5203,42 @@ async function cmdMeasure(tab, msg) {
   }
   if (doubt) msg._aside = `tab is hidden — ${HIDDEN_PAUSED}, so a size here can be 0, or the one an animation starts from, not what a person would see. ${QUIET_FRONT}`;
   return out;
+}
+
+// activate: make a tab its window's front tab; the window comes forward only
+// when the page still reads hidden after that. Until 1.36.68 it always raised
+// Chrome over the person's other apps (issue #33's "select the tab AND focus
+// the window"), which is what a person at the keyboard felt. Measured
+// 2026-12-03 on macOS 26 (P112; Chrome for Testing 156, another app in front):
+//   window on screen, partly covered → visible 22 to 31 ms after the tab was
+//     selected (12 runs), a trusted click landed, the other app stayed in front
+//   window fully under another app, under another Chrome window, minimized, or
+//     full screen on another desktop → still hidden 900 ms after; raised, it
+//     read visible 61 to 163 ms later (a minimized window came back, the
+//     screen moved to the other desktop)
+// So: 300 ms for the page to say visible, then the raise. A page that can't
+// be asked (chrome://, a PDF) is raised as before.
+async function cmdActivate(tab) {
+  await chrome.tabs.update(tab.id, { active: true });
+  const seen = async (polls) => {
+    let vis = null;
+    for (let i = 0; i < polls && vis !== 'visible'; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      vis = await runEval(tab.id, 'document.visibilityState').catch(() => null);
+    }
+    return vis;
+  };
+  let vis = await seen(6);
+  if (vis !== 'visible') {
+    await chrome.windows.update(tab.windowId, { focused: true });
+    vis = await seen(18);
+  }
+  // Seen with the screen locked and with the display asleep (the stress
+  // suite's runs of 2026-12-02): the window is in front and the page still
+  // reads hidden.
+  return vis === 'hidden'
+    ? { id: tab.id, warning: 'tab is still hidden — the window is occluded or minimized and activate cannot un-occlude it. For trusted input: emulate <match> focus' }
+    : { id: tab.id };
 }
 
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
@@ -7764,30 +7801,7 @@ async function handle(msg) {
     return { id: tab.id };
   }
 
-  // Bring a background tab to the front — the second remedy the hidden-tab
-  // trusted input refusal (#33) names, after emulate focus (QUIET_FRONT).
-  // activate within its window, then focus the window. Measured 2026-12-02 on
-  // Chrome 158 (P69, test T2): a front tab of a window that is on screen but
-  // does NOT have the keyboard takes trusted clicks, typing and Enter, so the
-  // raise may not be needed. Kept as it is: what activate does is Ivan's call.
-  if (msg.type === 'activate') {
-    const tab = await findTab(msg);
-    await chrome.tabs.update(tab.id, { active: true });
-    await chrome.windows.update(tab.windowId, { focused: true });
-    // Occlusion (#45): a Chrome window fully covered by other apps (or
-    // minimized) keeps the tab visibilityState=hidden even after a successful
-    // activate — an ok reply here is a lie the next --trusted command pays
-    // for. Poll briefly (the visibilitychange lands async), then name the
-    // working remedy: emulate focus.
-    let vis = null;
-    for (let i = 0; i < 6 && vis !== 'visible'; i++) {
-      vis = await runEval(tab.id, 'document.visibilityState').catch(() => null);
-      if (vis !== 'visible') await new Promise((r) => setTimeout(r, 150));
-    }
-    return vis === 'hidden'
-      ? { id: tab.id, warning: 'tab is still hidden — the window is occluded or minimized and activate cannot un-occlude it. For trusted input: emulate <match> focus' }
-      : { id: tab.id };
-  }
+  if (msg.type === 'activate') return await cmdActivate(await findTab(msg));
 
   if (msg.type === 'eval') {
     const tab = await findTab(msg);

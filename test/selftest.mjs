@@ -1472,7 +1472,7 @@ try {
     assert(bg.includes('hash-only navigation') && bg.includes("split('#')[0]"), 'ext: nav to a same-document #hash URL warns the view was not re-validated (#26)');
     assert(bg.includes("replace(/\\r\\n?/g, '\\n')") && bg.includes('ex.text.endsWith(head)'), 'ext: CDP error text is CR-normalized and never duplicates its message line (#27)');
     assert(bg.includes("trusted (CDP) input reaches only the foreground tab") && bg.includes("runEval(tab.id, 'document.visibilityState')"), 'ext: --trusted refuses on a hidden tab instead of reporting a silent success (#33)');
-    assert(bg.includes("chrome.tabs.update(tab.id, { active: true })") && bg.includes('chrome.windows.update(tab.windowId, { focused: true })'), 'ext: activate brings the tab to the front AND focuses its window (#33)');
+    assert(bg.includes("chrome.tabs.update(tab.id, { active: true })") && bg.includes('chrome.windows.update(tab.windowId, { focused: true })'), 'ext: activate selects the tab, and can focus its window (#33; only when the tab stays hidden: test/background.mjs, P112)');
     // Shadow-piercing target resolution: document.querySelector can't reach
     // open shadow roots (Reddit's faceplate-*, LinkedIn's nested roots) —
     // every action script resolves via deepQuery (@refs/document CSS first,
