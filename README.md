@@ -296,6 +296,8 @@ Toolbar popup → ⚙ → **Remove Chrome Bridge**:
 
 The npm package is [`@siropkin/chrome-bridge`](https://www.npmjs.com/package/@siropkin/chrome-bridge): `npx @siropkin/chrome-bridge` clones this repo into `~/.chrome-bridge` and starts it. The unscoped `chrome-bridge` package on npm is an unrelated project. To pin a version, check out a tag (`git tag -l`).
 
+Use [skills.sh](https://skills.sh)? `npx skills add siropkin/chrome-bridge -g` adds only the agent's manual (the skill), not the bridge or the extension. That tool needs Node 22.20 or newer (the bridge itself runs on Node 18) and sends anonymous usage data (`DISABLE_TELEMETRY=1` turns that off). The first time you ask your agent to use your browser, it walks you through installing the rest.
+
 ## License
 
 MIT

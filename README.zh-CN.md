@@ -294,6 +294,8 @@ node cli.mjs extreload   # 仅限解压安装,且 health 提示时才需要
 
 npm 包是 [`@siropkin/chrome-bridge`](https://www.npmjs.com/package/@siropkin/chrome-bridge):`npx @siropkin/chrome-bridge` 会把本仓库克隆到 `~/.chrome-bridge` 并启动。npm 上不带作用域的 `chrome-bridge` 是一个无关项目。要固定版本,请签出一个标签(`git tag -l`)。
 
+在用 [skills.sh](https://skills.sh)?`npx skills add siropkin/chrome-bridge -g` 只安装智能体的操作手册(skill),不包含桥接器和扩展。该工具需要 Node 22.20 或更高版本(桥接器本身只需 Node 18),并会发送匿名使用数据(`DISABLE_TELEMETRY=1` 可关闭)。第一次让智能体操作浏览器时,它会带你装好其余部分。
+
 ## 许可证
 
 MIT
