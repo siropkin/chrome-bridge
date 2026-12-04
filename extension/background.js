@@ -7371,7 +7371,8 @@ function assertLinkOn(msg) {
 const linkLabel = (id) => links.get(id)?.label || id;
 function assertLinkMayDrive(tabId, msg) {
   const owner = ownerOf(tabId);
-  if (!owner || owner === msg._link || CROSS_LINK_READS.has(msg.type)) return;
+  // perf --load reloads the page: an act, not a read (backlog 32).
+  if (!owner || owner === msg._link || (CROSS_LINK_READS.has(msg.type) && !(msg.type === 'perf' && msg.load))) return;
   throw new Error(
     `⚠ this tab is driven through the ${linkLabel(owner)} link — from ${linkLabel(msg._link)} you can only read it (${[...CROSS_LINK_READS].join(', ')}), nothing ran. To act on that page, open your own tab (open <url>), or ask the user to have the other agent release this one`
   );
@@ -8009,6 +8010,42 @@ async function cmdUpload(tab, msg) {
 }
 
 const shotFallbackQ = new Map(); // windowId -> captureVisibleTab fallback chain (see cmdShot's catch)
+// perf --load (backlog 32): reload the tab and read the browser's own timing
+// of that load — first paint, the largest paint and what it was, every layout
+// shift, the slowest files. A page loaded where it is not seen paints
+// nothing, so the reload runs in front: under focus emulation of its own on a
+// hidden tab. Buffered entries: they were recorded while the page loaded.
+const LOAD_TIMING_SRC = `(() => new Promise((done) => {
+  const ms = (t) => Math.round(t) + ' ms';
+  const what = (el, url) => el ? '<' + el.localName + (el.id ? '#' + el.id : '') + (url ? ' ' + url.split('?')[0].split('/').pop() : '') + '>' : url ? url.split('?')[0].split('/').pop() : '?';
+  let lcp = null, cls = 0;
+  const shifts = [];
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) lcp = e; }).observe({ type: 'largest-contentful-paint', buffered: true }); } catch {}
+  try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) { cls += e.value; shifts.push(e); } }).observe({ type: 'layout-shift', buffered: true }); } catch {}
+  setTimeout(() => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const paint = Object.fromEntries(performance.getEntriesByType('paint').map((p) => [p.name, p.startTime]));
+    const lines = [];
+    lines.push('load ' + location.host + location.pathname + ' · ' + (nav ? ms(nav.loadEventEnd || nav.duration) + ' to load, the page readable (DOMContentLoaded) at ' + ms(nav.domContentLoadedEventEnd) : 'no navigation timing'));
+    lines.push('first paint ' + (paint['first-paint'] != null ? ms(paint['first-paint']) : 'none') + ' · first contentful paint ' + (paint['first-contentful-paint'] != null ? ms(paint['first-contentful-paint']) : 'none') + ' · largest contentful paint ' + (lcp ? ms(lcp.startTime) + ' ' + what(lcp.element, lcp.url) : 'none'));
+    lines.push('layout shift ' + cls.toFixed(3) + (shifts.length ? ' (' + shifts.length + ': ' + shifts.slice(0, 5).map((s) => 'at ' + ms(s.startTime) + ' ' + s.value.toFixed(3) + ' ' + (s.sources || []).slice(0, 2).map((x) => what(x.node)).join(' ')).join(', ') + ')' : ' (none)'));
+    const slow = performance.getEntriesByType('resource').sort((a, b) => b.duration - a.duration).slice(0, 5);
+    if (slow.length) lines.push('slowest files: ' + slow.map((r) => ms(r.duration) + ' ' + r.name.split('?')[0].replace(location.origin, '') + (r.transferSize ? ' (' + Math.round(r.transferSize / 1024) + ' KB)' : '')).join(' · '));
+    done(lines.join('\\n'));
+  }, 100);
+}))()`;
+async function perfLoad(tab, msg) {
+  return await inFront(tab, msg, 'run perf without --load (it needs no reload)', async () => {
+    const loaded = waitForLoad(tab.id, 20000);
+    await chrome.tabs.reload(tab.id);
+    const complete = await loaded;
+    // The largest paint and late shifts can come after the load event.
+    await new Promise((r) => setTimeout(r, 1500));
+    const text = await runEval(tab.id, LOAD_TIMING_SRC);
+    return (complete ? '' : 'the page did not finish loading in 20 s — what it had then:\n') + text;
+  });
+}
+
 // cookies <match> [name] (backlog 31): the tab's cookies through its debugger
 // session (no cookies permission), HttpOnly ones included. A cookie can be a
 // login, so a list cuts every value short and hides the ones scripts cannot
@@ -8847,6 +8884,7 @@ async function handle(msg) {
 
   if (msg.type === 'perf') {
     const tab = await findTab(msg);
+    if (msg.load) return await perfLoad(tab, msg);
     return await capturePerf(tab.id, msg.duration);
   }
 

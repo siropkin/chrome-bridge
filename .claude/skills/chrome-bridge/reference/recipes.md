@@ -187,6 +187,10 @@ The patch survives SPA navigations, dies on reload. If the app caches responses 
 
 `net` covers request/response inspection. For in-page timing marks, arm a `PerformanceObserver` via `eval`, then act; re-arm after every full reload (it survives SPA nav).
 
+## How fast does the page load?
+
+`perf <match> --load` reloads the tab (what was typed and not saved is lost) and answers with the browser's own timing of that load: when it was readable and loaded, the first paint, the largest paint and its element, every layout shift with the element that moved, and the five slowest files. On a hidden tab it runs under focus emulation for that one command (a page loaded unseen paints nothing).
+
 ## Why is this page eating CPU?
 
 `perf <match> [--dur 8000]` on the VISIBLE tab — a hidden tab is throttled and the numbers lie (it warns; run `emulate <match> focus` first — the tab then draws every frame as if in front while the human keeps their view — and `unemulate` after; on Linux the warning names `activate` instead, because a background tab draws only a few frames a second there even under emulation). Read it top-down: high `renderer` with low `script` and high `other`/`style` = rendering work, so look at `anims` — any `⚠ not composited` group (height, width, background-position, box-shadow…) re-runs style+layout+paint every frame, and off-screen ones (`0 on screen`) burn CPU for nothing. High `script` = JS: attribute it with a `long-animation-frame` PerformanceObserver via `eval`. To prove a suspect, A/B it: `eval` a `<style>` that sets `animation-play-state: paused !important` on its selector, re-run `perf`, remove the style. GPU-process CPU (compositing) isn't visible to CDP — use `top` on Chrome's GPU helper if the page is compositor-heavy.

@@ -124,7 +124,7 @@
     entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
     entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]', { readOnly: true, diskBound: '--har' }),
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
-    entry('perf', 'Observe', B, 'perf <match> [--dur ms]', RO),
+    entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]', RO),
     entry('measure', 'Observe', B, 'measure <match> <css|@ref>', RO),
     entry('console', 'Observe', B, 'console <match> [--clear] [--ask [question]]', RO),
     entry('grid', 'Observe', B, 'grid <match>'),
@@ -564,15 +564,18 @@
       case 'perf': {
         const [match, ...rest] = args;
         let duration = null;
+        let load = false;
         for (let i = 0; i < rest.length; i++) {
-          if (rest[i] === '--dur') {
+          if (rest[i] === '--load') load = true; // backlog 32: reload and time the load
+          else if (rest[i] === '--dur') {
             duration = Number(rest[++i]);
             if (!Number.isFinite(duration) || duration <= 0) fail('--dur needs a positive number (ms)');
             if (duration > 30000) fail('--dur max is 30000 ms');
-          } else fail(`unknown flag ${rest[i]} (flags: --dur ms)`);
+          } else fail(`unknown flag ${rest[i]} (flags: --dur ms, --load)`);
         }
-        if (!match) fail('usage: perf <match> [--dur ms]');
-        return out({ type: 'perf', urlMatch: match, duration });
+        if (!match || match.startsWith('--')) fail('usage: perf <match> [--dur ms] [--load]');
+        if (load && duration !== null) fail('perf --load times one reload of the page: --dur is for a perf without it');
+        return out({ type: 'perf', urlMatch: match, duration, ...(load ? { load: true } : {}) });
       }
 
       case 'measure':
@@ -1109,7 +1112,7 @@
       `net ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}${m.filter ? ' --filter ' + shellq(m.filter) : ''}${
         m.body ? ' --body ' + shellq(m.body) : ''
       }${m.ws ? ' --ws' : ''}${m.har ? ' --har net-replay.har' : ''}`,
-    perf: (m) => `perf ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}`,
+    perf: (m) => `perf ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}${m.load ? ' --load' : ''}`,
     measure: (m) => `measure ${shellq(m.urlMatch)} ${shellq(m.selector)}`,
     console: (m) => `console ${shellq(m.urlMatch)}${m.clear ? ' --clear' : ''}${m.ask ? (m.ask === true ? ' --ask' : ' --ask ' + shellq(m.ask)) : ''}`,
     grid: (m) => `grid ${shellq(m.urlMatch)}`,

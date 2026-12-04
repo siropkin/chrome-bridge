@@ -230,7 +230,11 @@ net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                   HAR carries full request/response headers incl. cookies and
                                   tokens: written owner-only (0600), treat it as a secret.
                                   Other extensions' own files (chrome-extension://) are left out
-perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): renderer +
+perf <match> [--dur ms] [--load]
+                                  --load: reload the page (unsaved input is lost) and give
+                                  its load: first paint, largest paint and what it was,
+                                  every layout shift and its element, the slowest files;
+                                  without it: CPU over a window (default 5s, max 30s; CDP): renderer +
                                   main-thread CPU %, main-thread busy split (script/style/
                                   layout/other), style+layout rates, heap; plus running
                                   animations grouped by property — '⚠ not composited' ones

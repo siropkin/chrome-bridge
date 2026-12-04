@@ -5424,3 +5424,30 @@ test('click --at x,y --trusted: the real click goes to that point, after the off
   assert.deepEqual(h.state.frameChecks, ['input'], 'the off-limits frame check ran before the click');
   assert.equal(h.resolutions.length, 0, 'no element was aimed at');
 });
+
+test('perf --load: the tab reloads in front and the answer gives the load, the paints with the largest one named, the layout shifts and the slowest files (backlog 32)', async () => {
+  const src = source.slice(source.indexOf('// perf --load (backlog 32)'), source.indexOf('// cookies <match> [name] (backlog 31)'));
+  const steps = [];
+  const context = vm.createContext({
+    setTimeout: (fn) => fn(),
+    inFront: async (_tab, _msg, or, fn) => { steps.push('front: ' + or); return fn(); },
+    waitForLoad: () => { steps.push('wait'); return Promise.resolve(true); },
+    chrome: { tabs: { reload: async () => steps.push('reload') } },
+    runEval: async (_id, payload) => { steps.push('read'); return vm.runInContext(payload, page); },
+  });
+  const img = { localName: 'img', id: 'hero' };
+  const page = vm.createContext({
+    setTimeout: (fn) => fn(), location: { host: 'shop.test', pathname: '/', origin: 'https://shop.test' },
+    PerformanceObserver: class { constructor(cb) { this.cb = cb; } observe({ type }) { this.cb({ getEntries: () => (type === 'largest-contentful-paint' ? [{ startTime: 845.4, element: img, url: 'https://shop.test/img/hero.jpg?v=2' }] : [{ startTime: 900, value: 0.08, hadRecentInput: false, sources: [{ node: { localName: 'div', id: 'banner' } }] }, { startTime: 950, value: 0.5, hadRecentInput: true }]) }); } },
+    performance: { getEntriesByType: (t) => (t === 'navigation' ? [{ loadEventEnd: 1210.2, domContentLoadedEventEnd: 640 }] : t === 'paint' ? [{ name: 'first-paint', startTime: 312 }, { name: 'first-contentful-paint', startTime: 330 }] : [{ name: 'https://shop.test/app.js', duration: 120, transferSize: 52000 }, { name: 'https://shop.test/img/hero.jpg?v=2', duration: 640, transferSize: 215000 }]) },
+  });
+  vm.runInContext(src, context);
+  const out = await context.perfLoad({ id: 7 }, { load: true });
+  assert.deepEqual(steps, ['front: run perf without --load (it needs no reload)', 'wait', 'reload', 'read']);
+  assert.equal(out, [
+    'load shop.test/ · 1210 ms to load, the page readable (DOMContentLoaded) at 640 ms',
+    'first paint 312 ms · first contentful paint 330 ms · largest contentful paint 845 ms <img#hero hero.jpg>',
+    'layout shift 0.080 (1: at 900 ms 0.080 <div#banner>)',
+    'slowest files: 640 ms /img/hero.jpg (210 KB) · 120 ms /app.js (51 KB)',
+  ].join('\n'));
+});

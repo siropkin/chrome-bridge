@@ -185,6 +185,7 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 - Compare a staging build against the Figma mockup. [The mockup-comparison recipe](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) is the checklist, and there's an 8px alignment grid overlay.
 - Go back or forward in a tab, as its Back button does: `nav <tab> --back`, `nav <tab> --forward`.
 - See a tab's cookies, also the ones scripts cannot read (debugging a login): `cookies <tab>`, and one whole by its name: `cookies <tab> <name>` (the command line only).
+- Time a page load (first paint, the largest picture, layout jumps, the slowest files): `perf <tab> --load` (it reloads the page).
 - Find the file a click downloaded: `downloads` lists the newest files in the downloads folder with their full paths.
 - Read what a page's Copy button put on the clipboard: `clipboard` (the command line only, never a cloud AI app).
 - Click a point of a canvas, a map or a chart, or a field inside another website's frame: `click <tab> --at 640,380 --trusted`.

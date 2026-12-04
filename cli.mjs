@@ -522,7 +522,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     them (x-restli-protocol-version & co); --csrf attaches the
                                     JSESSIONID cookie as the csrf-token header (Voyager-class
                                     APIs; briefly attaches CDP to read the httpOnly cookie)
-  perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): renderer +
+  perf <match> [--dur ms] [--load]
+                                    --load: reload the page (unsaved input is lost) and give
+                                    its load: first paint, largest paint and what it was,
+                                    every layout shift and its element, the slowest files;
+                                    without it: CPU over a window (default 5s, max 30s; CDP): renderer +
                                     main-thread CPU %, main-thread busy split (script/style/
                                     layout/other), style+layout rates, heap; plus running
                                     animations grouped by property — '⚠ not composited' ones

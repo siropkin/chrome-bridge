@@ -74,7 +74,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   // perf, net and shot named the wrong flag and not the right ones.
   await assert.rejects(() => parse('snap m main .post --diff'), /^Error: unexpected extra argument '\.post' — usage: snap <match> \[css\|@ref\] .* \(a selector with a space is one quoted word\)$/);
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
-  await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms\)$/);
+  await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms, --load\)$/);
   await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har\)$/);
   const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
@@ -98,6 +98,8 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('hover m --at 10.5,2')).msg), json({ type: 'hover', urlMatch: 'm', at: [10.5, 2] }));
   await assert.rejects(() => parse('click m --at 640'), /^Error: --at needs a point x,y in CSS px of the window \(e\.g\. --at 640,380\) — usage: click <match> <@ref\|css\|--at x,y> \[--dbl\|--right\] \[--diff\] \[--trusted\]$/);
   await assert.rejects(() => parse('click m @e1 --at 1,2'), /^Error: unexpected extra argument '@e1'/);
+  assert.equal(json((await parse('perf m --load')).msg), json({ type: 'perf', urlMatch: 'm', duration: null, load: true }));
+  await assert.rejects(() => parse('perf m --load --dur 3000'), /^Error: perf --load times one reload of the page: --dur is for a perf without it$/);
   // backlog 25: the clipboard is the command line's only — the shared parser (the cloud link's) refuses it, and no tool names it.
   await assert.rejects(() => parse('clipboard'), /^Error: clipboard is local-only/);
   await assert.rejects(() => parse('cookies m sid'), /^Error: cookies is local-only/);
@@ -510,7 +512,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
-    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'click gh --at 640,380 --right --trusted', 'hover gh --at 3,4 --diff', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
+    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'click gh --at 640,380 --right --trusted', 'hover gh --at 3,4 --diff', 'perf gh --load', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
   const covered = new Set();
   for (const line of lines) {
