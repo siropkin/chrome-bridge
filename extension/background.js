@@ -349,10 +349,35 @@ function journal(kind, tabId, detail) {
 // tab on the same URL worked. "That tab shows another extension's page" sent
 // the agent looking for an extension that wasn't there.
 const STUCK_TAB = "Chrome refuses scripts on this tab as if it showed another extension's page, though it shows a web page (a stuck tab, e.g. after a debugger session ended) — reload it (nav <match> <its url>); if it's still refused, close it and open the page in a new tab";
+// The same words come when the debugger ALONE is refused while a script still
+// runs: another extension (a password manager) drew its menu frame beside a
+// field focused inside a frame (seen 2026-12-04, backlog 6). It lasts while
+// that field keeps focus — 30 s and more — and ends the moment focus moves out
+// of the frame, so the bridge moves it and says so: "stuck tab, reload it"
+// threw away what was typed on the page.
+const DEBUGGER_REFUSED = "Chrome refused the debugger on this tab: another extension has drawn its own frame into the page (most often a password manager's menu beside a field that has focus inside a frame). Nothing was sent to the page";
 async function stuckTab(err, tabId) {
-  if (tabId == null || !/Cannot access a chrome-extension:\/\/ URL/.test(String(err?.message || err))) return false;
+  if (tabId == null || !/Cannot access a chrome-extension:\/\/ URL/.test(String(err?.message || err))) return null;
   const url = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
-  return /^https?:/.test(url);
+  if (!/^https?:/.test(url)) return null;
+  const moved = await Promise.resolve()
+    .then(() => chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        const a = document.activeElement;
+        if (!a || !/^i?frame$/i.test(a.tagName)) return false;
+        const b = document.body;
+        const had = b.hasAttribute('tabindex');
+        if (!had) b.tabIndex = -1;
+        b.focus({ preventScroll: true });
+        if (!had) b.removeAttribute('tabindex');
+        return true;
+      },
+    }))
+    .then((r) => !!r?.[0]?.result, () => null);
+  if (moved === null) return STUCK_TAB; // no script runs either: the tab itself is stuck
+  return DEBUGGER_REFUSED + (moved ? ' — the bridge moved focus out of that frame, which ends the refusal: run the step again (the page keeps what was typed). To type into a field inside the frame, use fill or type without --trusted: they need no debugger' : ' — it lasts while that menu is open: click somewhere else on the page, or wait for the menu to close, then run the step again (no reload needed)');
 }
 
 // Commands and cloud calls running now, on any link: a downloaded update waits
@@ -404,7 +429,8 @@ async function runCommand(link, msg, ask) {
   } catch (err) {
     failed = true;
     let wrapped = wrapErr(err); // raw Chrome tab-gone noise → named cause + recovery
-    if (await stuckTab(err, msg._tabId)) wrapped = STUCK_TAB;
+    const stuck = await stuckTab(err, msg._tabId);
+    if (stuck) wrapped = stuck;
     // The gate's own refusal stands; any other error from a tab now off-limits is withheld (it can quote the page).
     const off = err?.offLimits || (await offLimitsNow(msg));
     if (off && !err?.offLimits) wrapped = withheld(off, 'failed');
@@ -415,7 +441,7 @@ async function runCommand(link, msg, ask) {
     // 🟣 Bridge group with no pill and no owner. Undo THIS command's claim
     // through the normal release path — never a pre-existing one (a
     // transient failure on a tab the agent has been driving is not this).
-    if (msg._markedByMe && msg._tabId != null && /off-limits to extensions|another extension's page|Cannot access a chrome|cannot be scripted|extensions gallery|Cannot attach/i.test(errText(err) + ' ' + wrapped)) {
+    if (msg._markedByMe && msg._tabId != null && !wrapped.startsWith(DEBUGGER_REFUSED) && /off-limits to extensions|another extension's page|Cannot access a chrome|cannot be scripted|extensions gallery|Cannot attach/i.test(errText(err) + ' ' + wrapped)) {
       releaseTab(msg._tabId).catch(() => {});
       wrapped += ' — nothing on that page is drivable, so the tab was released again (no markers left)';
     }

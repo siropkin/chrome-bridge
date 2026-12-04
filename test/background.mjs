@@ -5008,3 +5008,27 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
   assert.match(msg2._notes[0], /^this opened a new tab: id:11 http:\/\/x\.test\/verify — in the background/);
   assert.equal(real.tabs.listener, null, 'the listener goes with the step');
 });
+
+test('a debugger refused while a script still runs is no stuck tab: focus leaves the frame and the answer says so (backlog 6: "reload it" threw away what was typed)', async () => {
+  const run = async ({ url = 'http://127.0.0.1:9336/frames.html', inject }) => {
+    const calls = [];
+    const context = vm.createContext({
+      chrome: {
+        tabs: { get: async () => ({ url }) },
+        scripting: { executeScript: async (i) => { calls.push(i); return inject(i); } },
+      },
+    });
+    vm.runInContext(source.slice(source.indexOf('const STUCK_TAB = '), source.indexOf('// Commands and cloud calls running now')) + ';({ STUCK_TAB, DEBUGGER_REFUSED, stuckTab })', context);
+    const { STUCK_TAB, DEBUGGER_REFUSED, stuckTab } = vm.runInContext('({ STUCK_TAB, DEBUGGER_REFUSED, stuckTab })', context);
+    return { calls, STUCK_TAB, DEBUGGER_REFUSED, out: await stuckTab(new Error('Cannot access a chrome-extension:// URL of different extension'), 7) };
+  };
+  const moved = await run({ inject: async () => [{ result: true }] });
+  assert.ok(moved.out.startsWith(moved.DEBUGGER_REFUSED + ' — the bridge moved focus out of that frame'), moved.out);
+  assert.match(moved.out, /run the step again/);
+  assert.equal(moved.calls[0].world, 'MAIN');
+  const stays = await run({ inject: async () => [{ result: false }] });
+  assert.match(stays.out, /it lasts while that menu is open: .*no reload needed/);
+  const stuck = await run({ inject: async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension'); } });
+  assert.equal(stuck.out, stuck.STUCK_TAB, 'no script runs either: the tab is stuck, and the old words stand');
+  assert.equal((await run({ url: 'chrome-extension://abc/page.html', inject: async () => [{ result: true }] })).out, null, "a tab on another extension's page keeps its own error");
+});
