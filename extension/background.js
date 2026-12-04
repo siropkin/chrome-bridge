@@ -6182,6 +6182,16 @@ function pageText(scope, miss) {
   }
 }
 
+// A PDF in a tab is Chrome's viewer: no page text, no elements (backlog 18:
+// "no visible text — the page may still be loading", and the agent spent 20
+// calls on screenshots). Asked only when a read came back empty.
+async function pdfIn(tabId) {
+  if ((await injectMain(tabId, () => document.contentType).catch(() => null))?.[0]?.result !== 'application/pdf') return null;
+  const url = (await chrome.tabs.get(tabId).catch(() => null))?.url || '<its url>';
+  const q = (u) => JSON.stringify(u); // always quoted: zsh reads a bare ? as a pattern
+  return `this tab shows a PDF, which has no page text or elements to read. Save it: fetch <match> ${q(url)} --out file.pdf, then read the file (pdftotext file.pdf -, or your own PDF reader). To look at page N: open ${q(url.split('#')[0] + '#page=N')} (a new tab), then shot`;
+}
+
 async function snapText(tabId, msg) {
   const scope = typeof msg.scope === 'string' && msg.scope ? msg.scope : null;
   const r = (await injectMain(tabId, pageText, [scope, { rerender: STALE_RERENDER, nav: STALE_NAV, css: SCOPE_MISS }]))?.[0]?.result;
@@ -6190,6 +6200,10 @@ async function snapText(tabId, msg) {
   const total = r.text.length;
   // quoted as a command line needs it: the next call must parse (a scope like "main .post")
   const where = scope ? ' ' + globalThis.BridgeCommands.shellq(scope) : '';
+  if (!total && !scope) {
+    const pdf = await pdfIn(tabId);
+    if (pdf) throw new Error(pdf);
+  }
   if (!total) throw new Error(`no visible text${scope ? ' in ' + scope : ''} — the page may still be loading, or it draws what it shows as images or canvas. Retry shortly (wait <match> --text <something>), or look at it with shot`);
   const from = Number.isInteger(msg.from) && msg.from > 0 ? msg.from : 0;
   if (from >= total) throw new Error(`--from ${from} is past the end: this text has ${total} chars now (a page can change between two parts) — start again: snap <match>${where} --text`);
@@ -8410,7 +8424,10 @@ async function handle(msg) {
     if (msg.plain) return await snapText(tab.id, msg);
     if (msg.find) return await runEval(tab.id, FIND_SRC(msg.scope, msg.find));
     // Chained: every snap writes the in-page diff store — see withSnap.
-    return await withSnap(tab.id, () => runEval(tab.id, SNAP_SRC(msg.scope, msg.diff, msg.href, msg.skeleton, msg.nofold)));
+    const tree = await withSnap(tab.id, () => runEval(tab.id, SNAP_SRC(msg.scope, msg.diff, msg.href, msg.skeleton, msg.nofold)));
+    const pdf = typeof tree === 'string' && !tree.trim() && !msg.scope ? await pdfIn(tab.id) : null;
+    if (pdf) throw new Error(pdf);
+    return tree;
   }
 
   if (msg.type === 'drag' && !msg.trusted) {

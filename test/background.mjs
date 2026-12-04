@@ -5105,3 +5105,20 @@ test('a selector that names a web component and then a field inside its open sha
   assert.throws(() => find('profile-card textarea'), /^Error: element not found: profile-card textarea — check the selector against a fresh snap \(an element inside a web component: use its @ref from snap\)$/);
   assert.throws(() => find('a, b'), /element not found/, 'a comma list is not split');
 });
+
+test('snap --text on a PDF says it is one and names fetch --out and #page=N (backlog 18: "no visible text — the page may still be loading", 20 calls of screenshots)', async () => {
+  const pdfReader = (contentType) => {
+    const context = vm.createContext({
+      STUCK_TAB: 'stuck', STALE_RERENDER: '', STALE_NAV: '', SCOPE_MISS: '',
+      chrome: {
+        scripting: { executeScript: async ({ func }) => [{ result: func.name === 'pageText' ? { text: '' } : contentType }] },
+        tabs: { get: async () => ({ url: 'http://127.0.0.1:9336/doc/report.pdf?run=x' }) },
+      },
+    });
+    vm.runInContext(commandsSource, context);
+    vm.runInContext(source.slice(source.indexOf('async function injectMain('), source.indexOf('// --- eval machinery')), context);
+    return context;
+  };
+  await assert.rejects(pdfReader('application/pdf').snapText(7, { type: 'snap', plain: true }), /^Error: this tab shows a PDF, which has no page text or elements to read\. Save it: fetch <match> "http:\/\/127\.0\.0\.1:9336\/doc\/report\.pdf\?run=x" --out file\.pdf, then read the file \(pdftotext file\.pdf -, or your own PDF reader\)\. To look at page N: open "http:\/\/127\.0\.0\.1:9336\/doc\/report\.pdf\?run=x#page=N" \(a new tab\), then shot$/);
+  await assert.rejects(pdfReader('text/html').snapText(7, { type: 'snap', plain: true }), /^Error: no visible text — the page may still be loading/, 'an empty web page keeps its words');
+});
