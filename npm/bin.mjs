@@ -3,7 +3,7 @@
 //   npx @siropkin/chrome-bridge           install into ~/.chrome-bridge, start the server, match it to the extension, print next steps
 //   npx @siropkin/chrome-bridge <args…>   same, then run the real CLI with <args>
 // The bridge lives at github.com/siropkin/chrome-bridge — this package only
-// fetches and runs it, so the npm version can lag the repo harmlessly.
+// fetches and runs it, so the npm version can lag the repo.
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -56,4 +56,6 @@ chrome-bridge is up (checkout: ${DIR})
 Next: install the Chrome extension — easiest from the Chrome Web Store:
   https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg
   (or load ${join(DIR, 'extension')} unpacked at chrome://extensions)
+Then connect your AI agent — tell it:
+  read ${join(DIR, 'docs', 'agent-setup.md')} and do what it says. The bridge is already in ${DIR}: use that folder as the repo.
 Verify: npx @siropkin/chrome-bridge health`);

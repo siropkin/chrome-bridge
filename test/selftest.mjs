@@ -222,12 +222,13 @@ try {
   assert(PKG_V === MANIFEST_V, 'drift: package.json version matches extension/manifest.json', `package.json ${PKG_V} vs manifest ${MANIFEST_V}`);
   // The manifest's description is the Chrome Web Store's one-line summary: the
   // store refuses more than 132 characters, and it rides a tag, so a long one
-  // would fail at upload. package.json and the listing draft say the same line.
+  // would fail at upload. package.json, npm/package.json (what npm's page
+  // shows) and the listing draft say the same line.
   {
     const summary = JSON.parse(fs.readFileSync(`${ROOT}extension/manifest.json`, 'utf8')).description;
     assert(
-      [...summary].length <= 132 && JSON.parse(fs.readFileSync(`${ROOT}package.json`, 'utf8')).description === summary && fs.readFileSync(`${ROOT}docs/store/listing.md`, 'utf8').includes(`\n${summary}\n`),
-      'store summary: the manifest description is at most 132 characters, and package.json and docs/store/listing.md carry the same line',
+      [...summary].length <= 132 && JSON.parse(fs.readFileSync(`${ROOT}package.json`, 'utf8')).description === summary && JSON.parse(fs.readFileSync(`${ROOT}npm/package.json`, 'utf8')).description === summary && fs.readFileSync(`${ROOT}docs/store/listing.md`, 'utf8').includes(`\n${summary}\n`),
+      'store summary: the manifest description is at most 132 characters, and package.json, npm/package.json and docs/store/listing.md carry the same line',
       `${[...summary].length} chars: ${summary}`
     );
   }
@@ -3336,6 +3337,17 @@ try {
       fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.error('ERROR: no extension connected'); process.exit(1); }\n`);
       const quiet = npx();
       assert(quiet.status === 0 && !quiet.stderr.includes('no extension') && quiet.stdout.includes('chrome-bridge is up'), 'npx launcher: an update that could not run (no extension yet) is silent and never blocks the next steps', quiet.stdout + quiet.stderr);
+      // The second next step (P26): the launcher used to stop at the
+      // extension, so nobody told the agent about its skill. The file it
+      // names is this repo's setup text, whose step 1 picks a folder by a
+      // fixed list (the working directory, ~/chrome-bridge, ~/.chrome-bridge)
+      // and never looks at where the file is: the sentence names the folder,
+      // or an agent sent there clones a second copy and moves the server to it.
+      assert(
+        quiet.stdout.includes(`\n  read ${join(home, 'docs', 'agent-setup.md')} and do what it says. The bridge is already in ${home}: use that folder as the repo.\n`) && fs.existsSync(`${ROOT}docs/agent-setup.md`),
+        'npx launcher: the next steps carry the sentence for the agent (read <checkout>/docs/agent-setup.md, a file this repo has), and it names the checkout as the repo to use',
+        quiet.stdout
+      );
       // A checkout that moved while the server could not be restarted: update says so on stdout and exits 1.
       fs.writeFileSync(join(home, 'cli.mjs'), `if (process.argv[2] === 'update') { console.log('{"steps":["server stopped but NOT started"]}'); process.exit(1); }\n`);
       const down = npx();
