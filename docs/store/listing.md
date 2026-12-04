@@ -1,7 +1,7 @@
 # Chrome Web Store listing — canonical copy
 
 Paste-ready text for the Chrome Web Store console (no API for these fields — copy by hand).
-Keep in sync with README.md's pitch sections. Last synced: 2026-12-01 for v1.36.12 (two ways to start with the no-terminal one first, what your AI can reach, the rules, the privacy section in PRIVACY.md's own words, the trademark line, the data categories and the reviewer note). Order for a release: tag → the release run's upload succeeds → paste and save everything here in the dashboard → `gh workflow run cws-submit.yml`.
+Keep in sync with README.md's pitch sections. Last synced: 2026-12-03 for v1.36.67 (the Claude.ai steps start at the popup's first screen, where the line "Using Claude.ai in your browser? Connect it here" is since 1.36.43; the dashboard still has the 2026-12-01 text until the next paste). Before that: 2026-12-01 for v1.36.12 (two ways to start with the no-terminal one first, what your AI can reach, the rules, the privacy section in PRIVACY.md's own words, the trademark line, the data categories and the reviewer note). Order for a release: tag → the release run's upload succeeds → paste and save everything here in the dashboard → `gh workflow run cws-submit.yml`.
 
 ## Title (= manifest `name`, ships with the extension — not a console field)
 
@@ -19,7 +19,7 @@ TWO WAYS TO START
 
 With Claude.ai (preview: it works and is still changing; nothing else to install)
 1. Install this extension.
-2. Click the puzzle-piece icon in Chrome's toolbar, then Chrome Bridge → ⚙ Settings. Turn on "Cloud AI apps" and click Connect.
+2. Click the puzzle-piece icon in Chrome's toolbar, then Chrome Bridge. Click "Using Claude.ai in your browser? Connect it here", then Connect. (Don't see that line? ⚙ Settings → "Cloud AI apps" → Connect.)
 3. On the page that opens, sign in with GitHub (a free account works; it is only your sign-in) and click Connect.
 4. Add the link that page gives you to Claude as a custom connector (a remote MCP server).
 Then start a new chat and type: "Use Cloud Bridge to list my open tabs."
