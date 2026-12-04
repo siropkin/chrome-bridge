@@ -560,7 +560,7 @@ s_focus() {
   assert_grep "a trusted click on a hidden tab says that focus emulation was switched on for it, and what the page was told" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen \(it may mark things read or start playing\), and no tab or window came forward\. The page is hidden again, but real input leaves it reading as focused \(document\.hasFocus\(\) stays true\), and a page that checks only that may go on acting as if the person were there\. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after$'
   assert_grep "and answers as a tab in front does" "$L" '^clicked #btn \(trusted\)'
   "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 || bad "a chooser upload on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
-  assert_grep "a chooser upload on a hidden tab says the same" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: '
+  assert_grep "a chooser upload on the same hidden tab says it in a few words (backlog 15: the full sentence once a tab)" "$L" '^⚠ focus emulation was on for this command only, as said above for this tab'
   for _ in 1 2 3 4 5 6; do ev=$(fget 'window.__ev.join(" ")'); case "$ev" in *"vis:hidden") break ;; esac; sleep 0.25; done
   if [ "$ev" = "vis:visible click:true vis:hidden vis:visible file:pick.txt vis:hidden" ]; then
     ok "a hidden tab takes a trusted click and the chooser, each under focus emulation of its own: visible for the command, hidden again after it"
@@ -1418,6 +1418,9 @@ s_type() {
   # #36: fill flags the targets an autosave pipeline may never notice
   "${CLI[@]}" fill "x=type" '#plain' 'probe' --profile "$P1" >>"$OUT/type-clear.log" 2>&1
   assert_grep "formless-input fill carries the autosave hint" "$OUT/type-clear.log" 'no <form> around this field'
+  # backlog 15: the full hint once per tab, a few words after
+  "${CLI[@]}" fill "x=type" '#plain' 'probe2' --profile "$P1" >"$OUT/type-clear-2.log" 2>&1
+  assert_grep "second formless fill on the tab: the short hint" "$OUT/type-clear-2.log" 'no <form> (as above)$'
   "${CLI[@]}" fill "x=type" '#rewrite' 'probe' --profile "$P1" >>"$OUT/type-clear.log" 2>&1
   assert_grep "rich-editor fill carries the autosave hint" "$OUT/type-clear.log" 'rich-editor field'
   "${CLI[@]}" close "x=type" --profile "$P1" >/dev/null 2>&1

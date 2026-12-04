@@ -872,6 +872,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
 }
 
 // P112: a trusted step on a tab that is not in front.
+const LENT_AGAIN = 'focus emulation was on for this command only, as said above for this tab (emulate <match> focus keeps it on for several steps)';
 const LENT = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. The page is hidden again, but real input leaves it reading as focused (document.hasFocus() stays true), and a page that checks only that may go on acting as if the person were there. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
 const focusCalls = (harness) => harness.commands.filter(({ method }) => method === 'Emulation.setFocusEmulationEnabled' || method.startsWith('Input.')).map(({ method, params }) => (method.startsWith('Input.') ? 'input' : 'focus ' + params.enabled));
 
@@ -974,7 +975,7 @@ test('a trusted step that arrives while another is switching the emulation off r
   off.resolve();
   assert.deepEqual([await runA, await runB], ['a', 'b']);
   assert.equal(under, 'focus true,focus false,focus true', 'the second switched it on again before it ran');
-  assert.equal(b._aside, LENT);
+  assert.equal(b._aside, LENT_AGAIN, 'the second step on the tab gets the short form (backlog 15)');
   assert.equal(harness.state.emulated, false);
   assert.equal(harness.state.dbg, 0);
   assert.equal(vm.runInContext('focusLent.size', harness.context), 0);
@@ -997,7 +998,7 @@ test('two trusted steps at once on a tab that is not in front share one emulatio
   second.resolve('b');
   assert.equal(await runB, 'b');
   assert.equal(harness.state.emulated, false);
-  assert.deepEqual([a._aside, b._aside], [LENT, LENT], 'both ran under it, both say so');
+  assert.deepEqual([a._aside, b._aside], [LENT, LENT_AGAIN], 'both ran under it, both say so: the full words once a tab, a few after (backlog 15)');
   assert.equal(harness.state.dbg, 0);
   assert.equal(vm.runInContext('focusLent.size', harness.context), 0);
 });
@@ -3075,7 +3076,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   let replaced, closed;
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
-  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid'].map((name) => [name, new Map()]));
+  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);

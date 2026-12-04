@@ -2421,6 +2421,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   emulatedTabs.delete(tabId);
   emulatedDsf.delete(tabId); // the pin died with the tab (declared below — listeners run post-eval)
   shotBaselines.delete(tabId); // full-png baselines must not outlive their tab
+  saidOnce.delete(tabId);
   dialogAhead.delete(tabId); // its timer then finds nothing to end
   dialogShowing.delete(tabId);
   dialogSaid.delete(tabId);
@@ -4202,6 +4203,7 @@ const clickSrc = (target, dbl) => `(async () => {
   return 'clicked ' + sel + dblNote + (effect ? '' : noEffect) + bridgeModalNote(m0);
 })()`;
 
+const NO_FORM = ' — ⚠ no <form> around this field: if the app autosaves, confirm a save fired (net) before nav/close';
 const fillSrc = (target, value) => `(() => {
   ${DEEPQ}
   const sel = ${JSON.stringify(target)}, value = ${JSON.stringify(value)};
@@ -4237,7 +4239,7 @@ const fillSrc = (target, value) => `(() => {
   const persistHint = el.isContentEditable
     ? ' — ⚠ rich-editor field: its autosave pipeline may not track a programmatic fill — confirm a save fired (net) before nav/close'
     : (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && !el.closest('form')
-      ? ' — ⚠ no <form> around this field: if the app autosaves, confirm a save fired (net) before nav/close'
+      ? ${JSON.stringify(NO_FORM)}
       : '';
   return 'filled ' + sel + persistHint;
 })()`;
@@ -5478,6 +5480,18 @@ async function cmdActivate(tab) {
 // emulate off the old refusal left activate as the only way, which takes
 // the person's tab.
 const LENT_FOCUS = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. The page is hidden again, but real input leaves it reading as focused (document.hasFocus() stays true), and a page that checks only that may go on acting as if the person were there. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
+// The long warnings an agent needs once per tab: after that a few words
+// (backlog 15: the same 110 words up to three times a run, and agents cut
+// answers with tail -1, losing the lines that mattered with them).
+const saidOnce = new Map(); // tabId -> Set of warnings said in full
+const onceFor = (tabId, kind, full, short) => {
+  const said = saidOnce.get(tabId) || new Set();
+  saidOnce.set(tabId, said);
+  if (said.has(kind)) return short;
+  said.add(kind);
+  return full;
+};
+const LENT_FOCUS_AGAIN = 'focus emulation was on for this command only, as said above for this tab (emulate <match> focus keeps it on for several steps)';
 const focusLent = new Map(); // tabId -> commands running under it now: the last one out switches it off
 // or: what to do instead, for a page the emulation does not bring in front.
 async function inFront(tab, msg, or, fn) {
@@ -5488,7 +5502,7 @@ async function inFront(tab, msg, or, fn) {
     await attachDbg(tab.id);
     attached = true;
     await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-    msg._aside = LENT_FOCUS;
+    msg._aside = onceFor(tab.id, 'lent', LENT_FOCUS, LENT_FOCUS_AGAIN);
     let vis = null;
     for (let i = 0; i < 20 && vis !== 'visible'; i++) {
       if (i) await new Promise((r) => setTimeout(r, 50));
@@ -8417,7 +8431,8 @@ async function handle(msg) {
       if (!e?.navigated || (msg.type !== 'click' && msg.type !== 'press')) throw e;
       return (msg.type === 'click' ? `clicked ${msg.target}${msg.dbl ? ' (double)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
-    return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).catch(landed));
+    const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above)') : r);
+    return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then(once, landed));
   }
 
   if (msg.type === 'paste') {
