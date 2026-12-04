@@ -275,7 +275,7 @@ node cli.mjs extreload   # 仅限解压安装,且 health 提示时才需要
 
 **Windows。** `install.sh` 需要 bash(Git Bash 可以)。桥接器本身是纯 Node,`node server.mjs` 和所有 `cli.mjs` 命令在任何平台都能用。
 
-**多个 Chrome 配置。** 在每个配置里加载扩展即可,智能体可以并行驱动它们。如果多个配置里都有匹配的标签页,命令会被拒绝,直到智能体用 `--profile <name>` 指明(`cli.mjs profiles` 会列出它们)。这样智能体绝不会在你以为操作工作浏览器时点进个人浏览器。不要在同一个配置里同时加载应用商店版和解压版,桥接器同样会拒绝并提示你移除其中一个。
+**多个 Chrome 配置。** 在每个配置里加载扩展即可,智能体可以并行驱动它们。如果多个配置里都有匹配的标签页,命令会被拒绝,直到智能体用 `--profile <name>` 指明(`cli.mjs profiles` 会列出它们),或在环境变量里设 `BRIDGE_PROFILE=<name>`,对整个任务生效。这样智能体绝不会在你以为操作工作浏览器时点进个人浏览器。不要在同一个配置里同时加载应用商店版和解压版,桥接器同样会拒绝并提示你移除其中一个。
 
 **AI 功能。** `ask`、`snap --find` 和 `console --ask` 使用 Chrome 内置的 Gemini Nano,需要 Chrome ≥ 148(它们在页面里运行,Prompt API 在页面中比在扩展中晚提供)。这些命令在 Chrome 已有模型后才使用它,不会自己触发下载(数 GB;在任意页面的 DevTools 控制台运行 `await LanguageModel.create()` 可触发)。Chrome 只在桌面电脑上提供该模型:Chrome 配置文件所在磁盘至少有 22 GB 可用空间,并且显存超过 4 GB,或内存 16 GB 且 CPU 4 核以上([Chrome 的要求](https://developer.chrome.com/docs/ai/prompt-api));没有它,其他命令照常工作。
 

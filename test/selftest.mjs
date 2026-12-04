@@ -3079,6 +3079,18 @@ try {
     const pinned = await cli('--profile', 'beta', 'snap', 'sample.org');
     assert(pinned.status === 0 && pinned.stdout.includes('"urlMatch":"sample.org"'), 'multi-seat: --profile prefix routes to the named profile', pinned.stdout + pinned.stderr);
 
+    // Backlog 12: BRIDGE_PROFILE names the profile for a whole job; the flag wins.
+    const byEnv = await cliRaw(['snap', 'sample.org'], null, { BRIDGE_PROFILE: 'beta' });
+    assert(byEnv.status === 0 && byEnv.stdout.includes('"urlMatch":"sample.org"'), 'multi-seat: BRIDGE_PROFILE routes a match found in two profiles', byEnv.stdout + byEnv.stderr);
+    const envLoses = await cliRaw(['--profile', 'nope', 'snap', 'sample.org'], null, { BRIDGE_PROFILE: 'beta' });
+    assert(envLoses.status !== 0 && envLoses.stderr.includes("no connected profile matching 'nope'"), 'multi-seat: the --profile flag wins over BRIDGE_PROFILE', envLoses.stdout + envLoses.stderr);
+    // zsh hands an unquoted variable over as one word: T="sample.org --profile
+    // beta" arrives as one match, P="--profile beta" as one flag. Both are read.
+    for (const argv of [['snap', 'sample.org --profile beta'], ['snap', 'sample.org', '--profile beta'], ['snap', 'sample.org', '--profile=beta']]) {
+      const r = await cli(...argv);
+      assert(r.status === 0 && r.stdout.includes('"urlMatch":"sample.org"'), `multi-seat: --profile in one word is read (${JSON.stringify(argv.slice(1))})`, r.stdout + r.stderr);
+    }
+
     const badProfile = await cli('--profile', 'nope', 'snap', 'example.com');
     assert(badProfile.status !== 0 && badProfile.stderr.includes("no connected profile matching 'nope'"), 'multi-seat: unknown --profile fails loudly', badProfile.stdout + badProfile.stderr);
 

@@ -55,7 +55,7 @@ Flags and edge cases: [reference/commands.md](reference/commands.md); one comman
 - **Compose:** `wait` (`--text` / css / `--js` / `--human` / `--pixel-change`) · `batch`.
 - **Housekeeping:** `note <match> <text>` (narrate intent in the tab's pill) · `history [-n N] [--batch out]` · `doctor [--fix]` (leftover 🟣 markers) · `watch` (live feed — suggest it to the human) · `profiles` · `swlogs` · `extreload` · `update` · `health` · `start` · `uninstall` (lists what goes; show the user, then `--yes`).
 
-Several Chrome profiles connected: a `<match>` found in more than one is refused — add `--profile <name or id>` (`profiles` lists them; `open`, `extreload` and `swlogs` always need it then). Personal vs work matters: if unsure, ask.
+Several Chrome profiles connected: a `<match>` found in more than one is refused — add `--profile <name or id>` (`profiles` lists them; `open`, `extreload` and `swlogs` always need it then), or name it once for the whole job: `export BRIDGE_PROFILE=<name>` (the flag wins). Short form in any shell: `cb() { node <repo>/cli.mjs "$@"; }` — a variable holding the command or its flags is one word in zsh. Personal vs work matters: if unsure, ask.
 
 ## Screenshots
 

@@ -98,15 +98,30 @@ const emit = ({ text, warnings }) => {
 
 // --profile: multi-profile routing. Extracted once at argv level (works
 // before or after the command word) and rides on every command; an id prefix
-// or the exact profile name is enough (see: cli.mjs profiles).
+// or the exact profile name is enough (see: cli.mjs profiles). With no flag,
+// BRIDGE_PROFILE names it for a whole job.
 let PROFILE = null;
 function extractProfile() {
-  const i = process.argv.indexOf('--profile');
-  if (i >= 0) {
-    if (!process.argv[i + 1] || process.argv[i + 1].startsWith('--')) fail(`--profile needs an id or name (see: node ${SELF} profiles)`);
-    PROFILE = process.argv[i + 1];
-    process.argv.splice(i, 2);
+  const a = process.argv;
+  for (let i = 2; i < a.length; i++) {
+    if (a[i] === '--profile') {
+      if (!a[i + 1] || a[i + 1].startsWith('--')) fail(`--profile needs an id or name (see: node ${SELF} profiles)`);
+      PROFILE = a[i + 1];
+      a.splice(i, 2);
+      return;
+    }
+    // zsh hands an unquoted variable over as ONE word: P="--profile work" or
+    // T="id:7 --profile work" arrived as "--profile work" / "id:7 --profile
+    // work", refused as an unknown flag or no such tab (backlog 12: 10 of 40
+    // measured runs, one loop 50 times). Read the flag out of such a word.
+    const m = /^(?:(\S+)\s+)?--profile(?:=|\s+)(\S+)\s*$/.exec(a[i]);
+    if (m) {
+      PROFILE = m[2];
+      a.splice(i, 1, ...(m[1] ? [m[1]] : []));
+      return;
+    }
   }
+  PROFILE = process.env.BRIDGE_PROFILE || null;
 }
 
 // Image dimensions from the buffer header (PNG IHDR / JPEG SOF) — agents map
@@ -291,7 +306,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     popup's Copy button — targets exactly that tab, no ambiguity
                                     (ids die on browser restart. A tab Chrome replaces gets a new
                                     id: the old one goes on naming it, and a ⚠ line says the new one)
-  profiles                          list connected Chrome profiles — id and name (for --profile) + version
+  profiles                          list connected Chrome profiles — id and name (for --profile) + version;
+                                    BRIDGE_PROFILE=<name> in the environment names one for a whole job
   doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge markers the bridge
                                     doesn't track (🟣 group, status favicon, emulation, debugger),
                                     each with its last lifecycle events; --fix releases every residue

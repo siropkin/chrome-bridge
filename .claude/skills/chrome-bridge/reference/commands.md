@@ -12,7 +12,8 @@ batch                             read commands from stdin, one per line ('#' = 
                                   or blocked answer (the lines after it do not run)
 tabs [match]                      list tabs (compact JSON); [match] filters by URL/title substring;
                                   several profiles connected → merged, rows carry a profile tag
-profiles                          list connected Chrome profiles — id and name (for --profile) + version
+profiles                          list connected Chrome profiles — id and name (for --profile) + version;
+                                  BRIDGE_PROFILE=<name> in the environment names one for a whole job
 doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge markers the bridge
                                   doesn't track (🟣 group, status favicon, emulation, debugger),
                                   each with its last lifecycle events; --fix releases every residue

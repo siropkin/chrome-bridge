@@ -28,7 +28,8 @@ Several Chrome profiles can have the extension loaded at once — each keeps its
 
 - a `<match>` that exists in only one connected profile routes there automatically;
 - a `<match>` present in SEVERAL profiles is **refused** — the error names the profiles; re-run with `--profile <id or name>` (an id prefix or the exact profile name works; `cli.mjs profiles` lists both);
-- commands without a `<match>` (`open`, `swlogs`, `extreload`) need `--profile` when several profiles are connected.
+- commands without a `<match>` (`open`, `swlogs`, `extreload`) need `--profile` when several profiles are connected;
+- `BRIDGE_PROFILE=<name>` in the environment is the profile when no `--profile` is given: `export BRIDGE_PROFILE=hazel` once, and every later command goes there. `--profile=hazel` works too, and so does `--profile hazel` arriving as one word (zsh hands an unquoted variable over unsplit: `T="id:7 --profile hazel"; cli.mjs snap $T`). A variable holding `node cli.mjs` itself is a command zsh can't find: use a shell function, `cb() { node <repo>/cli.mjs "$@"; }`.
 
 A profile the user switched off for local agents (popup → ⚙ Settings → **Local AI agents**) isn't connected at all: `profiles` and `tabs` don't list it, `health` names it under `localOff` (until the server restarts), and `--profile <it>` fails with `has Local AI agents switched off`. Only the user can switch it back on; the tabs a local agent drove were handed back when they switched it off.
 
