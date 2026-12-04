@@ -4903,7 +4903,7 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   const confirm = () => false;
   const fetch = () => Promise.resolve('r');
   const execCommand = () => false;
-  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {} } });
+  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {} }, addEventListener() {}, removeEventListener() {} });
   page.MutationObserver = class { observe() {} disconnect() {} };
   page.window = page;
   const actionWatch = vm.runInNewContext(source.slice(source.indexOf('function actionWatch('), source.indexOf('const bounded = ')) + '; actionWatch', page);
@@ -4913,23 +4913,32 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   await page.fetch('/api/save');
   assert.equal(page.document.execCommand('copy'), false);
   const seen = actionWatch(false, 0);
-  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false });
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false, newTab: null });
   assert.equal(page.confirm, confirm, 'put back after it');
   assert.equal(page.fetch, fetch);
   assert.equal(page.document.execCommand, execCommand);
   assert.equal(page.__bridgeWatch, undefined);
 });
 
-function watchedWorker(seen, { hidden = true, said = null } = {}) {
+function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
   const calls = [];
+  const events = [];
   const context = vm.createContext({
+    tabOwner: new Map(), markTab: async (id) => { events.push(['mark', id]); }, cloudLink: () => false, offLimitsUrl: () => null,
+    chrome: { tabs: {
+      get: async (id) => tabs[id] || { id, windowId: 1, index: 3, active: false },
+      query: async () => [{ id: 5 }],
+      onCreated: { addListener: (fn) => { tabs.listener = fn; }, removeListener: () => { tabs.listener = null; } },
+      create: async (o) => { events.push(['create', o]); return { id: 9, windowId: 1, pendingUrl: o.url }; },
+      update: async (id, o) => { events.push(['update', id, o]); },
+    } },
     setTimeout, clearTimeout, Promise, JSON, String, Set, Map,
     raceDialog: (_tabId, work) => work, actionWatch: function actionWatch() {},
     dialogSaid: new Map(said ? [[7, said]] : []), dialogShowing: new Map(),
     injectMain: async (_tabId, func, args) => { calls.push(args || []); if (!args) return [{ result: hidden ? 'hidden' : 'visible' }]; return [{ result: args[0] ? null : seen }]; },
   });
-  vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
-  return { context, calls };
+  vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('async function newTabs('), source.indexOf('async function actAndVerify(')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
+  return { context, calls, events, tabs };
 }
 
 test('action watch: a question Chrome answered "no" in a hidden tab, and a copy it refused, are said beside the answer (backlog 2, 25)', async () => {
@@ -4982,4 +4991,20 @@ test('drag: a source in the browser\'s own drag and drop goes as real input, and
   assert.match(drag, /\(moved \? '' : ' — no observable page effect: the app may ignore synthetic drags — retry with --trusted'\)/);
   const hover = source.slice(source.indexOf('const hoverSrc = '), source.indexOf('// The browser\'s own drag and drop'));
   assert.match(hover, /\(moved \? '' : ' — no observable page effect: the app may ignore synthetic hovers — retry with --trusted'\)/);
+});
+
+test('a click on a link that opens a new tab: a synthetic one opens it in the background, a real one keeps the person\'s tab in front; each is marked and named (backlog 4, 11)', async () => {
+  const NO = ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
+  const blocked = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'http://x.test/verify', trusted: false } });
+  const msg = { type: 'click', target: '#link', _link: 'local' };
+  assert.equal(await blocked.context.watched(7, msg, async () => 'clicked #link' + NO), 'clicked #link', 'the tab it opened is the effect');
+  assert.deepEqual(JSON.parse(JSON.stringify(blocked.events)), [['create', { url: 'http://x.test/verify', active: false, openerTabId: 7, windowId: 1, index: 4 }], ['mark', 9]]);
+  assert.deepEqual([...msg._notes], ['the link opens a new tab, which Chrome blocks for a synthetic click, so the bridge opened it: id:9 http://x.test/verify — in the background (the tab that was in front still is), marked as yours: close id:9 when done']);
+  assert.equal(blocked.context.tabOwner.get(9), 'local');
+  const real = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'http://x.test/verify', trusted: true } }, { tabs: { 11: { id: 11, windowId: 1, active: true } } });
+  const msg2 = { type: 'click', target: '#link', trusted: true, _link: 'local' };
+  await real.context.watched(7, msg2, async () => { real.tabs.listener({ id: 11, openerTabId: 7, windowId: 1, pendingUrl: 'http://x.test/verify' }); return 'clicked #link (trusted)'; });
+  assert.deepEqual(JSON.parse(JSON.stringify(real.events)), [['update', 5, { active: true }], ['mark', 11]], 'the tab that was in front (5) is in front again; nothing else is opened');
+  assert.match(msg2._notes[0], /^this opened a new tab: id:11 http:\/\/x\.test\/verify — in the background/);
+  assert.equal(real.tabs.listener, null, 'the listener goes with the step');
 });

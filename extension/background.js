@@ -6298,6 +6298,15 @@ function actionWatch(on, settle) {
     if (window.XMLHttpRequest) wrap(XMLHttpRequest.prototype, 'send', (was) => function (...a) { sent(new Promise((r) => this.addEventListener('loadend', r, { once: true }))); return was.apply(this, a); });
     if (navigator.clipboard) for (const k of ['writeText', 'write']) wrap(navigator.clipboard, k, (was) => function (...a) { const p = was.apply(this, a); p.then(() => w.copy.push('ok'), (e) => w.copy.push(e?.name || 'refused')); return p; });
     wrap(document, 'execCommand', (was) => function (c, ...a) { const r = was.call(this, c, ...a); if (/^(copy|cut)$/i.test(String(c))) w.copy.push(r ? 'ok' : 'refused'); return r; });
+    // A link that opens a new tab (backlog 4, 11): Chrome blocks that for a
+    // synthetic click, and a real one put the new tab in front of the person.
+    // Read last, after the page's own handlers: one that cancelled it opens nothing.
+    const link = (e) => {
+      const a = e.composedPath?.().find((n) => n?.tagName === 'A' && n.href);
+      if (a && a.target && !/^_(self|top|parent)$/i.test(a.target) && !e.defaultPrevented) w.newTab = { href: a.href, trusted: e.isTrusted };
+    };
+    addEventListener('click', link);
+    w.undo.push(() => removeEventListener('click', link));
     const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
     const mo = new MutationObserver((ms) => { for (const m of ms) if (!ours(m.target) && ![...m.addedNodes, ...m.removedNodes].every(ours)) w.muts++; });
     mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
@@ -6312,7 +6321,7 @@ function actionWatch(on, settle) {
     clearTimeout(w.stop);
     for (const u of w.undo) u();
     delete window[W];
-    return { dialogs: w.dialogs, copy: w.copy, reqs: w.reqs, pending: w.pending, changed: w.muts > muts0 };
+    return { dialogs: w.dialogs, copy: w.copy, reqs: w.reqs, pending: w.pending, changed: w.muts > muts0, newTab: w.newTab || null };
   };
   if (!settle || !w.reqs) return out();
   return new Promise((r) => {
@@ -6325,6 +6334,23 @@ const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => 
 const NO_EFFECT = / — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/;
 async function watched(tabId, msg, run) {
   const on = await bounded(injectMain(tabId, actionWatch, [true]).then(() => true, () => false), 300);
+  // Tabs this step opens: the tab that was in front of the window stays in front (backlog 11).
+  const opens = msg.type === 'click' || msg.type === 'press';
+  const created = [];
+  let front = null;
+  const onCreated = (t) => { if (t.openerTabId === tabId) created.push(t); };
+  if (opens) {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    front = t && { windowId: t.windowId, index: t.index, id: (await chrome.tabs.query({ active: true, windowId: t.windowId }).catch(() => []))[0]?.id };
+    chrome.tabs.onCreated.addListener(onCreated);
+  }
+  try {
+    return await watchedRun(tabId, msg, run, on, created, front);
+  } finally {
+    if (opens) chrome.tabs.onCreated.removeListener(onCreated);
+  }
+}
+async function watchedRun(tabId, msg, run, on, created, front) {
   let result = await raceDialog(tabId, run());
   if (result?.waitingDialog) {
     // The page waits for an answer: no script runs in it until then.
@@ -6348,6 +6374,7 @@ async function watched(tabId, msg, run) {
     else if (d.ms < 50 && hidden) (msg._notes ||= []).push(`${asked} (an alert), and Chrome closed it by itself, because this tab is not in front`);
   }
   if (seen.copy.length && !seen.copy.includes('ok')) (msg._notes ||= []).push(`the page tried to copy to the clipboard and Chrome refused it (${seen.copy[0]}): ${msg.trusted ? 'it needs the page in front and focused' : 'a synthetic click is not a person\'s gesture — run this step with --trusted'}`);
+  if (seen.newTab || created.length) result = await newTabs(tabId, msg, result, seen.newTab, created, front);
   if (noEffect && seen.reqs) {
     const pending = seen.pending ? `, ${seen.pending} still waiting for an answer` : '';
     result = result.replace(NO_EFFECT, seen.changed ? ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending}, and then changed` : ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending} and has not changed yet: wait for its result (wait <match> --text "…"), and don't run this step again`);
@@ -6368,6 +6395,34 @@ function withSnap(tabId, fn) {
 // ACTION's effects. It used to diff against "whatever the agent last snapped"
 // — click A, then click B --diff showed A's effects in B's diff, and with no
 // prior snap it returned a full tree labeled as a diff.
+// The tabs a step opened: each is marked as this link's and named beside the
+// answer, and the tab that was in front of the window is put back in front
+// (a real click made the new tab the person's shown tab: backlog 11). A link
+// that Chrome kept from opening (a synthetic click is not a person's gesture)
+// is opened in the background instead (backlog 4: the agent read "clicked"
+// and no tab came).
+async function newTabs(tabId, msg, result, link, created, front) {
+  if (link && !created.length && link.trusted) for (let i = 0; i < 14 && !created.length; i++) await new Promise((r) => setTimeout(r, 50));
+  const tabs = [...created];
+  if (link && !tabs.length && !link.trusted) {
+    if (cloudLink(msg._link) && offLimitsUrl(link.href)) {
+      (msg._notes ||= []).push('the link opens a new tab, which Chrome blocks for a synthetic click, and its address is off-limits to Cloud AI apps, so it was not opened');
+      return result;
+    }
+    const t = await chrome.tabs.create({ url: link.href, active: false, openerTabId: tabId, ...(front ? { windowId: front.windowId, index: front.index + 1 } : {}) }).catch(() => null);
+    if (t) tabs.push({ ...t, opened: true });
+  }
+  for (const t of tabs) {
+    if (front?.id != null && t.windowId === front.windowId && t.id !== front.id && (await chrome.tabs.get(t.id).catch(() => null))?.active) await chrome.tabs.update(front.id, { active: true }).catch(() => {});
+    tabOwner.set(t.id, msg._link);
+    markTab(t.id).catch(() => {});
+    const url = t.pendingUrl || t.url || (await chrome.tabs.get(t.id).catch(() => null))?.pendingUrl || '';
+    (msg._notes ||= []).push(`${t.opened ? 'the link opens a new tab, which Chrome blocks for a synthetic click, so the bridge opened it' : 'this opened a new tab'}: id:${t.id} ${url} — in the background (the tab that was in front still is), marked as yours: close id:${t.id} when done`);
+  }
+  if (tabs.some((t) => t.opened) && typeof result === 'string') result = result.replace(NO_EFFECT, '');
+  return result;
+}
+
 async function actAndVerify(tabId, msg, run0) {
   const run = (check) => watched(tabId, msg, () => run0(check));
   if (!msg.diff) {
