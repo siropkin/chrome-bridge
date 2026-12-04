@@ -4959,3 +4959,27 @@ test('action watch: a click that sent a request is never told to retry (backlog 
   await clean.context.watched(7, { type: 'click' }, async () => 'clicked #x');
   assert.equal(clean.calls[1][1], 0, 'a click that already shows an effect waits for nothing');
 });
+
+test('drag: a source in the browser\'s own drag and drop goes as real input, and says so; any other drag says when nothing moved (backlog 4: "dragged" and the list unchanged)', async () => {
+  const branch = source.slice(source.indexOf("  if (msg.type === 'drag' && !msg.trusted) {"), source.indexOf('  // --trusted: route click/press/type/hover/drag through CDP'));
+  const run = async (native) => {
+    const ran = [];
+    const context = vm.createContext({
+      findTab: async () => ({ id: 7 }), NATIVE_DRAG: 'native', nativeDragSrc: (from) => 'probe:' + from, dragSrc: () => 'synthetic',
+      runEval: async (_tabId, src) => { ran.push(src); return src.startsWith('probe:') ? native : 'dragged'; },
+      actAndVerify: async (_tabId, _msg, fn) => fn(),
+    });
+    const msg = { type: 'drag', from: '#a', to: '#b' };
+    const out = await vm.runInContext(`(async (msg) => {\n${branch}\nreturn 'fell through';\n})`, context)(msg);
+    return { out, msg, ran };
+  };
+  const plain = await run(false);
+  assert.deepEqual([plain.out, plain.ran], ['dragged', ['probe:#a', 'synthetic']]);
+  const native = await run(true);
+  assert.equal(native.out, 'fell through', 'into the --trusted route below');
+  assert.deepEqual([native.msg.trusted, native.msg._found.id, [...native.msg._notes]], [true, 7, ['native']]);
+  const drag = source.slice(source.indexOf('const dragSrc = '), source.indexOf('// Instant (not CSS-smooth) scrolling'));
+  assert.match(drag, /\(moved \? '' : ' — no observable page effect: the app may ignore synthetic drags — retry with --trusted'\)/);
+  const hover = source.slice(source.indexOf('const hoverSrc = '), source.indexOf('// The browser\'s own drag and drop'));
+  assert.match(hover, /\(moved \? '' : ' — no observable page effect: the app may ignore synthetic hovers — retry with --trusted'\)/);
+});

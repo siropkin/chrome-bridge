@@ -5626,7 +5626,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '>' + (effect ? '' : ' — no observable page effect: the app may ignore synthetic keys — retry with --trusted');
 })()`;
 
-const hoverSrc = (target) => `(() => {
+const hoverSrc = (target) => `(async () => {
   ${DEEPQ}
   ${FRAME_SRC}
   const sel = ${JSON.stringify(target)};
@@ -5635,11 +5635,31 @@ const hoverSrc = (target) => `(() => {
   ${CURSOR_SRC}
   showCursor(x, y, false);
   const o = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy };
+  // Nothing moved after it (backlog 4): a menu that opens on CSS :hover
+  // can't be opened by events, and the answer read as if it had.
+  let moved = false;
+  const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
+  const mo = new MutationObserver((ms) => { if (ms.some((m) => !ours(m.target))) moved = true; });
+  mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
   el.dispatchEvent(new PointerEvent('pointerover', o));
   el.dispatchEvent(new MouseEvent('mouseover', o));
   el.dispatchEvent(new MouseEvent('mouseenter', { ...o, bubbles: false }));
-  return 'hovered ' + sel;
+  el.dispatchEvent(new PointerEvent('pointermove', o));
+  el.dispatchEvent(new MouseEvent('mousemove', o));
+  await new Promise((r) => setTimeout(r, 350));
+  if (!moved) moved = mo.takeRecords().some((m) => !ours(m.target));
+  mo.disconnect();
+  return 'hovered ' + sel + (moved ? '' : ' — no observable page effect: the app may ignore synthetic hovers — retry with --trusted');
 })()`;
+
+// The browser's own drag and drop (draggable="true"): only real input starts
+// it, so a synthetic drag there is never right (backlog 4).
+const nativeDragSrc = (from) => `(() => {
+  ${DEEPQ}
+  const el = mustQuery(${JSON.stringify(from)});
+  return !!el.closest('[draggable="true"]');
+})()`;
+const NATIVE_DRAG = "the page uses the browser's own drag and drop, which only real input starts, so this drag was sent as real input (--trusted)";
 
 // Drag one element onto another: a real pointerdown, interpolated pointermove
 // steps dispatched on the element under the pointer (dnd-kit/Sortable hit-test
@@ -5661,6 +5681,10 @@ const dragSrc = (from, to) => `(async () => {
   ${CURSOR_SRC}
   showCursor(x1, y1, false);
   const mk = (type, x, y) => new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: 1, isPrimary: true, clientX: x, clientY: y });
+  let moved = false;
+  const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
+  const mo = new MutationObserver((ms) => { if (ms.some((m) => !ours(m.target))) moved = true; });
+  for (const d of new Set([el.ownerDocument, el2.ownerDocument])) mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
   el.dispatchEvent(mk('pointerdown', x1, y1));
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x1, clientY: y1 }));
   for (let i = 1; i <= 8; i++) {
@@ -5676,7 +5700,12 @@ const dragSrc = (from, to) => `(async () => {
   const dst = el2.ownerDocument === document ? (document.elementFromPoint(x2, y2) || el2) : el2;
   dst.dispatchEvent(mk('pointerup', x2, y2));
   dst.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, clientX: x2, clientY: y2 }));
-  return 'dragged ' + sel + ' onto ' + sel2;
+  // A drop nothing reacted to answered "dragged" (backlog 4: a sorted list
+  // stayed as it was, and the agent found out at its next snap).
+  await new Promise((r) => setTimeout(r, 350));
+  if (!moved) moved = mo.takeRecords().some((m) => !ours(m.target));
+  mo.disconnect();
+  return 'dragged ' + sel + ' onto ' + sel2 + (moved ? '' : ' — no observable page effect: the app may ignore synthetic drags — retry with --trusted');
 })()`;
 
 // Instant (not CSS-smooth) scrolling, so the position readback is true even on
@@ -6293,7 +6322,7 @@ function actionWatch(on, settle) {
   });
 }
 const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
-const NO_EFFECT = / — no observable page effect: the app may ignore synthetic (clicks|keys) — retry with --trusted/;
+const NO_EFFECT = / — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/;
 async function watched(tabId, msg, run) {
   const on = await bounded(injectMain(tabId, actionWatch, [true]).then(() => true, () => false), 300);
   let result = await raceDialog(tabId, run());
@@ -8178,10 +8207,18 @@ async function handle(msg) {
     return await withSnap(tab.id, () => runEval(tab.id, SNAP_SRC(msg.scope, msg.diff, msg.href, msg.skeleton, msg.nofold)));
   }
 
+  if (msg.type === 'drag' && !msg.trusted) {
+    const tab = await findTab(msg);
+    if (!(await runEval(tab.id, nativeDragSrc(msg.from)).catch(() => false))) return await actAndVerify(tab.id, msg, () => runEval(tab.id, dragSrc(msg.from, msg.to)));
+    msg.trusted = true;
+    msg._found = tab;
+    (msg._notes ||= []).push(NATIVE_DRAG);
+  }
+
   // --trusted: route click/press/type/hover/drag through CDP Input.dispatch*
   // (isTrusted=true events). Before the synthetic group so the flag wins.
   if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type)) {
-    const tab = await findTab(msg);
+    const tab = msg._found || (await findTab(msg));
     return await inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch)));
   }
 
@@ -8207,11 +8244,6 @@ async function handle(msg) {
   if (msg.type === 'paste') {
     const tab = await findTab(msg);
     return await actAndVerify(tab.id, msg, () => runEval(tab.id, pasteSrc(msg.target, msg.value, msg.html)));
-  }
-
-  if (msg.type === 'drag') {
-    const tab = await findTab(msg);
-    return await actAndVerify(tab.id, msg, () => runEval(tab.id, dragSrc(msg.from, msg.to)));
   }
 
   if (msg.type === 'dialog') {

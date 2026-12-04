@@ -70,7 +70,10 @@ drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                   drag one element onto another — synthetic pointer sequence,
                                   so isTrusted-checking apps (canvas tools) ignore it;
                                   --trusted = CDP Input (isTrusted, and legacy HTML5
-                                  dragstart/drop fire too)
+                                  dragstart/drop fire too). A source in the browser's own
+                                  drag and drop (draggable="true") always goes as real
+                                  input, and a ⚠ line says so; a synthetic drag nothing
+                                  reacted to ends 'no observable page effect'
 dialog <match> accept|dismiss [--text s]
                                   answer a page's pop-up question (alert, confirm, prompt;
                                   --text answers a prompt). Give it BEFORE the step that
@@ -119,6 +122,8 @@ press <match> <key> [@ref|css] [--diff] [--trusted]   key press (Enter/Tab/Escap
                                   set modifier flags; --trusted = CDP keys (Enter triggers
                                   browser defaults like form submit)
 hover <match> <@ref|css> [--diff] [--trusted]   hover (opens hover menus); --trusted = CDP Input
+                                  (a menu that opens on CSS :hover needs it: a synthetic
+                                  hover nothing reacted to ends 'no observable page effect')
 scroll <match> <up|down|top|bottom|@ref|css> [--diff]
                                   scroll (finds the real scroller — app shells like
                                   Linear/Gmail scroll an inner panel, not the window);

@@ -344,7 +344,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                     drag an element onto another (synthetic pointer sequence —
                                     apps that check isTrusted ignore it; --trusted = CDP Input,
-                                    isTrusted=true, legacy HTML5 dragstart/drop fire)
+                                    isTrusted=true, legacy HTML5 dragstart/drop fire). A source
+                                    in the browser's own drag and drop (draggable="true") always
+                                    goes as real input, and a ⚠ line says so; a synthetic drag
+                                    nothing reacted to ends 'no observable page effect'
   dialog <match> accept|dismiss [--text s]
                                     answer a page's pop-up question (alert, confirm, prompt;
                                     --text answers a prompt). Give it BEFORE the step that
@@ -375,6 +378,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     combos like Control+k / Shift+Enter / Meta+k set the modifier flags;
                                     --trusted = CDP keys (isTrusted — Enter triggers browser defaults)
   hover <match> <@ref|css> [--diff] [--trusted]  hover an element (opens hover menus); --trusted = CDP Input
+                                    (a menu that opens on CSS :hover needs it: a synthetic
+                                    hover nothing reacted to ends 'no observable page effect')
   paste <match> [@ref|css] [--diff] [--html] [-- <text>]
                                     real-paste semantics into the focused (or given) field:
                                     editors that own their model (Quill, Reddit/LinkedIn
