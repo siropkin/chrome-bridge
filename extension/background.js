@@ -426,7 +426,7 @@ async function runCommand(link, msg, ask) {
       pillWrite(msg._tabId, ['✗ ' + done, lines, msg.target || null, false], 'MAIN');
     }
     const pageErrors = off ? null : await pageErrorsFor(msg);
-    return { ok: false, error: wrapped, ...(pageErrors ? { pageErrors } : {}) };
+    return { ok: false, error: wrapped, ...(msg._aside ? { warn: [msg._aside] } : {}), ...(pageErrors ? { pageErrors } : {}) };
   } finally {
     busy--;
     // ✅ when a command on a driven tab lands, ✗ when it failed — the strip
@@ -5141,15 +5141,16 @@ async function cdpDrag(tabId, x1, y1, x2, y2) {
   await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', clickCount: 1 });
 }
 
-// What a hidden tab's refusals (--trusted, upload --chooser) and perf's warning
-// name as the next step. Focus emulation first: measured live 2026-12-02 on
+// What perf's warning, a wait that ran out of time and measure name as the next
+// step on a hidden tab. Focus emulation first: measured live 2026-12-02 on
 // Chrome 158 on macOS (P69, the stress suite's `focus` section), a tab that is
 // not in front takes trusted input, the chooser, perf and shots under it, in a
 // background tab and in a covered window alike, and no tab or window moves.
 // activate takes the person's tab, and the screen when the window was covered,
-// so it comes second. The
-// bridge never switches the emulation on by itself: the page then believes it
-// is seen (read receipts, autoplay).
+// so it comes second. For
+// these the bridge does not switch the emulation on by itself (the page then
+// believes it is seen: read receipts, autoplay). Trusted input and the chooser
+// do, for their one command, and say so (inFront, P112).
 const QUIET_FRONT = "Run emulate <match> focus, then this command again (the page then counts as in front while no tab or window comes forward; Chrome's debugging bar stays until unemulate <match>). Only if that changes nothing: activate <match> (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that).";
 
 // What a hidden tab does to a page, for the two reads that answer as if
@@ -5160,8 +5161,8 @@ const QUIET_FRONT = "Run emulate <match> focus, then this command again (the pag
 // scroll event, no <dialog> close event, smooth scrolling moved nothing, CSS
 // animations and transitions stayed at their first frame (a popover that
 // opens from scale 0.8 measured 160 px of its 200), and a 50 ms timer ran
-// about once a second. Said only: the bridge never switches the emulation on
-// by itself (QUIET_FRONT).
+// about once a second. Said only: for a read the bridge does not switch the
+// emulation on by itself (QUIET_FRONT).
 const HIDDEN_PAUSED = 'a hidden page pauses lazy loading and animations and slows its timers';
 // '' for a page that counts as in front (or one that can't be asked); for a
 // hidden one 'hidden', or 'moving' when it holds an animation of its own (the
@@ -5248,25 +5249,59 @@ async function cmdActivate(tab) {
     ...(was !== tab.id ? { next: `when the step that needed this tab in front is done, give the person's tab back: activate id:${was}` } : {}),
     // Seen with the screen locked and with the display asleep (the stress
     // suite's runs of 2026-12-02): the window is in front and the page still
-    // reads hidden.
-    ...(vis === 'hidden' ? { warning: 'tab is still hidden — the window is occluded or minimized and activate cannot un-occlude it. For trusted input: emulate <match> focus' } : {}),
+    // reads hidden. Trusted input needs nothing more there: it lends itself
+    // focus emulation (inFront).
+    ...(vis === 'hidden' ? { warning: "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser work anyway: they run under focus emulation for their one command. For perf or anything else that needs the page in front: emulate <match> focus" } : {}),
   };
 }
 
+// A trusted step on a tab that is not in front (P112). CDP input on a hidden
+// page fires ZERO page events while the command would still report success,
+// and the point it aims at comes from a layout the page stopped updating
+// (#33). Until 1.36.70 the answer was a refusal that named emulate <match>
+// focus; now the command lends itself that emulation: on before it, off after
+// it, and the answer says so (msg._aside, also beside an error). No tab is
+// selected and no window raised. The cost is the page's: it is told it is in
+// front and seen, so it may mark things read or start playing, as it would
+// under activate. Measured 2026-12-02 on Chrome 158, macOS (P69, test T1):
+// under the emulation a background tab and a window Chrome reported hidden
+// took a trusted click, Enter, typing, a drag and the file chooser.
+// It wraps the whole action, --diff's baseline included, so what the page
+// does on being seen is not read as the action's effect.
+const LENT_FOCUS = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
+const focusLent = new Map(); // tabId -> commands running under it now: the last one out switches it off
+// or: what to do instead, for a page the emulation does not bring in front.
+async function inFront(tab, msg, or, fn) {
+  if (!focusLent.has(tab.id) && (await runEval(tab.id, 'document.visibilityState').catch(() => null)) !== 'hidden') return await fn();
+  focusLent.set(tab.id, (focusLent.get(tab.id) || 0) + 1);
+  let attached = false;
+  try {
+    await attachDbg(tab.id);
+    attached = true;
+    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+    msg._aside = LENT_FOCUS;
+    let vis = null;
+    for (let i = 0; i < 20 && vis !== 'visible'; i++) {
+      if (i) await new Promise((r) => setTimeout(r, 50));
+      vis = await runEval(tab.id, 'document.visibilityState').catch(() => null);
+    }
+    if (vis === 'hidden') throw new Error(`tab is hidden, and focus emulation did not make the page count as in front, so trusted input would fire nothing there. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that). Or ${or}`);
+    return await fn();
+  } finally {
+    const left = focusLent.get(tab.id) - 1;
+    if (left > 0) focusLent.set(tab.id, left);
+    else focusLent.delete(tab.id);
+    if (attached) {
+      // ponytail: an `emulate <match> focus` that arrives while this runs is
+      // switched off here with it; the next hidden-tab answer names it again.
+      // A record of who asked for the emulation, if agents start doing that.
+      if (left <= 0) await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+      await detachDbg(tab.id);
+    }
+  }
+}
+
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
-  // CDP Input.dispatch* on a hidden tab fires ZERO page events while the
-  // command would still report success — and the coords trustedPointSrc
-  // computes come from the hidden tab's stale layout, so a dispatch that does
-  // land can hit an unrelated element (#33). Refuse loudly; the synthetic
-  // path works fine on hidden tabs. Two hidden states (#45): hasFocus()=true +
-  // hidden = the Chrome WINDOW is covered or minimized while it has the
-  // keyboard — activate cannot help, emulate focus can; hasFocus()=false = a
-  // background tab, or a window under another one — emulate focus first.
-  const vis = await runEval(tab.id, 'document.visibilityState + "|" + document.hasFocus()').catch(() => null);
-  if (vis === 'hidden|true')
-    throw new Error('tab is hidden while its window has focus — the Chrome window is fully covered by other apps (macOS occlusion) or minimized; activate cannot un-occlude it. Use emulate <match> focus (flips visibilityState — trusted input then works), or drop --trusted (synthetic input works on hidden tabs)');
-  if (vis?.startsWith('hidden'))
-    throw new Error("tab is hidden — trusted (CDP) input reaches only the foreground tab: nothing would fire, and coordinates computed now are stale. " + QUIET_FRONT + " Or drop --trusted (synthetic input works on hidden tabs)");
   const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
   // Right before each dispatch, so a frame that arrived while aiming counts (cloud links only).
   const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT);
@@ -7056,48 +7091,45 @@ async function cmdUpload(tab, msg) {
   if (msg.chooser) {
     // The OS picker only opens from a real user gesture — a synthetic
     // el.click() on the trigger is ignored (verified live), so the trigger
-    // click goes through CDP Input like any --trusted click, with the same
-    // visibility preflight (#33: CDP input on a hidden tab fires zero events).
-    const vis = await runEval(tab.id, 'document.visibilityState + "|" + document.hasFocus()').catch(() => null);
-    if (vis === 'hidden|true')
-      throw new Error('tab is hidden while its window has focus — the Chrome window is fully covered by other apps (macOS occlusion) or minimized; activate cannot un-occlude it. Use emulate <match> focus (flips visibilityState), or target the file input directly without --chooser (works on hidden tabs)');
-    if (vis?.startsWith('hidden'))
-      throw new Error("tab is hidden — upload --chooser clicks the trigger with trusted input, which reaches only the foreground tab. " + QUIET_FRONT + " Or target the file input directly without --chooser (works on hidden tabs)");
-    await awaitMark(tab.id);
-    return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
-      let suppression = null;
-      await withDbg(tab.id, async () => {
-        beforeDispatch();
-        await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.enable');
-        await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: true });
-        let chooserTimer;
-        try {
-          const look = (again) => runEval(tab.id, trustedPointSrc(msg.target, true, false, again)).then((s) => JSON.parse(s));
-          let point = await look();
-          if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
-          point = await aimedStill(point, look); // throws when the page keeps moving
-          await refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_CHOOSER);
+    // click goes through CDP Input like any --trusted click, and like one it
+    // lends a tab that is not in front focus emulation for the command (inFront).
+    return await inFront(tab, msg, 'target the file input directly without --chooser (works on hidden tabs)', async () => {
+      await awaitMark(tab.id);
+      return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
+        let suppression = null;
+        await withDbg(tab.id, async () => {
           beforeDispatch();
-          const opened = new Promise((resolve, reject) => {
-            chooserTimer = setTimeout(() => {
-              chooserWaiters.delete(tab.id);
-              reject(new Error('no file chooser opened within 5s of clicking ' + msg.target + ' — is that the element that opens the picker?'));
-            }, 5000);
-            chooserWaiters.set(tab.id, { resolve: (event) => { clearTimeout(chooserTimer); resolve(event); } });
-          });
-          await cdpMouseClick(tab.id, point.cx, point.cy);
-          const ev = await opened;
-          if (msg.files.length > 1 && ev.mode !== 'selectMultiple') throw new Error('this file chooser takes a single file — pass one');
-          await setInputFiles(tab.id, { backendNodeId: ev.backendNodeId }, msg.files);
-        } finally {
-          clearTimeout(chooserTimer);
-          chooserWaiters.delete(tab.id);
-          await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
-          if (suppression !== null) await restoreBanner(tab.id, suppression);
-        }
+          await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.enable');
+          await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: true });
+          let chooserTimer;
+          try {
+            const look = (again) => runEval(tab.id, trustedPointSrc(msg.target, true, false, again)).then((s) => JSON.parse(s));
+            let point = await look();
+            if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
+            point = await aimedStill(point, look); // throws when the page keeps moving
+            await refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_CHOOSER);
+            beforeDispatch();
+            const opened = new Promise((resolve, reject) => {
+              chooserTimer = setTimeout(() => {
+                chooserWaiters.delete(tab.id);
+                reject(new Error('no file chooser opened within 5s of clicking ' + msg.target + ' — is that the element that opens the picker?'));
+              }, 5000);
+              chooserWaiters.set(tab.id, { resolve: (event) => { clearTimeout(chooserTimer); resolve(event); } });
+            });
+            await cdpMouseClick(tab.id, point.cx, point.cy);
+            const ev = await opened;
+            if (msg.files.length > 1 && ev.mode !== 'selectMultiple') throw new Error('this file chooser takes a single file — pass one');
+            await setInputFiles(tab.id, { backendNodeId: ev.backendNodeId }, msg.files);
+          } finally {
+            clearTimeout(chooserTimer);
+            chooserWaiters.delete(tab.id);
+            await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+            if (suppression !== null) await restoreBanner(tab.id, suppression);
+          }
+        });
+        const names = uploadNames(msg.files);
+        return `uploaded ${msg.files.length} file(s) via the file chooser on ${msg.target}: ${names}`;
       });
-      const names = uploadNames(msg.files);
-      return `uploaded ${msg.files.length} file(s) via the file chooser on ${msg.target}: ${names}`;
     });
   }
   const TAG = 'data-bridge-upload';
@@ -7847,7 +7879,7 @@ async function handle(msg) {
   // (isTrusted=true events). Before the synthetic group so the flag wins.
   if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type)) {
     const tab = await findTab(msg);
-    return await actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch));
+    return await inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch)));
   }
 
   if (['click', 'fill', 'clear', 'type', 'press', 'hover'].includes(msg.type)) {

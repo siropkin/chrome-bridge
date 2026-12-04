@@ -1097,8 +1097,10 @@ try {
     // detach) — the hand-copied attach/try/finally detached even after a
     // FAILED attach, re-entering the refcount at 0 as a phantom doctor row.
     // Bare attachDbg/detachDbg remains only where the attach isn't the whole
-    // body: withDbg itself, emulation, net, runEval's CDP fallback.
-    assert(bg.split('await attachDbg(').length === 5 && bg.split('await detachDbg(').length === 6, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
+    // body: withDbg itself, emulation, net, runEval's CDP fallback, and the
+    // focus emulation a trusted step lends itself (inFront: the action inside
+    // it takes the tab's queue itself, so it can't ride withDbg).
+    assert(bg.split('await attachDbg(').length === 6 && bg.split('await detachDbg(').length === 7, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
     assert(bg.split('withDbg(').length === 10, 'ext: all 9 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, perf)');
     // CDP commands serialize per tab — an unemulate racing a sibling's
     // sendCommand tore the shared session mid-flight (5.5% of interleaved
@@ -1471,7 +1473,7 @@ try {
     assert(bg.includes('settleFrames') && bg.split('await settleFrames(').length === 3, 'ext: captures wait two rAFs before reading the compositor (mid-redirect tiled-shot race, #25)');
     assert(bg.includes('hash-only navigation') && bg.includes("split('#')[0]"), 'ext: nav to a same-document #hash URL warns the view was not re-validated (#26)');
     assert(bg.includes("replace(/\\r\\n?/g, '\\n')") && bg.includes('ex.text.endsWith(head)'), 'ext: CDP error text is CR-normalized and never duplicates its message line (#27)');
-    assert(bg.includes("trusted (CDP) input reaches only the foreground tab") && bg.includes("runEval(tab.id, 'document.visibilityState')"), 'ext: --trusted refuses on a hidden tab instead of reporting a silent success (#33)');
+    assert(bg.includes("inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(") && bg.includes("inFront(tab, msg, 'target the file input directly without --chooser (works on hidden tabs)'") && bg.includes("runEval(tab.id, 'document.visibilityState')"), 'ext: --trusted and upload --chooser never send input to a hidden page: they run under focus emulation there (#33, P112; test/background.mjs)');
     assert(bg.includes("chrome.tabs.update(tab.id, { active: true })") && bg.includes('chrome.windows.update(tab.windowId, { focused: true })'), 'ext: activate selects the tab, and can focus its window (#33; only when the tab stays hidden: test/background.mjs, P112)');
     // Shadow-piercing target resolution: document.querySelector can't reach
     // open shadow roots (Reddit's faceplate-*, LinkedIn's nested roots) —
@@ -1550,7 +1552,7 @@ try {
     assert(bg.includes("|skel' : ''"), 'ext: skeleton diffs keep their own store (counts churn — mixing shapes would diff noise)');
     // Focus emulation (#18 spike): enabled by 'emulate focus', cleared by
     // unemulate with the rest of the emulation family.
-    assert(bg.includes('setFocusEmulationEnabled') && bg.split('setFocusEmulationEnabled').length === 3, 'ext: emulate focus sets and unemulate clears focus emulation');
+    assert(bg.includes('setFocusEmulationEnabled') && bg.split('setFocusEmulationEnabled').length === 5, 'ext: emulate focus sets and unemulate clears focus emulation, and a trusted step on a hidden tab switches it on and off around itself (inFront: the only other site)');
 
     // The service worker is never executed here (the fake extension plays it;
     // test/background.mjs loads its top level and compiles its page scripts)

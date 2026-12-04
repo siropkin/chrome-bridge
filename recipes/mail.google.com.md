@@ -1,11 +1,11 @@
 # mail.google.com — search: run a query from the search box
 
-- preconditions: logged-in mail.google.com tab. Trusted input refuses a hidden tab. The quiet way first: `emulate mail.google.com focus` (the page counts as in front while no tab is selected and no window raised; measured 2026-12-02 on a test page, Chrome 158 on macOS, not yet re-run on Gmail), then `unemulate mail.google.com` when done. The verified run below used `activate`, which takes the user's tab (and raises Chrome when the tab is still hidden after that): use it only when trusted input is still refused, and give the tab back when the search is done (`activate id:<was>`, the `was` of its answer).
+- preconditions: logged-in mail.google.com tab. The two trusted steps need a page that counts as in front. On a tab that is not, each runs under focus emulation for itself and says so (`⚠ this tab is not in front, so focus emulation was switched on …`); for both in one visit run `emulate mail.google.com focus` first and `unemulate mail.google.com` when done (no tab is selected, no window raised; measured on a test page, Chrome 158 on macOS, not yet re-run on Gmail). Either way Gmail is told the page is seen. The verified run below used `activate`, which takes the user's tab (and raises Chrome when the tab is still hidden after that): use it only when a trusted step answers that the emulation did not bring the page in front, and give the tab back when the search is done (`activate id:<was>`, the `was` of its answer).
 
 ```bash
 # verified 2026-09-30 against chrome-bridge 1.25.2
 node cli.mjs snap mail.google.com                       # textbox "Search mail" @eN, button "Search mail" @eM
-node cli.mjs activate mail.google.com                   # only if `emulate mail.google.com focus` did not do it (see preconditions)
+node cli.mjs activate mail.google.com                   # the verified run's step; not needed when focus emulation does it (see preconditions)
 node cli.mjs fill mail.google.com @eN 'from:me in:anywhere'
 node cli.mjs press mail.google.com Enter @eN --trusted  # hash → #search/…, list re-renders (114 rows in the verified run)
 node cli.mjs click mail.google.com @eM --trusted        # the Search button works too — trusted only

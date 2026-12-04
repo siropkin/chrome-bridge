@@ -783,7 +783,7 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
   assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
 });
 
-const trustedInputSource = source.slice(source.indexOf('async function trustedInput('), source.indexOf('// Key press on the focused element'));
+const trustedInputSource = source.slice(source.indexOf('const LENT_FOCUS ='), source.indexOf('// Key press on the focused element')); // inFront and trustedInput
 const uploadSource = source.slice(source.indexOf('// Files are local paths (the CLI)'), source.indexOf('const shotFallbackQ ='));
 const trustedRouteSource = source.slice(source.indexOf("  if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type))"), source.indexOf("  if (['click', 'fill', 'clear', 'type', 'press', 'hover'].includes(msg.type))"));
 
@@ -793,7 +793,8 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
   const gate = deferred();
   const commands = [];
   const resolutions = [];
-  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0, frame: false, frameChecks: [] };
+  // hidden: the tab is not in front; emulated: focus emulation is on; stuck: the emulation does not bring the page in front; dbg: owners of the debugger session.
+  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0, frame: false, frameChecks: [], hidden: false, emulated: false, stuck: false, dbg: 0 };
   const block = async (stage) => {
     if (pause !== stage) return;
     entered.resolve();
@@ -807,6 +808,10 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
       return { nodeId: 2 };
     }
     if (method === 'Page.setInterceptFileChooserDialog') state.intercept = params.enabled;
+    if (method === 'Emulation.setFocusEmulationEnabled') {
+      assert.ok(state.dbg > 0, 'the emulation is switched with the debugger attached');
+      state.emulated = params.enabled;
+    }
     if (method === 'Input.dispatchMouseEvent') {
       context.chooserWaiters.get(7)?.resolve({ backendNodeId: 3, mode: 'selectSingle' });
     }
@@ -820,6 +825,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
       return await run();
     },
     findTab: async () => ({ id: 7 }), awaitMark: async () => {},
+    attachDbg: async () => { state.dbg++; }, detachDbg: async () => { state.dbg--; },
     // The off-limits frame check (P45): state.frame stands for a page that holds such a frame.
     cloudLink: () => true, FRAME_UNDER_INPUT: 'input', FRAME_UNDER_CHOOSER: 'chooser', offLimitsNow: async () => null,
     refuseOffLimitsFrame: async (tabId, _msg, outcome) => {
@@ -840,7 +846,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
     chrome: { ...context.chrome, debugger: { sendCommand } },
     runEval: async (_tabId, payload) => {
       if (payload === '') return '';
-      if (payload === 'document.visibilityState + "|" + document.hasFocus()') return 'visible|true';
+      if (payload === 'document.visibilityState') return state.hidden && (!state.emulated || state.stuck) ? 'hidden' : 'visible';
       if (payload.startsWith('point:') || payload.startsWith('focus:')) {
         resolutions.push(payload);
         if (payload !== 'point:#from') await block('resolution');
@@ -862,6 +868,95 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
     mutations: () => commands.filter(({ method }) => method.startsWith('Input.') || method === 'DOM.setFileInputFiles' || method === 'Runtime.callFunctionOn'),
   };
 }
+
+// P112: a trusted step on a tab that is not in front.
+const LENT = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
+const focusCalls = (harness) => harness.commands.filter(({ method }) => method === 'Emulation.setFocusEmulationEnabled' || method.startsWith('Input.')).map(({ method, params }) => (method.startsWith('Input.') ? 'input' : 'focus ' + params.enabled));
+
+for (const action of ['click', 'hover', 'drag', 'press', 'type', 'chooser']) {
+  test(`${action} on a tab that is not in front: focus emulation is on before anything is read or sent and off after, and a line beside the answer says so; a tab in front is not touched (P112: it was a refusal)`, async () => {
+    for (const diff of [false, true]) {
+      const hidden = cdpActionHarness({ pause: 'never' });
+      hidden.state.hidden = true;
+      const { runEval } = hidden.context;
+      // Everything the action reads from the page (its aim, the focus, --diff's baseline through observeDiff) comes after the switch.
+      hidden.context.runEval = async (tabId, payload) => {
+        if (payload !== 'document.visibilityState') assert.equal(hidden.state.emulated, true, 'read with the page in front: ' + payload);
+        return runEval(tabId, payload);
+      };
+      const msg = cdpActionMessage(action, diff);
+      const out = await runCdpAction(hidden.context, msg);
+      assert.match(out, action === 'chooser' ? /^uploaded 1 file\(s\) via the file chooser on #target/ : /\(trusted\)/, 'the answer is the one a tab in front gives');
+      const calls = focusCalls(hidden);
+      assert.equal(calls[0], 'focus true');
+      assert.equal(calls.at(-1), 'focus false');
+      assert.ok(calls.slice(1, -1).length && calls.slice(1, -1).every((c) => c === 'input'), 'the input goes out between the two: ' + calls.join());
+      assert.equal(msg._aside, LENT);
+      assert.equal(hidden.state.dbg, 0, 'the debugger share is given back');
+      assert.equal(vm.runInContext('focusLent.size', hidden.context), 0);
+      assertCdpCleanup(hidden);
+
+      const front = cdpActionHarness({ pause: 'never' });
+      const plain = cdpActionMessage(action, diff);
+      await runCdpAction(front.context, plain);
+      assert.ok(!focusCalls(front).some((c) => c.startsWith('focus')), 'a tab in front: no emulation');
+      assert.equal(plain._aside, undefined);
+      assert.equal(front.state.dbg, 0);
+    }
+  });
+}
+
+test('a trusted step that fails on a tab that is not in front still switches the emulation off and still says it was on; a page the emulation does not bring in front is refused with nothing sent (P112)', async () => {
+  // The page holds a frame the cloud link may not touch: the click is refused after aiming.
+  const refused = cdpActionHarness({ pause: 'never' });
+  Object.assign(refused.state, { hidden: true, frame: true });
+  const msg = cdpActionMessage('click', false);
+  await assert.rejects(runCdpAction(refused.context, msg), /holds an off-limits frame/);
+  assert.deepEqual(focusCalls(refused), ['focus true', 'focus false']);
+  assert.equal(msg._aside, LENT, 'the page was told it is seen, whatever came of the click');
+  assert.equal(refused.state.dbg, 0);
+  assert.equal(vm.runInContext('focusLent.size', refused.context), 0);
+  // Emulation on, and the page still reads hidden: twenty reads 50 ms apart, then the refusal names activate and the way without trusted input.
+  for (const [action, or] of [['click', 'drop --trusted (synthetic input works on hidden tabs)'], ['chooser', 'target the file input directly without --chooser (works on hidden tabs)']]) {
+    const stuck = cdpActionHarness({ pause: 'never' });
+    Object.assign(stuck.state, { hidden: true, stuck: true });
+    stuck.context.setTimeout = (fn) => fn();
+    await assert.rejects(runCdpAction(stuck.context, cdpActionMessage(action, false)), (e) => e.message === `tab is hidden, and focus emulation did not make the page count as in front, so trusted input would fire nothing there. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that). Or ${or}`);
+    assert.deepEqual(focusCalls(stuck), ['focus true', 'focus false'], 'nothing was sent to the page');
+    assert.equal(stuck.state.dbg, 0);
+  }
+  // The debugger can't attach (DevTools holds the tab): the error is the attach's, and nothing is left counted.
+  const held = cdpActionHarness({ pause: 'never' });
+  held.state.hidden = true;
+  held.context.attachDbg = async () => { throw new Error('another debugger holds tab 7 (DevTools open?) — close it and retry'); };
+  held.context.detachDbg = async () => assert.fail('a share that was never taken is not given back');
+  const heldMsg = cdpActionMessage('click', false);
+  await assert.rejects(runCdpAction(held.context, heldMsg), /another debugger holds tab 7/);
+  assert.equal(vm.runInContext('focusLent.size', held.context), 0);
+  assert.equal(heldMsg._aside, undefined, 'the emulation was never on');
+});
+
+test('two trusted steps at once on a tab that is not in front share one emulation: the first to finish leaves it on for the other, the last switches it off (P112: a click sent after the switch-off fires nothing and still reads as done)', async () => {
+  const harness = cdpActionHarness({ pause: 'never' });
+  harness.state.hidden = true;
+  const { inFront } = harness.context;
+  const first = deferred(), second = deferred();
+  const a = { type: 'click' }, b = { type: 'press' };
+  const runA = inFront({ id: 7 }, a, 'or', () => first.promise);
+  await new Promise((r) => setTimeout(r, 0));
+  // The page now reads visible: without the count the second command would not know it runs on borrowed focus.
+  const runB = inFront({ id: 7 }, b, 'or', () => second.promise);
+  await new Promise((r) => setTimeout(r, 0));
+  first.resolve('a');
+  assert.equal(await runA, 'a');
+  assert.equal(harness.state.emulated, true, 'the other command is still running: the emulation stays on');
+  second.resolve('b');
+  assert.equal(await runB, 'b');
+  assert.equal(harness.state.emulated, false);
+  assert.deepEqual([a._aside, b._aside], [LENT, LENT], 'both ran under it, both say so');
+  assert.equal(harness.state.dbg, 0);
+  assert.equal(vm.runInContext('focusLent.size', harness.context), 0);
+});
 
 test('trusted type sends a line break as the Enter key, a Windows line ending as one, and says so (P61: as a character it has no key, and "one\\ntwo" arrived as "onetwo")', async () => {
   const typed = async (value) => {
@@ -1999,7 +2094,7 @@ test('activate selects the tab and leaves the window where it is when the page t
   const locked = activateHarness(['hidden']);
   const out = await locked.context.cmdActivate(tab);
   assert.equal(locked.raises().length, 1);
-  assert.match(out.warning, /^tab is still hidden — /);
+  assert.equal(out.warning, "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser work anyway: they run under focus emulation for their one command. For perf or anything else that needs the page in front: emulate <match> focus");
   assert.deepEqual([out.id, out.was, out.raised], [7, 5, true]);
   assert.equal(locked.calls.filter((c) => c === 'read hidden').length, 6 + 18, 'six reads before the raise, eighteen after');
 });
@@ -2357,6 +2452,13 @@ test('links: every link strips caller _fields, tags _link and replies on the rec
   await aside.sockets[0].recv({ id: 1, type: 'measure', urlMatch: 'x', selector: '#a' });
   await aside.sockets[0].recv({ id: 2, type: 'snap', urlMatch: 'x', _aside: 'forged' });
   assert.deepEqual(aside.sockets[0].sent, [{ id: 1, ok: true, result: '[]', warn: ['tab is hidden — …'] }, { id: 2, ok: true, result: '[]' }]);
+  // Beside an error too (P112: a trusted click that failed under lent focus emulation still told the page it was seen).
+  const failed = linksHarness({ handle: (msg) => { if (msg.type === 'click') msg._aside = 'focus emulation was switched on …'; throw new Error('element not found: #a'); } });
+  await failed.flush();
+  await failed.sockets[0].open();
+  await failed.sockets[0].recv({ id: 1, type: 'click', urlMatch: 'x', target: '#a' });
+  await failed.sockets[0].recv({ id: 2, type: 'snap', urlMatch: 'x', _aside: 'forged' });
+  assert.deepEqual(failed.sockets[0].sent.map(({ id, ok, warn }) => ({ id, ok, warn })), [{ id: 1, ok: false, warn: ['focus emulation was switched on …'] }, { id: 2, ok: false, warn: undefined }]);
   // A second link runs at the same time and keeps its own replies.
   h.context.addLink({ id: 'cloud', label: 'cloud', url: 'wss://hub.test/arm', retry: [1000, 30000], dial: async () => 'wss://hub.test/arm' });
   h.context.connect(h.context.links.get('cloud'));

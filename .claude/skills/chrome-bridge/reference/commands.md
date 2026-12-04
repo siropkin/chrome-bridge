@@ -57,7 +57,14 @@ snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"]
 click <match> <@ref|css> [--dbl] [--diff] [--trusted]
                                   click (fails loudly if an overlay covers the
                                   click point); --dbl double-clicks (two click pairs + dblclick);
-                                  --trusted = CDP Input (isTrusted=true — canvas tools accept it)
+                                  --trusted = CDP Input (isTrusted=true — canvas tools accept it).
+                                  On a tab that is not in front, --trusted (here and on drag,
+                                  type, press, hover) runs under focus emulation, switched on
+                                  for that one command and off after it, and a ⚠ line says so:
+                                  no tab or window comes forward, but the page is told it is
+                                  in front and seen (it may mark things read or start
+                                  playing). For several such steps: emulate <match> focus
+                                  before them, unemulate after
 drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                   drag one element onto another — synthetic pointer sequence,
                                   so isTrusted-checking apps (canvas tools) ignore it;
@@ -95,7 +102,10 @@ upload <match> <@ref|css> <file...> [--chooser] [--diff]   set a file input's fi
                                   a file). --chooser targets the button that OPENS the
                                   OS picker — the chooser is intercepted and the files
                                   land on the input the app created for it (the
-                                  Slides-style detached-input pattern; no dialog shown)
+                                  Slides-style detached-input pattern; no dialog shown).
+                                  Its click is trusted input: on a tab that is not in front
+                                  it runs under focus emulation for that one command and
+                                  says so, like click --trusted
 press <match> <key> [@ref|css] [--diff] [--trusted]   key press (Enter/Tab/Escape/Backspace/
                                   Delete/Insert/arrows/Home/End/PageUp/PageDown, or one char —
                                   space = " "; unknown names fail loud) on focused or given
@@ -207,11 +217,12 @@ activate <match>                  make a background tab its window's front tab: 
                                   window. Give it back when the step that needed the tab is
                                   done: activate id:<was> (raised: true says the window came
                                   forward too, and nothing gives that back). Rarely needed:
-                                  for --trusted input, upload --chooser and perf on a hidden
-                                  tab, emulate <match> focus does the job while no tab or
-                                  window comes forward — activate only when that changed
-                                  nothing. Warns when the tab STAYS hidden after it: emulate
-                                  <match> focus is the remedy there too
+                                  --trusted input and upload --chooser bring focus emulation
+                                  with them on a hidden tab, and for perf emulate <match>
+                                  focus does the job, while no tab or window comes forward —
+                                  activate only when that changed nothing. Warns when the tab
+                                  STAYS hidden after it (a locked screen, a sleeping
+                                  display): emulate <match> focus is the remedy there
 note <match> <text>               narrate to the human: text shows in the driven tab's pill + history.
                                   Use sparingly — before a risky/long sequence ("saving the draft,
                                   then verifying the toast"), or to explain a surprising step.
@@ -247,7 +258,9 @@ emulate <match> <w> <h> [mobile] [dsf=N]   CDP device view (no window resize); d
                                   background tab whose page is changing draws only a few frames
                                   a second even so, and perf says it). The page believes
                                   it is seen (read receipts, autoplay) and Chrome's debugging
-                                  bar stays: unemulate when done;
+                                  bar stays: unemulate when done. --trusted input and upload
+                                  --chooser switch it on by themselves for their one command
+                                  when the tab is not in front;
                                   mobile/dsf=N/focus are the only modes
 unemulate <match>                 clear emulation + detach debugger
 resize <match> <w> <h>            resize the window

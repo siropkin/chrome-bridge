@@ -49,7 +49,7 @@ An issue (the new issue page has no file input until a file is picked, so aim `-
 node cli.mjs open https://github.com/<owner>/<repo>/issues/<n>
 node cli.mjs wait id:<tab> --text "Add a comment"
 node cli.mjs snap id:<tab> | grep -i "add files"                   # button "Paste, drop, or click to add files" @eN
-node cli.mjs emulate id:<tab> focus                                # --chooser clicks with trusted input: the page must count as in front
+node cli.mjs emulate id:<tab> focus                                # the page counts as in front for the whole visit (alone, --chooser switches this on for its one command)
 node cli.mjs upload id:<tab> @eN shot.png --chooser
 node cli.mjs wait id:<tab> --js "(() => { const v = document.querySelector('textarea[placeholder=\"Use Markdown to format your comment\"]').value; return /user-attachments\/assets\//.test(v) && !/Uploading/.test(v) && v; })()"
 node cli.mjs fill id:<tab> 'textarea[placeholder="Use Markdown to format your comment"]' ""

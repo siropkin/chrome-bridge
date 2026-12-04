@@ -331,7 +331,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   click <match> <@ref|css> [--dbl] [--diff] [--trusted]
                                     click an element (fails loudly if an overlay covers it);
                                     --dbl double-clicks; --trusted drives CDP Input (isTrusted=true —
-                                    canvas tools accept it; attaches the debugger)
+                                    canvas tools accept it; attaches the debugger). On a tab
+                                    that is not in front, --trusted (here and on drag, type,
+                                    press, hover) runs under focus emulation, switched on for
+                                    that one command and off after it, and a ⚠ line says so:
+                                    no tab or window comes forward, but the page is told it
+                                    is in front and seen (it may mark things read or start
+                                    playing). For several such steps: emulate <match> focus
+                                    before them, unemulate after
   drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                     drag an element onto another (synthetic pointer sequence —
                                     apps that check isTrusted ignore it; --trusted = CDP Input,
@@ -382,7 +389,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     inputs; target the input or an element wrapping it).
                                     --chooser: target the button that OPENS the OS file
                                     picker — it gets intercepted, no dialog shown (for
-                                    apps whose input exists only at pick time)
+                                    apps whose input exists only at pick time). Its click
+                                    is trusted input: on a tab that is not in front it
+                                    runs under focus emulation for that one command and
+                                    says so, like click --trusted
   ask <match> <question>            (experimental) answer from page text with Chrome's
                                     built-in Gemini Nano — local, no cloud tokens
   wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]
@@ -484,13 +494,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     had in front of that window. Give it back when the
                                     step that needed the tab is done: activate id:<was>
                                     (raised: true says the window came forward too, and
-                                    nothing gives that back). Rarely needed: for
-                                    --trusted input, upload --chooser and perf on a hidden
-                                    tab, emulate <match> focus does the job while no tab
-                                    or window comes forward — activate only when that
-                                    changed nothing.
-                                    Warns when the tab STAYS hidden after it: emulate
-                                    <match> focus is the remedy there too
+                                    nothing gives that back). Rarely needed: --trusted
+                                    input and upload --chooser bring focus emulation with
+                                    them on a hidden tab, and for perf emulate <match>
+                                    focus does the job, while no tab or window comes
+                                    forward — activate only when that changed nothing.
+                                    Warns when the tab STAYS hidden after it (a locked
+                                    screen, a sleeping display): emulate <match> focus is
+                                    the remedy there
   note <match> <text>              narrate to the human — shows in the driven tab's pill + history
                                     (use sparingly: before a risky/long sequence, or to explain why)
   watch                            live feed of every bridge command — the terminal twin of the pill;
@@ -526,7 +537,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     changing draws only a few frames a second even so, and
                                     perf says it). The page believes it is seen (read
                                     receipts, autoplay) and Chrome's debugging bar stays:
-                                    unemulate when done
+                                    unemulate when done. --trusted input and upload
+                                    --chooser switch it on by themselves for their one
+                                    command when the tab is not in front
   unemulate <match>                 clear emulation + detach debugger
   resize <match> <w> <h>            resize the window
   health                            server + extension status; ⚠ lines on stderr name any

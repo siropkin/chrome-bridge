@@ -548,11 +548,26 @@ s_focus() {
   echo "chooser file" >"$OUT/pick.txt"
   "${CLI[@]}" open "$FX/$F" --profile "$P1" >/dev/null 2>&1
   [ "$(fget 'document.visibilityState')" = hidden ] && ok "an opened tab is in the background (hidden)" || bad "an opened tab is in the background (visibilityState: $(fget 'document.visibilityState'))"
-  # the three answers a hidden tab gets name the quiet way first, activate second
-  "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1 && bad "trusted click on a hidden tab must fail" || true
-  assert_grep "hidden-tab trusted refusal names emulate focus first, activate second" "$L" '^ERROR: tab is hidden — trusted \(CDP\) input reaches only the foreground tab.* emulate <match> focus.* activate <match>'
-  "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 && bad "chooser upload on a hidden tab must fail" || true
-  assert_grep "hidden-tab chooser refusal names emulate focus first, activate second" "$L" '^ERROR: tab is hidden — upload --chooser .* emulate <match> focus.* activate <match>'
+  # P112: a trusted step on a hidden tab brings focus emulation with it, for
+  # that one command (until 1.36.70 it was refused, and the refusal named
+  # emulate focus). The page's own record is the proof: it became visible,
+  # took the trusted click, and went back to hidden; then the same around the
+  # chooser's file. A ⚠ line beside each answer says what the page was told.
+  "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1 || bad "a trusted click on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
+  assert_grep "a trusted click on a hidden tab says that focus emulation was switched on for it, and what the page was told" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen \(it may mark things read or start playing\), and no tab or window came forward\. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after$'
+  assert_grep "and answers as a tab in front does" "$L" '^clicked #btn \(trusted\)'
+  "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 || bad "a chooser upload on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
+  assert_grep "a chooser upload on a hidden tab says the same" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: '
+  for _ in 1 2 3 4 5 6; do ev=$(fget 'window.__ev.join(" ")'); case "$ev" in *"vis:hidden") break ;; esac; sleep 0.25; done
+  if [ "$ev" = "vis:visible click:true vis:hidden vis:visible file:pick.txt vis:hidden" ]; then
+    ok "a hidden tab takes a trusted click and the chooser, each under focus emulation of its own: visible for the command, hidden again after it"
+  else
+    bad "a trusted click and the chooser on a hidden tab — the page recorded: ${ev:-nothing} (wanted: vis:visible click:true vis:hidden vis:visible file:pick.txt vis:hidden; see out/focus.log)"
+  fi
+  [ "$(fget 'document.visibilityState+"|"+document.hasFocus()')" = 'hidden|false' ] && ok "after them the tab is in the background as before (hidden, no focus)" || bad "after a trusted step the tab is not back in the background ($(fget 'document.visibilityState+"|"+document.hasFocus()'))"
+  # A tab under `emulate <match> focus` is in front already: no ⚠ line there (below).
+  fget 'window.__ev.length = 0; 1' >/dev/null
+  # perf's answer on a hidden tab names the quiet way first, activate second
   "${CLI[@]}" perf "$F" --dur 500 --profile "$P1" >"$L" 2>&1
   if [ -n "$LINUX" ]; then
     assert_grep "perf on a hidden tab names activate (Linux draws a background tab a few times a second, focus emulation or not)" "$L" '^⚠ tab is hidden .*On Linux, .*Run activate <match>, then this command again'
@@ -578,6 +593,7 @@ s_focus() {
   "${CLI[@]}" type "$F" '#t' abc --trusted --profile "$P1" >>"$L" 2>&1
   "${CLI[@]}" drag "$F" '#drag-src' '#drag-dst' --trusted --profile "$P1" >>"$L" 2>&1
   "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >>"$L" 2>&1
+  assert_ngrep "under emulate focus a trusted step switches nothing on by itself (no line about it)" "$L" 'focus emulation was switched on'
   ev=$(fget 'window.__ev.join(" ")')
   if [ "$ev" = "vis:visible click:true key:Enter:true submit:hello key:a:true key:b:true key:c:true drag:true file:pick.txt" ]; then
     ok "a tab that is not in front takes a trusted click, Enter, type, drag and the chooser under focus emulation (each isTrusted, nothing else reached the page)"
@@ -1477,11 +1493,15 @@ s_type() {
 s_trusted() {
   SECTION=trusted
   # #33: CDP input on a hidden tab fires zero page events but used to report
-  # success. The fix refuses loudly and names activate — verify the whole loop.
-  # opens land active:false, so both tabs start hidden behind P1's current tab.
+  # success. The first fix refused it and named activate; since P112 the click
+  # runs under focus emulation of its own and says so (the page's side of it
+  # is read in the `focus` section).
+  # opens land active:false, so the tab starts hidden behind P1's current tab.
   "${CLI[@]}" open "$FX/static.html?x=trusted" --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-hidden.log" 2>&1 && bad "trusted click on a hidden tab must fail" || true
-  assert_grep "hidden-tab trusted refusal names the remedy" "$OUT/trusted-hidden.log" 'tab is hidden.*activate'
+  "${CLI[@]}" click "x=trusted" 'button' --trusted --profile "$P1" >"$OUT/trusted-hidden.log" 2>&1 || bad "a trusted click on a hidden tab runs ($(grep -m1 ERROR "$OUT/trusted-hidden.log" | cut -c1-200))"
+  assert_grep "a trusted click on a hidden tab lands" "$OUT/trusted-hidden.log" 'clicked button \(trusted\)'
+  assert_grep "and says that focus emulation was switched on for it" "$OUT/trusted-hidden.log" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: '
+  "${CLI[@]}" tabs "x=trusted" --profile "$P1" 2>/dev/null | grep -q '"active":true' && bad "the trusted click brought its tab to the front" || ok "and its tab did not come to the front"
   # The one real `activate` of a local run: this is the check of that command.
   # Announced, and the front tab and the front app are given back right after.
   take_window "a few seconds"
@@ -1695,11 +1715,13 @@ s_trusted() {
   "${CLI[@]}" close framefocus --profile "$P1" >/dev/null 2>&1
   # #56: upload --chooser intercepts the pick-time file input (the Slides
   # detached-input pattern) — no OS dialog, files land on the input the app
-  # created at click time. Trusted trigger click → hidden tab refuses first.
+  # created at click time. Its trigger click is trusted: on a hidden tab it
+  # runs under focus emulation of its own and says so (P112: it was refused).
   echo 'chooser one' >"$OUT/chooser1.txt"; echo 'chooser two' >"$OUT/chooser2.txt"
   "${CLI[@]}" open "$FX/chooser.html" --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1 && bad "chooser upload on a hidden tab must refuse" || true
-  assert_grep "hidden-tab chooser refusal names activate" "$OUT/issue56.log" 'tab is hidden.*activate'
+  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1 || bad "a chooser upload on a hidden tab runs ($(grep -m1 ERROR "$OUT/issue56.log" | cut -c1-200))"
+  assert_grep "a chooser upload on a hidden tab reports the file, and that focus emulation was switched on for it" "$OUT/issue56.log" '^⚠ this tab is not in front, so focus emulation was switched on for this one command'
+  assert_grep "and the file is there" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'
   front chooser --profile "$P1"
   "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1
   assert_grep "chooser upload reports the file" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'

@@ -162,7 +162,7 @@ node cli.mjs shot localhost:8082 pr.png --max 0  # full-res screenshot for a PR 
 node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # the same, with a numbered red box around what changed
 ```
 
-It works in the background: reading a page and most actions don't switch your tab or window ([which ones need a page in front](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes)).
+It works in the background: reading a page and most actions don't switch your tab or window ([which ones need a page in front](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes)). A few steps need real key or mouse input, or a file picker. For such a step in a background tab the bridge tells that one page it is in front, with your tab and window left alone, and says so to the agent: the page may then mark what it shows as read, as it would if you had looked at it.
 
 A `snap` shows the page as a short text tree. The agent can limit it to one part of the page or get only what changed since the last snap, and it acts on the `@e` refs instead of guessing pixel coordinates. The tree holds controls and headings, not paragraphs: `snap <match> --text` prints the text a person sees on the page (or on one part of it), 20,000 characters at a time. A dialog that blocks the page, such as a cookie-consent banner, always shows up in it, even when the page is too big to list in full:
 
