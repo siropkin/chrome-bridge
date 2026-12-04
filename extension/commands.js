@@ -105,7 +105,7 @@
     entry('nav', 'Navigate', B, 'nav <match> <url|--back|--forward> [--diff]', { aliases: ['navigate'] }),
     entry('close', 'Navigate', B, 'close <match> [--all]', { destructive: true }),
     entry('snap', 'Observe', B, 'snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]', RO),
-    entry('click', 'Act', B, 'click <match> <@ref|css> [--dbl] [--diff] [--trusted]'),
+    entry('click', 'Act', B, 'click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]'),
     entry('drag', 'Act', B, 'drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]'),
     entry('dialog', 'Act', B, 'dialog <match> accept|dismiss [--text s]'),
     entry('fill', 'Act', B, 'fill <match> <@ref|css> <value> [--diff]', { destructive: true }),
@@ -455,12 +455,14 @@
       // shell calls (click → wait → snap --diff becomes one command).
       case 'click':
       case 'hover': {
-        const rest = takeFlags(args, cmdName === 'click' ? ['--diff', '--dbl', '--trusted'] : ['--diff', '--trusted'], 2, `${cmdName} <match> <@ref|css>${cmdName === 'click' ? ' [--dbl]' : ''} [--diff] [--trusted]`);
+        const rest = takeFlags(args, cmdName === 'click' ? ['--diff', '--dbl', '--right', '--trusted'] : ['--diff', '--trusted'], 2, `${cmdName} <match> <@ref|css>${cmdName === 'click' ? ' [--dbl|--right]' : ''} [--diff] [--trusted]`);
+        if (args.includes('--dbl') && args.includes('--right')) fail('usage: click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted] (--dbl or --right, not both)');
         return out({
           type: cmdName,
           urlMatch: rest[0],
           target: rest[1],
           ...(cmdName === 'click' && args.includes('--dbl') ? { dbl: true } : {}),
+          ...(cmdName === 'click' && args.includes('--right') ? { right: true } : {}),
           ...(args.includes('--diff') ? { diff: true } : {}),
           ...(args.includes('--trusted') ? { trusted: true } : {}),
         });
@@ -997,7 +999,7 @@
     extreload: () => 'extreload',
     snap: (m) =>
       `snap ${shellq(m.urlMatch)}${m.scope ? ' ' + shellq(m.scope) : ''}${m.href ? ' --href' : ''}${m.skeleton ? ' --skeleton' : ''}${m.nofold ? ' --no-fold' : ''}${m.find ? ' --find ' + shellq(m.find) : ''}${m.plain ? ' --text' + (Number.isInteger(m.from) && m.from > 0 ? ' --from ' + m.from : '') : ''}${D(m)}`,
-    click: (m) => `click ${shellq(m.urlMatch)} ${shellq(m.target)}${m.dbl ? ' --dbl' : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
+    click: (m) => `click ${shellq(m.urlMatch)} ${shellq(m.target)}${m.dbl ? ' --dbl' : m.right ? ' --right' : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     drag: (m) => `drag ${shellq(m.urlMatch)} ${shellq(m.from)} ${shellq(m.to)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     // A prompt answer can be a password, one-time code, or recovery token. It
     // must not be retained in a replay export any more than text typed into a

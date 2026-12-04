@@ -85,6 +85,9 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('nav m --forward --diff')).msg), json({ type: 'navigate', urlMatch: 'm', history: 'forward', diff: true }));
   await assert.rejects(() => parse('nav m --back --forward'), /^Error: usage: nav <match> <url\|--back\|--forward> \[--diff\]$/);
   await assert.rejects(() => parse('nav m https://a.test --back'), /^Error: unexpected extra argument 'https:\/\/a\.test' — usage: nav <match> <url\|--back\|--forward> \[--diff\]$/);
+  assert.equal(json((await parse('click m @e3 --right --trusted')).msg), json({ type: 'click', urlMatch: 'm', target: '@e3', right: true, trusted: true }));
+  await assert.rejects(() => parse('click m @e3 --right --dbl'), /--dbl or --right, not both/);
+  await assert.rejects(() => parse('hover m @e3 --right'), /^Error: unknown flag --right/);
   assert.equal(json((await parse('emulate m dark')).msg), json({ type: 'emulate', urlMatch: 'm', scheme: 'dark' }));
   assert.equal(json((await parse('emulate m offline')).msg), json({ type: 'emulate', urlMatch: 'm', network: 'offline' }));
   assert.equal(json((await parse('emulate m geo 38.7223 -9.1393')).msg), json({ type: 'emulate', urlMatch: 'm', geo: [38.7223, -9.1393] }));
@@ -492,7 +495,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
-    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
+    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
   const covered = new Set();
   for (const line of lines) {

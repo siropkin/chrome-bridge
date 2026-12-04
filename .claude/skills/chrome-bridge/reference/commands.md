@@ -58,9 +58,12 @@ snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"]
                                   a visible modal (dialog/aria-modal) swallowed by any cut is
                                   appended as '(modal layer past the cut …)' and echoed to
                                   stderr; names over 60 chars are cut mid-name (tail kept)
-click <match> <@ref|css> [--dbl] [--diff] [--trusted]
+click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]
                                   click (fails loudly if an overlay covers the
                                   click point); --dbl double-clicks (two click pairs + dblclick);
+                                  --right right-clicks (contextmenu; with --trusted a real
+                                  one: Chrome's own menu is kept closed, and the answer says
+                                  whether the page took it);
                                   --trusted = CDP Input (isTrusted=true — canvas tools accept it).
                                   On a tab that is not in front, --trusted (here and on drag,
                                   type, press, hover) runs under focus emulation, switched on

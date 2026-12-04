@@ -653,6 +653,18 @@ s_focus() {
   "${CLI[@]}" unemulate "$F" --profile "$P1" >/dev/null 2>&1
   [ "$(fget 'document.visibilityState')" = hidden ] && ok "unemulate gives the tab back to the background" || bad "unemulate gives the tab back to the background (visibilityState: $(fget 'document.visibilityState'))"
   "${CLI[@]}" close "$F" --profile "$P1" >/dev/null 2>&1
+  # backlog 26: a right click, made up and real, on a hidden tab
+  local RC="rightclick.html?x=focus"
+  "${CLI[@]}" open "$FX/$RC" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$RC" '#file' --right --profile "$P1" >"$L" 2>&1
+  assert_grep "click --right: the answer says right" "$L" '^clicked #file \(right\)$'
+  "${CLI[@]}" click "$RC" '#file' --right --trusted --profile "$P1" >>"$L" 2>&1
+  assert_grep "click --right --trusted where the page has a menu: the page took it" "$L" '^clicked #file \(trusted, right\) — the page took the right click'
+  "${CLI[@]}" click "$RC" '#plain' --right --trusted --profile "$P1" >>"$L" 2>&1
+  assert_grep "click --right --trusted where the page has none: Chrome's own menu kept closed" "$L" "^clicked #plain \\(trusted, right\\) — the page has no menu of its own there: Chrome's own menu was kept closed"
+  rc=$("${CLI[@]}" eval "$RC" 'window.__rc.join(" ")' --profile "$P1" 2>/dev/null)
+  [ "$rc" = "menu:false menu:true none:true" ] && ok "the page got each right click untouched, the real ones as real" || bad "right clicks as the page got them: ${rc:-nothing} (want: menu:false menu:true none:true)"
+  "${CLI[@]}" close "$RC" --profile "$P1" >/dev/null 2>&1
   # backlog 14: a list that loads as it is scrolled, in a hidden tab. A plain
   # scroll there says once that the page may hold loading back; scroll --until
   # gets to row 437 in one command, under focus emulation of its own.

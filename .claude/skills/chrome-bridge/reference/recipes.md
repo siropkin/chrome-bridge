@@ -247,6 +247,7 @@ Permanent errors (missing tab IDs, restricted pages, human reclaim) must stop a 
 
 ## Gotchas
 
+- Right click: `click <match> <element> --right` sends the page a right click (contextmenu); an app that checks for real input needs `--right --trusted`. A real right click where the page has no menu of its own would open Chrome's menu on the person's screen: the bridge keeps that closed and says so.
 - Back and forward: `nav <match> --back` / `--forward` go through the tab's own history, as its Back button; the answer names the page it came to. `eval … history.back()` does the same and says nothing about where it went.
 - Raw HTTP to the server (`POST /cmd`, `/log`) must be signed with the user's local key or it gets `401`. In Node, use `bridgeFetch` from `<repo>/localauth.mjs`; it reads the key itself and refuses a server that can't prove it holds the same key. Give it `http://127.0.0.1:<port>`: it dials no other host, and refuses `localhost`. Prefer the CLI.
 - The extension proves itself on `/ws` with the same key, which it reads through a Chrome native messaging helper (`com.siropkin.chrome_bridge`) that the server registers at start: in each installed Chromium browser's folder and in the `--user-data-dir` of running Chromes (a Chrome you launch with its own `--user-data-dir` after the server is found when its extension first asks). The popup names a failure in plain words with a **Copy fix prompt**; `health` names the cause. A server that can't prove the key gets nothing from the extension.

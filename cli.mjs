@@ -348,10 +348,13 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     values not; no refs, no debugger on any site; a long page
                                     comes 20,000 chars at a time and the last line names the
                                     next call (--from N); takes [css|@ref] and --from only
-  click <match> <@ref|css> [--dbl] [--diff] [--trusted]
+  click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]
                                     click an element (fails loudly if an overlay covers it);
-                                    --dbl double-clicks; --trusted drives CDP Input (isTrusted=true —
-                                    canvas tools accept it; attaches the debugger). On a tab
+                                    --dbl double-clicks; --right right-clicks (with --trusted
+                                    a real one: Chrome's own menu is kept closed, and the
+                                    answer says whether the page took it); --trusted drives
+                                    CDP Input (isTrusted=true — canvas tools accept it;
+                                    attaches the debugger). On a tab
                                     that is not in front, --trusted (here and on drag, type,
                                     press, hover) runs under focus emulation, switched on for
                                     that one command and off after it, and a ⚠ line says so:

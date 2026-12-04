@@ -4148,14 +4148,14 @@ const EFFECT_SRC = `
   };
 `;
 
-const clickSrc = (target, dbl) => `(async () => {
+const clickSrc = (target, dbl, right) => `(async () => {
   ${DEEPQ}
   ${FRAME_SRC}
   ${MODAL_FUNCS}
   // dblNote as a string: spliced in bare, the answer read sel (double) — a
   // call — and every synthetic double-click threw 'double is not defined'
   // AFTER it had clicked twice.
-  const sel = ${JSON.stringify(target)}, dblNote = ${JSON.stringify(dbl ? ' (double)' : '')};
+  const sel = ${JSON.stringify(target)}, dblNote = ${JSON.stringify(dbl ? ' (double)' : right ? ' (right)' : '')};
   const el = mustQuery(sel);
   ${FILE_INPUT_GUARD}
   const { at, cx, cy, x: covX, y: covY } = aim(el, sel);
@@ -4199,7 +4199,7 @@ const clickSrc = (target, dbl) => `(async () => {
   const gone = () => { navigating = true; unarm(); };
   addEventListener('pagehide', gone, { once: true });
   nav?.addEventListener('navigate', started);
-  const o = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: 0 };
+  const o = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, button: ${right ? '2, buttons: 2' : '0'} };
   const pair = (detail) => {
     el.dispatchEvent(new PointerEvent('pointerover', o));
     el.dispatchEvent(new PointerEvent('pointerdown', o));
@@ -4208,7 +4208,8 @@ const clickSrc = (target, dbl) => `(async () => {
     el.dispatchEvent(new PointerEvent('pointerup', o));
     el.dispatchEvent(new MouseEvent('mouseup', o));
     if (detail === 1) shownAtClick = shown();
-    el.dispatchEvent(new MouseEvent('click', { ...o, detail })); // detail 2 = the second half of a double-click
+    // A right click ends in contextmenu, not click (backlog 26).
+    el.dispatchEvent(new MouseEvent(${right ? "'contextmenu'" : "'click'"}, { ...o, detail })); // detail 2 = the second half of a double-click
   };
   pair(1);
   ${dbl ? `pair(2);
@@ -5360,10 +5361,30 @@ async function cdpKeyEvent(tabId, keyIn) {
   await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchKeyEvent', { ...base, type: 'keyUp' });
 }
 
-async function cdpMouseClick(tabId, x, y, dbl) {
+// Window-level, bubble phase, added last: every handler of the page runs first
+// and sees the event untouched; one that opened its own menu has prevented it.
+// Same-origin frames too: the event fires in the frame the point is in.
+const RIGHT_GUARD_SRC = `(() => {
+  const wins = [window];
+  for (const f of document.querySelectorAll('iframe,frame')) { try { if (f.contentDocument) wins.push(f.contentWindow); } catch {} }
+  const k = '__bridgeRightClick';
+  const fn = (e) => { window[k].took = e.defaultPrevented ? 'page' : 'kept'; if (!e.defaultPrevented) e.preventDefault(); };
+  window[k] = { took: 'none', wins, fn };
+  for (const w of wins) w.addEventListener('contextmenu', fn);
+  return true;
+})()`;
+const RIGHT_READ_SRC = `(() => {
+  const g = window.__bridgeRightClick;
+  if (!g) return null;
+  for (const w of g.wins) { try { w.removeEventListener('contextmenu', g.fn); } catch {} }
+  delete window.__bridgeRightClick;
+  return g.took;
+})()`;
+
+async function cdpMouseClick(tabId, x, y, dbl, button = 'left') {
   const pair = async (count) => {
-    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: count });
-    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: count });
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons: button === 'right' ? 2 : 1, clickCount: count });
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, buttons: 0, clickCount: count });
   };
   await pair(1);
   if (dbl) await pair(2);
@@ -5609,8 +5630,19 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         p = await aimedStill(p, (again) => point(msg.target, true, false, again)); // throws when the page keeps moving
         await noFrame();
         beforeDispatch();
-        await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl);
-        res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : ''})`;
+        // A real right click where the page has no menu of its own opens
+        // Chrome's: a menu on the person's screen. A listener that runs after
+        // the page's keeps it closed and says which it was (backlog 26).
+        if (msg.right) await runEval(tab.id, RIGHT_GUARD_SRC).catch(() => {});
+        await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl, msg.right ? 'right' : 'left');
+        res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})`;
+        if (msg.right) {
+          const took = await runEval(tab.id, RIGHT_READ_SRC).catch(() => null);
+          res +=
+            took === 'page' ? ' — the page took the right click (its own menu or action): snap to see it'
+            : took === 'kept' ? " — the page has no menu of its own there: Chrome's own menu was kept closed"
+            : " — the right click reached no part of this page the bridge can watch (a frame from another website?): if Chrome's own menu opened, press <match> Escape --trusted";
+        }
         // A failed check is not "no modal opened": say so and leave a trace
         // (a stress run once missed this note and nothing showed why).
         res += await runEval(tab.id, modalNoteSrc(m0)).catch((e) => {
@@ -8593,7 +8625,7 @@ async function handle(msg) {
   if (['click', 'fill', 'clear', 'type', 'press', 'hover'].includes(msg.type)) {
     const tab = await findTab(msg);
     const src =
-      msg.type === 'click' ? clickSrc(msg.target, msg.dbl) :
+      msg.type === 'click' ? clickSrc(msg.target, msg.dbl, msg.right) :
       msg.type === 'fill' ? fillSrc(msg.target, msg.value) :
       msg.type === 'clear' ? clearSrc(msg.target) :
       msg.type === 'type' ? typeSrc(msg.target, msg.value) :
@@ -8604,7 +8636,7 @@ async function handle(msg) {
     // the way the scripting-world path does, so --diff reads the new page.
     const landed = (e) => {
       if (!e?.navigated || (msg.type !== 'click' && msg.type !== 'press')) throw e;
-      return (msg.type === 'click' ? `clicked ${msg.target}${msg.dbl ? ' (double)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
+      return (msg.type === 'click' ? `clicked ${msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
     const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above)') : r);
     return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then(once, landed));

@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress right click</title>
+</head>
+<body>
+  <h1>Right click</h1>
+  <ul><li id="file" tabindex="0">report.txt</li></ul>
+  <p id="plain">No menu of the page's own here.</p>
+  <div id="menu" role="menu" hidden><button role="menuitem">Rename</button></div>
+  <script>
+    // backlog 26: the file has a menu of the page's own; the paragraph has none.
+    // The document's listener sees the event as the page gets it: the bridge's
+    // guard (it keeps Chrome's own menu closed) must run after it.
+    window.__rc = [];
+    document.getElementById('file').addEventListener('contextmenu', (e) => { e.preventDefault(); window.__rc.push('menu:' + e.isTrusted); document.getElementById('menu').hidden = false; });
+    document.addEventListener('contextmenu', (e) => { if (!e.defaultPrevented) window.__rc.push('none:' + e.isTrusted); });
+  </script>
+</body>
+</html>

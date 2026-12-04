@@ -5258,3 +5258,36 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
   assert.equal(cloud.url, undefined);
   assert.equal(cloud.note, 'went to 10.0.0.1 — on this computer');
 });
+
+test('click --right --trusted: a right mouse button goes out between a guard and its read, and the answer says whether the page took it or Chrome\'s own menu was kept closed (backlog 26)', async () => {
+  for (const [took, said] of [['page', /\(trusted, right\) — the page took the right click \(its own menu or action\): snap to see it$/], ['kept', /\(trusted, right\) — the page has no menu of its own there: Chrome's own menu was kept closed$/], ['none', /a frame from another website\?\): if Chrome's own menu opened, press <match> Escape --trusted$/]]) {
+    const h = cdpActionHarness({ pause: 'never' });
+    const order = [];
+    const { runEval } = h.context;
+    Object.assign(h.context, {
+      RIGHT_GUARD_SRC: 'guard', RIGHT_READ_SRC: 'read',
+      cdpMouseClick: async (_tabId, _x, _y, dbl, button) => order.push('mouse ' + button + (dbl ? ' dbl' : '')),
+      runEval: async (tabId, payload) => (payload === 'guard' ? (order.push('guard'), true) : payload === 'read' ? (order.push('read'), took) : runEval(tabId, payload)),
+    });
+    const out = await runCdpAction(h.context, { ...cdpActionMessage('click', false), right: true });
+    assert.match(out, said);
+    assert.deepEqual(order, ['guard', 'mouse right', 'read']);
+  }
+  const left = cdpActionHarness({ pause: 'never' });
+  const order = [];
+  left.context.cdpMouseClick = async (_tabId, _x, _y, _dbl, button = 'left') => order.push(button);
+  assert.match(await runCdpAction(left.context, cdpActionMessage('click', false)), /\(trusted\)$/);
+  assert.deepEqual(order, ['left'], 'a plain click: no guard, no read');
+});
+
+test('click --right without --trusted: the page gets button 2 and contextmenu, never click, and the answer says right (backlog 26)', () => {
+  const worker = loadWorker();
+  const right = vm.runInContext('clickSrc("#a", false, true)', worker);
+  assert.match(right, /button: 2, buttons: 2 \}/);
+  assert.match(right, /new MouseEvent\('contextmenu', \{ \.\.\.o, detail \}\)/);
+  assert.doesNotMatch(right, /el\.dispatchEvent\(new MouseEvent\('click'/);
+  assert.match(right, /dblNote = " \(right\)"/);
+  const plain = vm.runInContext('clickSrc("#a", false)', worker);
+  assert.match(plain, /button: 0 \}/);
+  assert.match(plain, /new MouseEvent\('click', \{ \.\.\.o, detail \}\)/);
+});
