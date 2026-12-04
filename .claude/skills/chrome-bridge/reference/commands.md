@@ -283,6 +283,9 @@ history [match] [-n N] [--batch out]
                                   VERBATIM — a token inside the JS lands in the export, so never
                                   embed secrets in eval; use fetch/env reads instead)
 swlogs                            service-worker console tail (errors/warnings)
+downloads                         the 5 newest files in the downloads folder, newest first, with
+                                  their full paths (where a click's download went; the command
+                                  line only; BRIDGE_DOWNLOADS=<folder> when Chrome saves elsewhere)
 cookies <match> [name]            the tab's cookies: name, domain, path, HttpOnly, Secure,
                                   SameSite, expiry; values cut, and hidden where scripts cannot
                                   read them — [name] prints that one whole (the command line only)

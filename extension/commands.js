@@ -136,6 +136,7 @@
     entry('history', 'Local admin', L, 'history [match] [-n N] [--batch out]', { readOnly: true, diskBound: '--batch' }),
     entry('swlogs', 'Local admin', L, 'swlogs', RO),
     entry('clipboard', 'Local admin', L, 'clipboard', RO),
+    entry('downloads', 'Local admin', L, 'downloads', RO),
     entry('cookies', 'Network & data', L, 'cookies <match> [name]', RO),
     entry('extreload', 'Local admin', L, 'extreload'),
     entry('emulate', 'Navigate', B, 'emulate <match> <w> <h> [mobile] [dsf=N]'),

@@ -579,6 +579,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     but single-line eval code is kept VERBATIM: a secret inside
                                     the JS lands in the export, so don't embed any)
   swlogs                            service-worker console tail (errors/warnings)
+  downloads                         the 5 newest files in the downloads folder, newest first, with
+                                    their full paths (where a click's download went; the command
+                                    line only; BRIDGE_DOWNLOADS=<folder> when Chrome saves elsewhere)
   cookies <match> [name]            the tab's cookies: name, domain, path, HttpOnly, Secure,
                                     SameSite, expiry; values cut, and hidden where scripts cannot
                                     read them — [name] prints that one whole (the command line only)
@@ -1240,6 +1243,32 @@ async function runCommand(cmdName, args) {
       if (!args[0] || args.length > 2) fail('usage: cookies <match> [name]');
       print(await cmd({ type: 'cookies', urlMatch: args[0], ...(args.length > 1 ? { name: args[1] } : {}) }));
       break;
+
+    // Where a download went (backlog 24): the newest files in the folder Chrome
+    // saves to, with their full paths. Read from disk, so no extension
+    // permission; Chrome's own folder setting is not readable from here, so
+    // BRIDGE_DOWNLOADS names another one. The command line only.
+    case 'downloads': {
+      if (args.length) fail('usage: downloads');
+      const dir = process.env.BRIDGE_DOWNLOADS || join(homedir(), 'Downloads');
+      let names;
+      try {
+        names = fs.readdirSync(dir);
+      } catch {
+        fail(`cannot read ${dir} — if Chrome saves elsewhere (chrome://settings/downloads shows where), name that folder: BRIDGE_DOWNLOADS=<folder> node ${SELF} downloads`);
+      }
+      const now = Date.now();
+      const rows = names
+        .filter((n) => !n.startsWith('.'))
+        .map((n) => { try { return { p: join(dir, n), st: fs.statSync(join(dir, n)) }; } catch { return null; } })
+        .filter((r) => r?.st.isFile())
+        .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
+        .slice(0, 5);
+      if (!rows.length) { print(`no files in ${dir}`); break; }
+      const ago = (ms) => (ms < 90e3 ? `${Math.round(ms / 1e3)} s ago` : ms < 90 * 60e3 ? `${Math.round(ms / 60e3)} min ago` : new Date(now - ms).toISOString().slice(0, 16).replace('T', ' '));
+      print(rows.map(({ p, st }) => `${p} · ${Math.max(1, Math.round(st.size / 1024))} KB · ${ago(now - st.mtimeMs)}${p.endsWith('.crdownload') ? ' · still downloading: run downloads again' : ''}`).join('\n'));
+      break;
+    }
 
     case 'clipboard':
       if (args.length) fail('usage: clipboard');

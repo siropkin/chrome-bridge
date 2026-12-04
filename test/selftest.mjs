@@ -586,6 +586,17 @@ try {
   assert(cookiesOne.status === 0 && cookiesOne.stdout.includes('"type":"cookies"') && cookiesOne.stdout.includes('"name":"sid"'), 'cli cookies <match> <name> asks for that cookie', cookiesOne.stdout + cookiesOne.stderr);
   const cookiesBad = await cli('cookies');
   assert(cookiesBad.status !== 0 && cookiesBad.stderr.includes('usage: cookies <match> [name]'), 'cli cookies needs a <match>', cookiesBad.stdout + cookiesBad.stderr);
+  // downloads (backlog 24): the newest files of the folder, newest first, full paths.
+  const dlDir = fs.mkdtempSync(join(tmpdir(), 'bridge-dl-'));
+  fs.writeFileSync(join(dlDir, 'old.txt'), 'a');
+  fs.utimesSync(join(dlDir, 'old.txt'), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
+  fs.writeFileSync(join(dlDir, 'report.csv.crdownload'), 'b');
+  const dl = await cliRaw(['downloads'], null, { BRIDGE_DOWNLOADS: dlDir });
+  const dlLines = dl.stdout.trim().split('\n');
+  assert(dl.status === 0 && dlLines.length === 2 && dlLines[0].startsWith(join(dlDir, 'report.csv.crdownload') + ' · ') && dlLines[0].endsWith('still downloading: run downloads again') && dlLines[1].startsWith(join(dlDir, 'old.txt')), 'cli downloads lists the newest file first, full paths, and says one is still coming', dl.stdout + dl.stderr);
+  const dlNone = await cliRaw(['downloads'], null, { BRIDGE_DOWNLOADS: join(dlDir, 'nope') });
+  assert(dlNone.status !== 0 && dlNone.stderr.includes('BRIDGE_DOWNLOADS=<folder>'), 'cli downloads names the way when the folder cannot be read', dlNone.stdout + dlNone.stderr);
+  fs.rmSync(dlDir, { recursive: true, force: true });
   // clipboard (backlog 25): the OS clipboard as text, the command line only.
   const clip = await cliRaw(['clipboard'], null, { BRIDGE_CLIPBOARD: 'ORDER-42' });
   assert(clip.status === 0 && clip.stdout === 'ORDER-42\n', 'cli clipboard prints the clipboard', clip.stdout + clip.stderr);
@@ -1312,7 +1323,7 @@ try {
     );
     // CLI-local commands (no wire type), the nav→navigate alias, and probe
     // (a server-internal routing query — no CLI surface).
-    const CLI_LOCAL = ['batch', 'health', 'start', 'stop', 'update', 'uninstall', 'watch', 'history', 'profiles', 'probe', 'clipboard'];
+    const CLI_LOCAL = ['batch', 'health', 'start', 'stop', 'update', 'uninstall', 'watch', 'history', 'profiles', 'probe', 'clipboard', 'downloads'];
     const usageWire = new Set([...usageCmds].filter((c) => !CLI_LOCAL.includes(c)).map((c) => (c === 'nav' ? 'navigate' : c)));
     assert(
       [...usageWire].sort().join() === [...handleTypes].filter((t) => t !== 'ping' && t !== 'probe').sort().join(),
