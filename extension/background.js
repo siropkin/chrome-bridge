@@ -2419,6 +2419,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   cdpRefs.delete(tabId); // debugger auto-detaches on close
   cdpQ.delete(tabId);
   emulatedTabs.delete(tabId);
+  emulatedNet.delete(tabId);
   emulatedDsf.delete(tabId); // the pin died with the tab (declared below — listeners run post-eval)
   shotBaselines.delete(tabId); // full-png baselines must not outlive their tab
   saidOnce.delete(tabId);
@@ -2460,6 +2461,7 @@ function remapTabId(newTabId, oldTabId) {
   for (const was of oldIdsOf(oldTabId)) tabAlias.set(was, newTabId); // replaced twice: every old id names the tab
   tabAlias.set(oldTabId, newTabId);
   tabAlias.delete(newTabId); // a tab's own id is never one of its old ones
+  emulatedNet.delete(oldTabId);
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
@@ -2719,6 +2721,7 @@ chrome.debugger.onDetach.addListener((src) => {
   // keeps reading a pin that no longer applies (stale after an infobar cancel
   // or a foreign-DevTools detach). Memory-only, so no hydration catch-up
   // below: nothing of it is restored from storage.session.
+  emulatedNet.delete(src.tabId);
   emulatedDsf.delete(src.tabId);
   // Fired during the hydration window (often the very event that woke the
   // SW): the delete hit the still-empty map, and hydration then resurrects
@@ -2971,7 +2974,17 @@ const ready = (async () => {
 })();
 
 
-async function setEmulation(tabId, { width, height, mobile, focus, dsf }) {
+// What `emulate <match> offline|slow` sends (slow = DevTools' "3G" preset:
+// 2 s per request, 50 kB/s each way). Kept per tab: a net capture ends with
+// Network.disable, which drops the conditions, and puts them back from here.
+const NETWORK_MODES = {
+  offline: { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+  slow: { offline: false, latency: 2000, downloadThroughput: 50000, uploadThroughput: 50000 },
+  online: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
+};
+const emulatedNet = new Map(); // tabId -> NETWORK_MODES entry in effect
+
+async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, network, geo }) {
   // The emulation share in cdpRefs is owned by emulatedTabs membership, not by
   // each call — re-emulating a tab (resize the device) must not take a second
   // share, or N emulates + one unemulate would leave the debugger attached and
@@ -3001,6 +3014,29 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf }) {
       // changing draws 1 to 4 frames a second: perf says so (PERF_LINUX_BG).
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
       return;
+    }
+    if (scheme) {
+      // prefers-color-scheme for this tab only (backlog 22): the computer's
+      // own setting and the person's other tabs stay as they are.
+      await chrome.debugger.sendCommand({ tabId }, 'Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      return;
+    }
+    if (network) {
+      await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', NETWORK_MODES[network]);
+      if (network === 'online') emulatedNet.delete(tabId);
+      else emulatedNet.set(tabId, NETWORK_MODES[network]);
+      return;
+    }
+    if (geo) {
+      // The page still has to be allowed to ask: the grant is the debugger's
+      // own and ends with it (unemulate). A Chrome that refuses the grant
+      // leaves the question to the person; the answer says so.
+      const origin = await chrome.tabs.get(tabId).then((t) => new URL(t.url).origin).catch(() => null);
+      let granted = false;
+      if (origin && /^https?:/.test(origin))
+        granted = await chrome.debugger.sendCommand({ tabId }, 'Browser.grantPermissions', { origin, permissions: ['geolocation'] }).then(() => true, () => false);
+      await chrome.debugger.sendCommand({ tabId }, 'Emulation.setGeolocationOverride', { latitude: geo[0], longitude: geo[1], accuracy: 10 });
+      return { granted };
     }
     await chrome.debugger.sendCommand(
       { tabId },
@@ -3053,6 +3089,9 @@ async function clearEmulation(tabId) {
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setTouchEmulationEnabled', { enabled: false });
     await chrome.debugger.sendCommand({ tabId }, 'Network.setUserAgentOverride', { userAgent: '' });
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: false });
+    await chrome.debugger.sendCommand({ tabId }, 'Emulation.setEmulatedMedia', { features: [] });
+    await chrome.debugger.sendCommand({ tabId }, 'Emulation.clearGeolocationOverride');
+    if (emulatedNet.delete(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', NETWORK_MODES.online);
     logLine('emulation cleared ' + tabId);
   } catch (e) {
     logLine('emulation clear ' + tabId + ' FAILED: ' + String(e).slice(0, 80));
@@ -3217,6 +3256,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
         }
     }
     await chrome.debugger.sendCommand({ tabId }, 'Network.disable').catch(() => {});
+    if (emulatedNet.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', emulatedNet.get(tabId)).catch(() => {});
   } finally {
     netCollectors.delete(tabId);
     await detachDbg(tabId);
@@ -8618,7 +8658,22 @@ async function handle(msg) {
 
   if (msg.type === 'emulate') {
     const tab = await findTab(msg);
-    await withCdp(tab.id, () => setEmulation(tab.id, msg));
+    const set = await withCdp(tab.id, () => setEmulation(tab.id, msg));
+    if (msg.scheme) return { id: tab.id, scheme: msg.scheme };
+    if (msg.network)
+      return {
+        id: tab.id,
+        network: msg.network,
+        ...(msg.network !== 'online' ? { note: `the page notices on its next request (a reload, or the page's own refresh): emulate <match> online puts the tab back` } : {}),
+      };
+    if (msg.geo)
+      return {
+        id: tab.id,
+        geo: msg.geo,
+        note: set?.granted
+          ? 'the page may read this location now, without a question; the permission ends with unemulate'
+          : "Chrome did not let the bridge allow location here: when the page asks, Chrome shows its question, which only a person can answer (Allow); the page then gets this location, not the real one",
+      };
     return {
       id: tab.id,
       // dsf echoes the factor actually pinned (mobile alone = 2, plain = 1).

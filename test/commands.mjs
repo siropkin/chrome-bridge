@@ -81,6 +81,13 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
   await assert.rejects(() => parse('emulate m 390 844 dsf=9'), /dsf must be 0\.1–4/);
+  assert.equal(json((await parse('emulate m dark')).msg), json({ type: 'emulate', urlMatch: 'm', scheme: 'dark' }));
+  assert.equal(json((await parse('emulate m offline')).msg), json({ type: 'emulate', urlMatch: 'm', network: 'offline' }));
+  assert.equal(json((await parse('emulate m geo 38.7223 -9.1393')).msg), json({ type: 'emulate', urlMatch: 'm', geo: [38.7223, -9.1393] }));
+  await assert.rejects(() => parse('emulate m geo 38.7'), /^Error: usage: emulate <match> geo <latitude> <longitude>/);
+  await assert.rejects(() => parse('emulate m geo 91 0'), /^Error: usage: emulate <match> geo/);
+  await assert.rejects(() => parse('emulate m dark mobile'), /^Error: usage: emulate <match> dark$/);
+  await assert.rejects(() => parse('emulate m sepia'), /\| emulate <match> focus\|dark\|light\|offline\|slow\|online \| emulate <match> geo <lat> <lon>$/);
 });
 
 test('snap --text: its own strict form, and nothing beside it is dropped without a word', async () => {
@@ -481,7 +488,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
-    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'unemulate gh', 'resize gh 1200 800',
+    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
   const covered = new Set();
   for (const line of lines) {

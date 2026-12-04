@@ -76,7 +76,7 @@
     release: 'Hand a tab back to you',
     activate: 'Bring a tab to the front',
     note: 'Show you a note in a tab',
-    emulate: 'Act as a phone or another screen size',
+    emulate: 'Act as a phone, dark mode, offline or another place',
     unemulate: 'Stop acting as another device',
     resize: 'Resize the window',
   };
@@ -578,7 +578,18 @@
           if (!args[0] || args.length !== 2) fail('usage: emulate <match> focus');
           return out({ type: 'emulate', urlMatch: args[0], focus: true });
         }
-        const usage = `usage: ${cmdName} <match> <w> <h>${cmdName === 'emulate' ? ' [mobile] [dsf=N] | emulate <match> focus' : ''}`;
+        // Words for what a page reads from the browser (backlog 22, 29, 30):
+        // the colour scheme, the network, the location — for this tab only.
+        if (cmdName === 'emulate' && ['dark', 'light', 'offline', 'slow', 'online'].includes(args[1])) {
+          if (!args[0] || args.length !== 2) fail(`usage: emulate <match> ${args[1]}`);
+          return out({ type: 'emulate', urlMatch: args[0], ...(args[1] === 'dark' || args[1] === 'light' ? { scheme: args[1] } : { network: args[1] }) });
+        }
+        if (cmdName === 'emulate' && args[1] === 'geo') {
+          const [lat, lon] = [Number(args[2]), Number(args[3])];
+          if (!args[0] || args.length !== 4 || !(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180) || !/\d/.test(args[2]) || !/\d/.test(args[3])) fail('usage: emulate <match> geo <latitude> <longitude> (numbers, e.g. 38.7223 -9.1393)');
+          return out({ type: 'emulate', urlMatch: args[0], geo: [lat, lon] });
+        }
+        const usage = `usage: ${cmdName} <match> <w> <h>${cmdName === 'emulate' ? ' [mobile] [dsf=N] | emulate <match> focus|dark|light|offline|slow|online | emulate <match> geo <lat> <lon>' : ''}`;
         const mods = args.slice(3);
         if (!args[0] || !args[1] || !args[2]) fail(usage);
         if ((cmdName === 'resize' && mods.length) || mods.some((m) => m !== 'mobile' && !m.startsWith('dsf=')) || new Set(mods.map((m) => m.split('=')[0])).size !== mods.length) fail(usage);
@@ -1069,6 +1080,10 @@
     emulate: (m) =>
       m.focus
         ? `emulate ${shellq(m.urlMatch)} focus`
+        : m.scheme || m.network
+        ? `emulate ${shellq(m.urlMatch)} ${m.scheme || m.network}`
+        : Array.isArray(m.geo)
+        ? `emulate ${shellq(m.urlMatch)} geo ${m.geo[0]} ${m.geo[1]}`
         : `emulate ${shellq(m.urlMatch)} ${m.width} ${m.height}${m.mobile ? ' mobile' : ''}${Number.isFinite(m.dsf) ? ' dsf=' + m.dsf : ''}`,
     resize: (m) => `resize ${shellq(m.urlMatch)} ${m.width} ${m.height}`,
   };

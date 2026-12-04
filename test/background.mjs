@@ -550,11 +550,12 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   let listener;
   const bodies = [];
+  const sent = [];
   const context = vm.createContext({
-    URL, setTimeout,
+    URL, setTimeout, emulatedNet: new Map(),
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
-      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
+      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
       tabs: { get: async () => ({ id: 7, url: tabUrl }) },
       runtime: { getManifest: () => ({ version: 'test' }) },
     },
@@ -572,8 +573,51 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
     play(request, (method, params) => listener({ tabId: 7 }, method, params));
     return run;
   };
-  return { capture, bodies };
+  return { capture, bodies, sent, context };
 }
+
+test('emulate dark|light|offline|slow|online|geo: each sends its one setting for this tab, unemulate clears them all, and a net capture puts the network back after its Network.disable (backlog 22, 29, 30)', async () => {
+  const emuSource = source.slice(source.indexOf('const NETWORK_MODES'), source.indexOf('// --- Network capture (CDP)'));
+  const sent = [];
+  let grant = true;
+  const context = vm.createContext({
+    URL, emulatedTabs: new Set(), emulatedDsf: new Map(), persist: () => {}, attachDbg: async () => {}, detachDbg: async () => {}, logLine: () => {}, MOBILE_UA: 'phone',
+    chrome: {
+      tabs: { get: async () => ({ id: 7, url: 'https://shop.test/stores?x=1' }) },
+      debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); if (method === 'Browser.grantPermissions' && !grant) throw new Error('Not allowed'); return {}; } },
+    },
+  });
+  vm.runInContext(emuSource + '\nglobalThis.emulatedNet = emulatedNet;', context);
+  const last = () => JSON.parse(JSON.stringify(sent.at(-1)));
+  await context.setEmulation(7, { scheme: 'dark' });
+  assert.deepEqual(last(), ['Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }]);
+  await context.setEmulation(7, { network: 'offline' });
+  assert.deepEqual(last(), ['Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]);
+  assert.equal(context.emulatedNet.size, 1);
+  await context.setEmulation(7, { network: 'online' });
+  assert.equal(last()[1].offline, false);
+  assert.equal(context.emulatedNet.size, 0, 'online forgets the network setting');
+  await context.setEmulation(7, { network: 'slow' });
+  assert.equal(last()[1].latency, 2000);
+  sent.length = 0;
+  assert.deepEqual({ ...(await context.setEmulation(7, { geo: [38.7223, -9.1393] })) }, { granted: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Browser.grantPermissions', { origin: 'https://shop.test', permissions: ['geolocation'] }], ['Emulation.setGeolocationOverride', { latitude: 38.7223, longitude: -9.1393, accuracy: 10 }]]);
+  grant = false;
+  assert.deepEqual({ ...(await context.setEmulation(7, { geo: [1, 2] })) }, { granted: false }, 'a refused grant still sets the location');
+  assert.equal(last()[0], 'Emulation.setGeolocationOverride');
+  sent.length = 0;
+  await context.clearEmulation(7);
+  const methods = sent.map(([m]) => m);
+  for (const m of ['Emulation.setEmulatedMedia', 'Emulation.clearGeolocationOverride', 'Network.emulateNetworkConditions']) assert.ok(methods.includes(m), m);
+  assert.equal(context.emulatedNet.size, 0);
+  assert.equal(context.emulatedTabs.size, 0);
+
+  const net = netHarness();
+  net.context.emulatedNet.set(7, { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await net.capture(false, () => {});
+  const order = net.sent.map(([m]) => m);
+  assert.ok(order.lastIndexOf('Network.emulateNetworkConditions') > order.indexOf('Network.disable'), 'the tab stays offline after the capture: ' + order.join(', '));
+});
 
 test('cloud net with blocked websites: an iframe there loses only its own requests; the tab itself going there withholds the capture (D3 review: reCAPTCHA/YouTube embeds failed every capture)', async () => {
   const embed = (request) => {
@@ -2968,7 +3012,7 @@ function swapHarness({ driven = [7], owners = [], emulated = [] } = {}) {
   const h = ownershipHarness({ driven, owners });
   const persisted = [];
   Object.assign(h.context, {
-    emulatedTabs: new Set(emulated), emulatedDsf: new Map(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
+    emulatedTabs: new Set(emulated), emulatedDsf: new Map(), emulatedNet: new Map(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
     failedSinceOk: new Map(), shotBaselines: new Map(), stopTick() {}, persist: () => persisted.push(1),
   });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), h.context);
@@ -3076,7 +3120,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   let replaced, closed;
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
-  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce'].map((name) => [name, new Map()]));
+  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
@@ -4820,7 +4864,7 @@ test('shot --box: an element that is not there, or has no size, is the caller\'s
   // cmdShot: with the tab in front, a failed CDP capture falls back to captureVisibleTab. A box error must not.
   let fallbacks = 0;
   const shot = vm.createContext({
-    shotBaselines: new Map(), navSeq: new Map(), drivenTabs: new Set(), emulatedDsf: new Map(), errText: (e) => String(e?.message || e),
+    shotBaselines: new Map(), navSeq: new Map(), drivenTabs: new Set(), emulatedDsf: new Map(), emulatedNet: new Map(), errText: (e) => String(e?.message || e),
     awaitMark: async () => {}, withDbg: (_id, fn) => fn(), removeBannerForCapture: async () => false, restoreBanner: async () => {}, maxOf: () => 1280,
     boxRects: async () => { throw Object.assign(new Error('--box: element not found: #nope — check the selector against a fresh snap'), { noFallback: true }); },
     captureViewport: async () => { throw new Error('the capture must not start'); },

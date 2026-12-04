@@ -182,6 +182,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - 从 CSV 填写 CMS,不用重新登录。
 - 对照 Figma 设计稿检查 staging 构建。[设计稿对照流程](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) 是检查清单,还有 8px 对齐网格叠加层。
 - 不调整窗口大小就能看页面的移动端视图:`emulate <tab> 390 844 mobile`。
+- 只对这个标签页模拟深色模式、离线、慢速网络或另一个城市的位置:`emulate <tab> dark`、`emulate <tab> offline`、`emulate <tab> slow`、`emulate <tab> geo 38.72 -9.14`;`unemulate <tab>` 结束模拟。
 - 在已有登录会话中工作,包括 SSO 和 VPN 后面的内部仪表盘。这不会绕过登录验证或反机器人限制。
 
 一次在 GitHub 上实测的真实运行:[recipes/github.com.md](recipes/github.com.md) 设置仓库的社交预览图。

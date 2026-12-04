@@ -580,8 +580,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     receipts, autoplay) and Chrome's debugging bar stays:
                                     unemulate when done. --trusted input and upload
                                     --chooser switch it on by themselves for their one
-                                    command when the tab is not in front
-  unemulate <match>                 clear emulation + detach debugger
+                                    command when the tab is not in front;
+                                    'dark' or 'light': the page's colour-scheme setting, for
+                                    this tab only; 'offline' or 'slow' (2 s a request, 50 kB/s):
+                                    this tab's network, seen on its next request (a reload);
+                                    'online' undoes only that; 'geo <lat> <lon>': the location
+                                    the page gets when it asks (if Chrome still asks the person
+                                    first, the answer says so)
+  unemulate <match>                 clear every emulation + detach debugger
   resize <match> <w> <h>            resize the window
   health                            server + extension status; ⚠ lines on stderr name any
                                     version drift (server vs its checkout, extension vs repo);

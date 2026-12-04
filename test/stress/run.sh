@@ -970,6 +970,16 @@ s_misc() {
   "${CLI[@]}" nav "$M" "$FX/static.html?x=marks" >/dev/null 2>&1
   vp=$("${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" 2>/dev/null)
   if [ -n "$vp" ] && [ "$vp" != 375x667 ]; then ok "release clears emulation"; else bad "release did not clear emulation (viewport: ${vp:-no answer})"; fi
+  # dark/offline/online (backlog 22, 29): this tab only, undone word by word
+  "${CLI[@]}" emulate "$M" dark >/dev/null 2>&1
+  [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "emulate dark: the page reads dark" || bad "emulate dark: the page does not read dark"
+  "${CLI[@]}" emulate "$M" offline >"$OUT/08-offline.log" 2>&1
+  assert_grep "emulate offline names the way back" "$OUT/08-offline.log" 'emulate <match> online puts the tab back'
+  [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = down ] && ok "emulate offline: the page's request fails" || bad "emulate offline: the page's request did not fail"
+  "${CLI[@]}" emulate "$M" online >/dev/null 2>&1
+  [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails"
+  [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "online keeps dark" || bad "online ended dark too"
+  "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
   # resize + back: it changes the person's real window (and a maximized or
   # fullscreen one comes back as a normal one), so locally it is skipped.
   if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then
