@@ -1,6 +1,6 @@
 # app.notion.com — replace an image block with a local file
 
-- preconditions: the page is open and you're logged in. You need the image's block id: it's the `notion_record=block.<id>` part of the image URL that the Notion MCP fetch returns, or the `data-block-id` attribute on `.notion-image-block`.
+- preconditions: the page is open and you're logged in. The steps are trusted input that build on each other (a toolbar, a menu, a dialog): on a tab that is not in front run `emulate $T focus` before the block and `unemulate $T` after it, so the page stays awake between them (alone, each step switches that on for itself and off again). You need the image's block id: it's the `notion_record=block.<id>` part of the image URL that the Notion MCP fetch returns, or the `data-block-id` attribute on `.notion-image-block`.
 
 ```bash
 # verified 2026-10-02 against chrome-bridge 1.26.2

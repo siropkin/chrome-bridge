@@ -63,8 +63,9 @@ click <match> <@ref|css> [--dbl] [--diff] [--trusted]
                                   for that one command and off after it, and a ⚠ line says so:
                                   no tab or window comes forward, but the page is told it is
                                   in front and seen (it may mark things read or start
-                                  playing). For several such steps: emulate <match> focus
-                                  before them, unemulate after
+                                  playing) and still reads as focused after it. For
+                                  several such steps: emulate <match> focus before them,
+                                  unemulate after
 drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                   drag one element onto another — synthetic pointer sequence,
                                   so isTrusted-checking apps (canvas tools) ignore it;

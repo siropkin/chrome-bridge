@@ -5207,7 +5207,7 @@ async function cmdMeasure(tab, msg) {
 }
 
 // activate: make a tab its window's front tab; the window comes forward only
-// when the page still reads hidden after that. Until 1.36.68 it always raised
+// when the page still reads hidden after that. Before 1.36.68 it always raised
 // Chrome over the person's other apps (issue #33's "select the tab AND focus
 // the window"), which is what a person at the keyboard felt. Measured
 // 2026-12-03 on macOS 26 (P112; Chrome for Testing 156, another app in front):
@@ -5251,14 +5251,14 @@ async function cmdActivate(tab) {
     // suite's runs of 2026-12-02): the window is in front and the page still
     // reads hidden. Trusted input needs nothing more there: it lends itself
     // focus emulation (inFront).
-    ...(vis === 'hidden' ? { warning: "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser work anyway: they run under focus emulation for their one command. For perf or anything else that needs the page in front: emulate <match> focus" } : {}),
+    ...(vis === 'hidden' ? { warning: "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser bring focus emulation with them, so run them as they are; if one answers that the emulation did not bring the page in front, ask the person to unlock or wake the screen. For perf or anything else that needs the page in front: emulate <match> focus" } : {}),
   };
 }
 
 // A trusted step on a tab that is not in front (P112). CDP input on a hidden
 // page fires ZERO page events while the command would still report success,
 // and the point it aims at comes from a layout the page stopped updating
-// (#33). Until 1.36.70 the answer was a refusal that named emulate <match>
+// (#33). Before 1.36.70 the answer was a refusal that named emulate <match>
 // focus; now the command lends itself that emulation: on before it, off after
 // it, and the answer says so (msg._aside, also beside an error). No tab is
 // selected and no window raised. The cost is the page's: it is told it is in
@@ -5266,9 +5266,21 @@ async function cmdActivate(tab) {
 // under activate. Measured 2026-12-02 on Chrome 158, macOS (P69, test T1):
 // under the emulation a background tab and a window Chrome reported hidden
 // took a trusted click, Enter, typing, a drag and the file chooser.
-// It wraps the whole action, --diff's baseline included, so what the page
-// does on being seen is not read as the action's effect.
-const LENT_FOCUS = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
+// What is NOT taken back (measured 2026-12-03, Chrome 158, macOS): CDP input
+// gives the page the keyboard, and nothing in CDP takes it away, so after any
+// trusted step (click, key, hover, drag, the chooser) the page is hidden
+// again and document.hasFocus() stays true. The same after emulate focus …
+// unemulate, and a visit to the tab in a window that was not the front app's
+// did not clear it. The answer says so.
+// It wraps the whole action, so --diff's baseline is read from a page that
+// is awake. What the page does a moment later for being seen (a list that
+// loads, rows marked read) still lands in the diff.
+// Through Cloud Bridge the command's own rule governs, not emulate's or
+// activate's: the settings page offers those as "Act as a phone or another
+// screen size" and "Bring a tab to the front", and this is neither. With
+// emulate off the old refusal left activate as the only way, which takes
+// the person's tab.
+const LENT_FOCUS = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. The page is hidden again, but real input leaves it reading as focused (document.hasFocus() stays true), and a page that checks only that may go on acting as if the person were there. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
 const focusLent = new Map(); // tabId -> commands running under it now: the last one out switches it off
 // or: what to do instead, for a page the emulation does not bring in front.
 async function inFront(tab, msg, or, fn) {
@@ -5288,15 +5300,23 @@ async function inFront(tab, msg, or, fn) {
     if (vis === 'hidden') throw new Error(`tab is hidden, and focus emulation did not make the page count as in front, so trusted input would fire nothing there. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that). Or ${or}`);
     return await fn();
   } finally {
-    const left = focusLent.get(tab.id) - 1;
-    if (left > 0) focusLent.set(tab.id, left);
-    else focusLent.delete(tab.id);
-    if (attached) {
-      // ponytail: an `emulate <match> focus` that arrives while this runs is
-      // switched off here with it; the next hidden-tab answer names it again.
-      // A record of who asked for the emulation, if agents start doing that.
-      if (left <= 0) await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
-      await detachDbg(tab.id);
+    try {
+      if (attached) {
+        // ponytail: an `emulate <match> focus` that arrives while this runs is
+        // switched off here with it, and an unemulate or release of a tab
+        // under device emulation switches this one off under a running step
+        // (two commands on one tab within milliseconds). A record of who
+        // asked for the emulation, if agents start doing that.
+        if (focusLent.get(tab.id) === 1) await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+        await detachDbg(tab.id);
+      }
+    } finally {
+      // Counted until the switch-off is through: a command that arrives
+      // meanwhile still reads visible, and must know it is on borrowed focus
+      // (it switches the emulation on again, behind this switch-off).
+      const left = focusLent.get(tab.id) - 1;
+      if (left > 0) focusLent.set(tab.id, left);
+      else focusLent.delete(tab.id);
     }
   }
 }

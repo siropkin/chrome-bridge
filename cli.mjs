@@ -337,8 +337,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     that one command and off after it, and a ⚠ line says so:
                                     no tab or window comes forward, but the page is told it
                                     is in front and seen (it may mark things read or start
-                                    playing). For several such steps: emulate <match> focus
-                                    before them, unemulate after
+                                    playing) and still reads as focused after it. For
+                                    several such steps: emulate <match> focus before them,
+                                    unemulate after
   drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                     drag an element onto another (synthetic pointer sequence —
                                     apps that check isTrusted ignore it; --trusted = CDP Input,

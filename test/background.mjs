@@ -793,8 +793,8 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
   const gate = deferred();
   const commands = [];
   const resolutions = [];
-  // hidden: the tab is not in front; emulated: focus emulation is on; stuck: the emulation does not bring the page in front; dbg: owners of the debugger session.
-  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0, frame: false, frameChecks: [], hidden: false, emulated: false, stuck: false, dbg: 0 };
+  // hidden: the tab is not in front; emulated: focus emulation is on; stuck: the emulation does not bring the page in front; lag: reads that still say hidden after it is on; dbg: owners of the debugger session.
+  const state = { tagged: false, typing: false, suppressed: false, restored: 0, intercept: false, observed: 0, frame: false, frameChecks: [], hidden: false, emulated: false, stuck: false, lag: 0, dbg: 0 };
   const block = async (stage) => {
     if (pause !== stage) return;
     entered.resolve();
@@ -846,7 +846,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
     chrome: { ...context.chrome, debugger: { sendCommand } },
     runEval: async (_tabId, payload) => {
       if (payload === '') return '';
-      if (payload === 'document.visibilityState') return state.hidden && (!state.emulated || state.stuck) ? 'hidden' : 'visible';
+      if (payload === 'document.visibilityState') return state.hidden && (!state.emulated || state.stuck || state.lag-- > 0) ? 'hidden' : 'visible';
       if (payload.startsWith('point:') || payload.startsWith('focus:')) {
         resolutions.push(payload);
         if (payload !== 'point:#from') await block('resolution');
@@ -870,7 +870,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
 }
 
 // P112: a trusted step on a tab that is not in front.
-const LENT = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
+const LENT = 'this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen (it may mark things read or start playing), and no tab or window came forward. The page is hidden again, but real input leaves it reading as focused (document.hasFocus() stays true), and a page that checks only that may go on acting as if the person were there. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after';
 const focusCalls = (harness) => harness.commands.filter(({ method }) => method === 'Emulation.setFocusEmulationEnabled' || method.startsWith('Input.')).map(({ method, params }) => (method.startsWith('Input.') ? 'input' : 'focus ' + params.enabled));
 
 for (const action of ['click', 'hover', 'drag', 'press', 'type', 'chooser']) {
@@ -934,6 +934,48 @@ test('a trusted step that fails on a tab that is not in front still switches the
   await assert.rejects(runCdpAction(held.context, heldMsg), /another debugger holds tab 7/);
   assert.equal(vm.runInContext('focusLent.size', held.context), 0);
   assert.equal(heldMsg._aside, undefined, 'the emulation was never on');
+});
+
+test('a page that needs a moment to read visible after the emulation is switched on is waited for, 50 ms a read (P112 review: one read turned every such command into a refusal)', async () => {
+  const slow = cdpActionHarness({ pause: 'never' });
+  Object.assign(slow.state, { hidden: true, lag: 3 });
+  const waits = [];
+  const { setTimeout: timer } = slow.context;
+  slow.context.setTimeout = (fn, ms) => { if (ms === 50) waits.push(ms); return timer(fn, 0); };
+  const msg = cdpActionMessage('click', false);
+  assert.match(await runCdpAction(slow.context, msg), /\(trusted\)/);
+  assert.equal(msg._aside, LENT);
+  // The first read is the one that found the tab hidden (the emulation was off, so it costs no lag); then three late ones.
+  assert.equal(waits.length, 3, 'three reads said hidden, the fourth visible');
+  assert.deepEqual([focusCalls(slow)[0], focusCalls(slow).at(-1)], ['focus true', 'focus false']);
+});
+
+test('a trusted step that arrives while another is switching the emulation off runs under an emulation of its own (P112 review: it read visible, skipped the switch-on, and clicked a page that was hidden by then)', async () => {
+  const harness = cdpActionHarness({ pause: 'never' });
+  harness.state.hidden = true;
+  const { inFront } = harness.context;
+  const send = harness.context.chrome.debugger.sendCommand;
+  const off = deferred();
+  let held = false, order = Promise.resolve();
+  // CDP runs a session's commands in the order they were sent: the first switch-off is held, and what follows waits behind it.
+  harness.context.chrome.debugger.sendCommand = (target, method, params) => {
+    if (method !== 'Emulation.setFocusEmulationEnabled') return send(target, method, params);
+    const gate = !params.enabled && !held ? ((held = true), off.promise) : null;
+    return (order = order.then(() => gate).then(() => send(target, method, params)));
+  };
+  const a = { type: 'click' }, b = { type: 'press' };
+  const runA = inFront({ id: 7 }, a, 'or', async () => 'a');
+  while (!held) await new Promise((r) => setTimeout(r, 0));
+  let under;
+  const runB = inFront({ id: 7 }, b, 'or', async () => { under = focusCalls(harness).join(); return 'b'; });
+  await new Promise((r) => setTimeout(r, 0));
+  off.resolve();
+  assert.deepEqual([await runA, await runB], ['a', 'b']);
+  assert.equal(under, 'focus true,focus false,focus true', 'the second switched it on again before it ran');
+  assert.equal(b._aside, LENT);
+  assert.equal(harness.state.emulated, false);
+  assert.equal(harness.state.dbg, 0);
+  assert.equal(vm.runInContext('focusLent.size', harness.context), 0);
 });
 
 test('two trusted steps at once on a tab that is not in front share one emulation: the first to finish leaves it on for the other, the last switches it off (P112: a click sent after the switch-off fires nothing and still reads as done)', async () => {
@@ -2094,7 +2136,7 @@ test('activate selects the tab and leaves the window where it is when the page t
   const locked = activateHarness(['hidden']);
   const out = await locked.context.cmdActivate(tab);
   assert.equal(locked.raises().length, 1);
-  assert.equal(out.warning, "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser work anyway: they run under focus emulation for their one command. For perf or anything else that needs the page in front: emulate <match> focus");
+  assert.equal(out.warning, "tab is still hidden — Chrome's window was brought forward and the page still reads hidden (a locked screen or a sleeping display does that). --trusted input and upload --chooser bring focus emulation with them, so run them as they are; if one answers that the emulation did not bring the page in front, ask the person to unlock or wake the screen. For perf or anything else that needs the page in front: emulate <match> focus");
   assert.deepEqual([out.id, out.was, out.raised], [7, 5, true]);
   assert.equal(locked.calls.filter((c) => c === 'read hidden').length, 6 + 18, 'six reads before the raise, eighteen after');
 });

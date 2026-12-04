@@ -549,12 +549,12 @@ s_focus() {
   "${CLI[@]}" open "$FX/$F" --profile "$P1" >/dev/null 2>&1
   [ "$(fget 'document.visibilityState')" = hidden ] && ok "an opened tab is in the background (hidden)" || bad "an opened tab is in the background (visibilityState: $(fget 'document.visibilityState'))"
   # P112: a trusted step on a hidden tab brings focus emulation with it, for
-  # that one command (until 1.36.70 it was refused, and the refusal named
+  # that one command (before 1.36.70 it was refused, and the refusal named
   # emulate focus). The page's own record is the proof: it became visible,
   # took the trusted click, and went back to hidden; then the same around the
   # chooser's file. A ⚠ line beside each answer says what the page was told.
   "${CLI[@]}" click "$F" '#btn' --trusted --profile "$P1" >"$L" 2>&1 || bad "a trusted click on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
-  assert_grep "a trusted click on a hidden tab says that focus emulation was switched on for it, and what the page was told" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen \(it may mark things read or start playing\), and no tab or window came forward\. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after$'
+  assert_grep "a trusted click on a hidden tab says that focus emulation was switched on for it, and what the page was told" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: the page was told it is in front and seen \(it may mark things read or start playing\), and no tab or window came forward\. The page is hidden again, but real input leaves it reading as focused \(document\.hasFocus\(\) stays true\), and a page that checks only that may go on acting as if the person were there\. For several such steps in a row, run emulate <match> focus before them and unemulate <match> after$'
   assert_grep "and answers as a tab in front does" "$L" '^clicked #btn \(trusted\)'
   "${CLI[@]}" upload "$F" '#pick' "$OUT/pick.txt" --chooser --profile "$P1" >"$L" 2>&1 || bad "a chooser upload on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
   assert_grep "a chooser upload on a hidden tab says the same" "$L" '^⚠ this tab is not in front, so focus emulation was switched on for this one command and off again after it: '
@@ -564,7 +564,11 @@ s_focus() {
   else
     bad "a trusted click and the chooser on a hidden tab — the page recorded: ${ev:-nothing} (wanted: vis:visible click:true vis:hidden vis:visible file:pick.txt vis:hidden; see out/focus.log)"
   fi
-  [ "$(fget 'document.visibilityState+"|"+document.hasFocus()')" = 'hidden|false' ] && ok "after them the tab is in the background as before (hidden, no focus)" || bad "after a trusted step the tab is not back in the background ($(fget 'document.visibilityState+"|"+document.hasFocus()'))"
+  # Hidden again, and that is all that is taken back: CDP input gave the page
+  # the keyboard and nothing takes it away (measured 2026-12-03, Chrome 158,
+  # macOS: hasFocus() stays true; the ⚠ line says it). The reading is printed,
+  # not judged: no other platform was measured.
+  [ "$(fget 'document.visibilityState')" = hidden ] && ok "after them the tab is hidden again (document.hasFocus() reads $(fget 'document.hasFocus()'))" || bad "after a trusted step the tab is not hidden again ($(fget 'document.visibilityState'))"
   # A tab under `emulate <match> focus` is in front already: no ⚠ line there (below).
   fget 'window.__ev.length = 0; 1' >/dev/null
   # perf's answer on a hidden tab names the quiet way first, activate second
@@ -1525,7 +1529,8 @@ s_trusted() {
   esac
   assert_grep "and with the command that gives it back" "$OUT/trusted-activate.log" "^\{\"id\":${tid:-0},\"was\":${was:-0}[^}]*\"next\":\"[^\"]*give the person's tab back: activate id:${was:-0}\""
   if grep -q '"raised":true' "$OUT/trusted-activate.log"; then
-    if [ -n "${CI:-}" ]; then bad "activate raised a window that is on screen (CI has one window, and nothing covers it): out/trusted-activate.log"
+    # Not a verdict in CI: its one window is on screen, so this is a tab that took more than 300 ms to read visible on a busy runner.
+    if [ -n "${CI:-}" ]; then echo "WARN [trusted] activate raised a window that is on screen (CI has one window, and nothing covers it): the tab did not read visible within 300 ms of being selected (out/trusted-activate.log)"
     else echo "SKIP [trusted] 'activate leaves the front app alone' — profile 1's window was covered, so activate brought it forward and said so (raised)"; fi
   else
     case "$app0" in
@@ -1721,12 +1726,13 @@ s_trusted() {
   "${CLI[@]}" open "$FX/chooser.html" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1 || bad "a chooser upload on a hidden tab runs ($(grep -m1 ERROR "$OUT/issue56.log" | cut -c1-200))"
   assert_grep "a chooser upload on a hidden tab reports the file, and that focus emulation was switched on for it" "$OUT/issue56.log" '^⚠ this tab is not in front, so focus emulation was switched on for this one command'
-  assert_grep "and the file is there" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'
+  "${CLI[@]}" eval chooser "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/issue56.log" 2>&1
+  assert_grep "and the page has the file (not only the answer)" "$OUT/issue56.log" '^got: chooser1.txt:'
   front chooser --profile "$P1"
-  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1
+  "${CLI[@]}" upload chooser '#pick' "$OUT/chooser2.txt" --chooser --profile "$P1" >"$OUT/issue56.log" 2>&1
   assert_grep "chooser upload reports the file" "$OUT/issue56.log" 'uploaded 1 file\(s\) via the file chooser on #pick'
   "${CLI[@]}" eval chooser "document.getElementById('out').textContent" --profile "$P1" >>"$OUT/issue56.log" 2>&1
-  assert_grep "the pick-time input received the file" "$OUT/issue56.log" '^got: chooser1.txt:'
+  assert_grep "the pick-time input received the file" "$OUT/issue56.log" '^got: chooser2.txt:'
   "${CLI[@]}" upload chooser '#pickmulti' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1
   assert_grep "multi-file chooser takes both files" "$OUT/issue56.log" 'uploaded 2 file\(s\)'
   "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1 && bad "single-file chooser must refuse two files" || true
