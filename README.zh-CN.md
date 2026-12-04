@@ -6,9 +6,9 @@
 
 **你的 AI 智能体直接在你正在用的 Chrome 里工作。** 已打开的标签页、已登录的账号、SSO。不用另起浏览器,不用调试端口,不用重新登录。
 
-- **一个扩展加一个本地 Node CLI**,适用于任何能执行 shell 命令的智能体:Claude Code、其他编码智能体、你自己的脚本。
-- **Claude 自带的 Chrome 集成[用不了](https://code.claude.com/docs/en/chrome)的地方,它能用:** Amazon Bedrock、Google Cloud(Vertex)、Microsoft Foundry、API 密钥。
-- **每一步都显示在标签页的 🟣 小标签上。** 点一下就能收回标签页。它只能接触到你安装了扩展的 Chrome 配置。
+- **一个扩展加一个本地 Node CLI**,适用于任何能执行 shell 命令的智能体,不限模型:Claude Code、其他编码智能体、你自己的脚本。
+- **[Claude 自带的 Chrome 集成](https://code.claude.com/docs/en/chrome)用不了的地方,它能用:** 通过 Amazon Bedrock、Google Cloud(Vertex)、Microsoft Foundry 或 API 密钥使用的 Claude Code。
+- **每一步都显示在标签页的 🟣 小标签上。** 在小标签上点一下就能收回标签页。它只能接触到装有本扩展的 Chrome 配置。
 
 试试:"我已经登录 staging。保存失败:看看控制台和网络请求,告诉我原因。"
 
@@ -107,14 +107,14 @@ git clone https://github.com/siropkin/chrome-bridge && cd chrome-bridge && ./ins
 - **智能体应该在你已经打开的 Chrome 里工作**,而不是另一个浏览器或复制出来的配置([从 Chrome 136 起,复制的配置会丢失登录态](#chrome-136-破坏了复制或复用chrome-配置的老办法))。
 - **你的智能体能执行 shell 命令**,背后是什么模型都行。包括通过 Bedrock、Vertex、Foundry 或 API 密钥使用的 Claude Code:在这些情况下 [Claude 自带的 Chrome 集成是关闭的](#claude-in-chrome-requires-a-claudeai-subscription)。
 - **你想在标签页上看到每一步**,点一下就能收回标签页,多个 Chrome 配置按名字区分。
-- **你希望要装、要读的东西都很少**:一个扩展,一个没有第三方依赖的本地 Node 服务器和 CLI,MIT 许可。
+- **你希望组成部分越少越好**:一个扩展,一个没有第三方依赖的本地 Node 服务器和 CLI,MIT 许可。
 
 这些情况请选别的:
 
 - **你需要在 CI 中可重复执行的回归测试。** 那是 [Playwright Test](https://playwright.dev/docs/intro);chrome-bridge 的交互式检查不能替代测试运行器。
-- **你的工具用 MCP,不用 shell。** Playwright 扩展、Chrome DevTools MCP 和 Browser MCP 都在下面的表里。
+- **你想要运行在自己电脑上的 MCP 服务器,而不是 shell 命令。** Playwright 扩展、Chrome DevTools MCP 和 Browser MCP 都在下面的表里。(chrome-bridge 的 MCP 一侧是 [Cloud Bridge](#cloud-bridge预览),一个托管的中转站。)
 - **你想逐个批准连接并挑选标签页。** Playwright 的扩展会询问;本地的 chrome-bridge 智能体可以直接使用已连接配置中的任何标签页,不会事先询问。
-- **你只用直接订阅 Anthropic 套餐的 Claude,或只用 ChatGPT 桌面应用。** 它们自家的集成也在表里。
+- **你只用直接订阅 Anthropic 套餐的 Claude Code,或只用 ChatGPT 桌面应用。** 它们自家的集成也在表里。
 
 ### 对比一览
 
@@ -203,14 +203,14 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 
 不用终端?Cloud Bridge 把 Claude.ai 连接到同一个 Chrome,不需要再安装别的东西。它是 AI 应用和本扩展之间的中转站,在你连接之前一直是关闭的:
 
-1. 安装扩展,点击它的工具栏按钮。在首屏点击 **Using Claude.ai in your browser? Connect it here**,然后点 **Connect**。(这一行在没有本地智能体连接时显示。否则:⚙ Settings → **Cloud AI apps** → **Connect**。)
+1. [安装扩展](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg),点击它的工具栏按钮。在首屏点击 **Using Claude.ai in your browser? Connect it here**,然后点 **Connect**。(这一行在没有本地智能体连接时显示。否则:⚙ Settings → **Cloud AI apps** → **Connect**。)
 2. Cloud Bridge 会在新标签页打开:用 GitHub 登录(免费账号即可;它只用来登录),点击 **Connect**。
 3. 这个页面会给你一个链接,以及把它作为自定义连接器(custom connector)添加到 Claude 的步骤。然后新开一个对话,输入:"Use Cloud Bridge to list my open tabs."
 
 - **谁在运行它。** 公共 Cloud Bridge(`https://cloud-bridge.ivan-seredkin.workers.dev`)由 chrome-bridge 的开发者运行。开启期间,AI 应用在你的 Chrome 里读取和执行的内容会经过它:它保存什么见 [PRIVACY.md](PRIVACY.md)。它是开源的([siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)),你也可以自己部署。
-- **规则由你定。** 在你的 Cloud Bridge 页面上,每个 Chrome 配置的每一类步骤都可以设为 **Allow**、**Ask** 或 **Off**,**Websites AI apps can't use** 列出 AI 应用不能读取或操作的网站。云端 AI 应用读不到你电脑上的文件,访问你电脑或家庭网络上的地址会被拒绝。本地智能体不受影响。
+- **规则由你定。** 在你的 Cloud Bridge 页面上,每个 Chrome 配置的每一类步骤都可以设为 **Allow**、**Ask** 或 **Off**,**Websites AI apps can't use** 列出 AI 应用不能读取或操作的网站。云端 AI 应用读不到你电脑上的文件,访问你电脑或家庭网络上的地址会被拒绝(指向你内网的公共域名拦不住)。本地智能体不受影响。
 - **一个开关就能关掉。** 弹窗 → ⚙ Settings → 关闭 **Cloud AI apps**,这个浏览器会立即退出 Cloud Bridge。
-- **其他 AI 应用。** 任何支持远程 MCP 服务器的应用都可以添加同一个链接(ChatGPT 需要允许自定义连接器的套餐)。
+- **其他 AI 应用。** 任何能添加带登录(OAuth)的远程 MCP 服务器的应用都可以添加同一个链接(ChatGPT 需要允许自定义连接器的套餐)。
 
 其余内容都在 [cloud-bridge 的 README](https://github.com/siropkin/cloud-bridge#using-it-with-chrome-bridge)(英文)里:你的 Cloud Bridge 页面、规则和询问窗口、AI 应用拿到的工具,以及两条连接同时开启时本地智能体会看到什么。
 

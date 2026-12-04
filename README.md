@@ -8,9 +8,9 @@
 
 **Your AI agent works in the Chrome you already use.** Open tabs, logged-in accounts, SSO. No second browser, no debugging port, no logging in again.
 
-- **One extension and a local Node CLI** for any agent that can run a shell command: Claude Code, another coding agent, your own script.
-- **Works where Claude's own Chrome integration [doesn't](https://code.claude.com/docs/en/chrome):** Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry, an API key.
-- **Each step shows in a 🟣 pill on the tab.** One click takes the tab back. It reaches only the Chrome profiles where you install it.
+- **One extension and a local Node CLI** for any agent that can run a shell command, on any model: Claude Code, another coding agent, your own script.
+- **Works where [Claude's own Chrome integration](https://code.claude.com/docs/en/chrome) doesn't:** Claude Code on Amazon Bedrock, Google Cloud (Vertex), Microsoft Foundry or an API key.
+- **Each step shows in a 🟣 pill on the tab.** One click on it takes the tab back. It reaches only the Chrome profiles that have the extension.
 
 Try: "I'm signed in to staging. Save fails: check the console and network, and tell me why."
 
@@ -18,7 +18,7 @@ Try: "I'm signed in to staging. Save fails: check the console and network, and t
 
 ![a driven tab in motion — the 🟣 pill narrates each action, a purple frame lights up while a command runs, the pointer flashes where the agent clicks](docs/demo.gif)
 
-On your computer the link is local and nothing goes to chrome-bridge's developer; **your agent may send what it reads from a page to its model provider**. With Claude.ai connected through Cloud Bridge (off until you connect it), what the AI app reads and does in your Chrome also passes through the Cloud Bridge server: [PRIVACY.md](PRIVACY.md) says what it keeps.
+On your computer the connection is local and nothing goes to chrome-bridge's developer; **your agent may send what it reads from a page to its model provider**. With Claude.ai connected through Cloud Bridge (off until you connect it), what the AI app reads and does in your Chrome also passes through the Cloud Bridge server: [PRIVACY.md](PRIVACY.md) says what it keeps.
 
 ## Quick start
 
@@ -109,14 +109,14 @@ Check that it worked: `node cli.mjs health` should print a line that starts `{"o
 - **The agent should work in the Chrome you have open**, not in a second browser or a copied profile ([a copy loses its logins since Chrome 136](#chrome-136-broke-copying-or-reusing-your-chrome-profile)).
 - **Your agent runs shell commands**, whatever model is behind it. That includes Claude Code on Bedrock, Vertex, Foundry or an API key, where [Claude's own Chrome integration is off](#claude-in-chrome-requires-a-claudeai-subscription).
 - **You want to see each step on the tab** and take a tab back in one click, with several Chrome profiles told apart by name.
-- **You want little to install and to read**: one extension, a local Node server and CLI with no third-party dependencies, MIT.
+- **You want few moving parts**: one extension, a local Node server and CLI with no third-party dependencies, MIT.
 
 Pick something else when:
 
 - **You need repeatable regression tests in CI.** That is [Playwright Test](https://playwright.dev/docs/intro); chrome-bridge's interactive checks don't replace a test runner.
-- **Your tools speak MCP, not shell.** The Playwright extension, Chrome DevTools MCP and Browser MCP are in the table below.
+- **You want an MCP server on your computer, not shell commands.** The Playwright extension, Chrome DevTools MCP and Browser MCP are in the table below. (chrome-bridge's MCP side is [Cloud Bridge](#cloud-bridge-preview), a hosted relay.)
 - **You want to approve each connection and pick the tabs.** Playwright's extension asks; a local chrome-bridge agent can use any tab in a connected profile without asking first.
-- **You only use Claude on a direct Anthropic plan, or the ChatGPT desktop app.** Their own integrations are in the table too.
+- **You only use Claude Code on a direct Anthropic plan, or the ChatGPT desktop app.** Their own integrations are in the table too.
 
 ### How it compares
 
@@ -205,14 +205,14 @@ If chrome-bridge works for you, a [★ rating on the Chrome Web Store](https://c
 
 No terminal? Cloud Bridge connects Claude.ai to the same Chrome, with nothing else to install. It is a relay between the AI app and this extension, and it is off until you connect it:
 
-1. Install the extension and click its toolbar button. On the first screen click **Using Claude.ai in your browser? Connect it here**, then **Connect**. (That line shows while no agent on your computer is connected. Otherwise: ⚙ Settings → **Cloud AI apps** → **Connect**.)
+1. [Install the extension](https://chromewebstore.google.com/detail/chrome-bridge/kmhjlnokjigmnimgjjmiahlinjbcebkg) and click its toolbar button. On the first screen click **Using Claude.ai in your browser? Connect it here**, then **Connect**. (That line shows while no agent on your computer is connected. Otherwise: ⚙ Settings → **Cloud AI apps** → **Connect**.)
 2. A tab opens on Cloud Bridge: sign in with GitHub (a free account works; it is only your sign-in) and click **Connect**.
 3. That page gives you a link and the steps to add it to Claude as a custom connector. Then start a new chat and type: "Use Cloud Bridge to list my open tabs."
 
 - **Who runs it.** The public Cloud Bridge (`https://cloud-bridge.ivan-seredkin.workers.dev`) is run by the chrome-bridge developer. While it is on, what the AI app reads and does in your Chrome passes through it: [PRIVACY.md](PRIVACY.md) says what it keeps. It is open source ([siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)), and you can deploy your own.
-- **You set the rules.** On your Cloud Bridge page every kind of step is **Allow**, **Ask** or **Off** for each Chrome profile, and **Websites AI apps can't use** lists the sites they may not read or act on. Cloud AI apps can't read files on your computer and are refused at addresses on your computer or home network. Local agents aren't affected.
+- **You set the rules.** On your Cloud Bridge page every kind of step is **Allow**, **Ask** or **Off** for each Chrome profile, and **Websites AI apps can't use** lists the sites they may not read or act on. Cloud AI apps can't read files on your computer and are refused at addresses on your computer or home network (a public web name that points into your network isn't caught). Local agents aren't affected.
 - **Off again in one switch.** Popup → ⚙ Settings → **Cloud AI apps** off signs this browser out of Cloud Bridge at once.
-- **Other AI apps.** Any app that takes a remote MCP server can add the same link (ChatGPT on the plans that allow custom connectors).
+- **Other AI apps.** Any app that can add a remote MCP server with sign-in (OAuth) can add the same link (ChatGPT on the plans that allow custom connectors).
 
 Everything else is in [the cloud-bridge README](https://github.com/siropkin/cloud-bridge#using-it-with-chrome-bridge): your Cloud Bridge page, the rules and the question window, the tools an AI app gets, and what a local agent sees while both links are on.
 
