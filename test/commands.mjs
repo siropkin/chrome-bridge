@@ -94,6 +94,10 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('shot m page.pdf')).msg), json({ type: 'shot', urlMatch: 'm', format: 'pdf' }));
   await assert.rejects(() => parse('shot m page.pdf --max 800'), /^Error: a \.pdf is the page printed, not a picture: --max is for a \.png or \.jpg$/);
   await assert.rejects(() => parse('shot m page.PDF --box @e1'), /--box is for a \.png/);
+  assert.equal(json((await parse('click m --at 640,380 --trusted')).msg), json({ type: 'click', urlMatch: 'm', at: [640, 380], trusted: true }));
+  assert.equal(json((await parse('hover m --at 10.5,2')).msg), json({ type: 'hover', urlMatch: 'm', at: [10.5, 2] }));
+  await assert.rejects(() => parse('click m --at 640'), /^Error: --at needs a point x,y in CSS px of the window \(e\.g\. --at 640,380\) — usage: click <match> <@ref\|css\|--at x,y> \[--dbl\|--right\] \[--diff\] \[--trusted\]$/);
+  await assert.rejects(() => parse('click m @e1 --at 1,2'), /^Error: unexpected extra argument '@e1'/);
   // backlog 25: the clipboard is the command line's only — the shared parser (the cloud link's) refuses it, and no tool names it.
   await assert.rejects(() => parse('clipboard'), /^Error: clipboard is local-only/);
   await assert.rejects(() => parse('cookies m sid'), /^Error: cookies is local-only/);
@@ -506,7 +510,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
-    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
+    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'click gh --at 640,380 --right --trusted', 'hover gh --at 3,4 --diff', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
   const covered = new Set();
   for (const line of lines) {

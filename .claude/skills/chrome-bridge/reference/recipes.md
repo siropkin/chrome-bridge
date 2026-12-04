@@ -128,7 +128,7 @@ Always `fill`, never set `.value` in `eval` — `fill` uses the native value set
 
 ## Shadow DOM pages (MDN, Reddit, LinkedIn)
 
-`snap` walks open shadow roots and mints refs for their elements — refs are the main road, and they click/fill/type straight in. CSS selectors pierce open roots too (document-level match first, then a deep walk — `click <match> "faceplate-radio-input"` works; so do `measure` and `wait <match> "<css>"`), and a selector may name the host first and then what is inside its root: `fill <match> "profile-card input" Ada` (split at its spaces, through nested roots too; a comma list is not split). A miss on a page with web components ends `(an element inside a web component: use its @ref from snap)`. With the caret inside a component's open root, `paste`, `press` and `type --trusted` with no target go to the field there, as a person's keys do. Closed shadow roots are invisible to both — drive the host element, or reach in with `eval` from the host (`host.shadowRoot.querySelector(…)`).
+`snap` walks shadow roots, closed ones too (a closed component's fields get refs like any other since v1.36.93), and mints refs for their elements — refs are the main road, and they click/fill/type straight in. CSS selectors pierce open roots too (document-level match first, then a deep walk — `click <match> "faceplate-radio-input"` works; so do `measure` and `wait <match> "<css>"`), and a selector may name the host first and then what is inside its root: `fill <match> "profile-card input" Ada` (split at its spaces, through nested roots too; a comma list is not split). A miss on a page with web components ends `(an element inside a web component: use its @ref from snap)`. With the caret inside a component's open root, `paste`, `press` and `type --trusted` with no target go to the field there, as a person's keys do. Closed shadow roots are invisible to both — drive the host element, or reach in with `eval` from the host (`host.shadowRoot.querySelector(…)`).
 
 To READ text there, `snap <match> [css|@ref] --text` is enough: it walks open shadow roots and slots (MDN's code blocks come out as text). The helper below is for when you need the elements themselves.
 
@@ -142,6 +142,12 @@ JS
 ```
 
 Waiting for shadow text: `wait <match> --js "(() => { const deep = …; return deep('pre').some((p) => p.textContent.includes('map(')); })()"`.
+
+## Canvas, maps, charts, and another website's frame
+
+Nothing to aim at but a point: `click <match> --at x,y` (and `hover <match> --at x,y`) takes a point of the window in CSS px — what `measure` gives, or a `shot` pixel divided by its scale (`eval <match> devicePixelRatio`; a `--max 0` shot on a 2x screen is twice the CSS size). Add `--trusted` when the page wants real input (a drawing app, a map). The answer names the element at the point.
+
+Another website's frame (a payment box, a sign-up widget) is one line in `snap`, and the bridge cannot read inside it. Real input still works: `click <match> --at x,y --trusted` on its field (take the point from a `shot`), then `type <match> <the frame's @ref> "text" --trusted` — the keys go to the field focused in the frame — and `press <match> Tab --trusted` to the next one. Check the result with `shot`. If Chrome refuses the debugger there (a password manager's menu), the answer says what to do.
 
 ## Set a native <select>
 

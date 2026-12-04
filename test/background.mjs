@@ -1098,10 +1098,13 @@ test('trusted type refuses a line break for a single-line <input> before any key
 test('trusted typing takes an element with an EditContext as a text field (P61: Monaco 0.55 is a <div> with one, and was refused as "no text field focused")', () => {
   const context = vm.createContext({ DEEPQ: '' });
   vm.runInContext(source.slice(source.indexOf('const trustedFocusSrc ='), source.indexOf('// SW-side CDP dispatch.')), context);
-  const focused = (el) => vm.runInContext(vm.runInContext('trustedFocusSrc', context)('', ''), vm.createContext({ document: { activeElement: { tagName: 'DIV', ...el } } }));
+  const focused = (el) => vm.runInContext(vm.runInContext('trustedFocusSrc', context)('', ''), vm.createContext({ shadowOf: (e) => e.shadowRoot || null, document: { activeElement: { tagName: 'DIV', ...el } } }));
   assert.equal(focused({ editContext: {} }), '<div>');
   assert.equal(focused({ isContentEditable: true }), '<div contenteditable>');
   assert.throws(() => focused({}), /no text field focused — pass an @ref\|css target or click the field first/);
+  // backlog 19: another website's frame holds the focus — the keys go to its focused field.
+  assert.equal(focused({ tagName: 'IFRAME', contentDocument: null }), '<iframe> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)');
+  assert.throws(() => focused({ tagName: 'IFRAME', contentDocument: { activeElement: null } }), /no text field focused/, 'a frame of the same site is looked into, as before');
   // P97: the caret in a component's open shadow root. activeElement is the host; the field is the root's own activeElement.
   assert.equal(focused({ tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'INPUT' } } }), '<input>');
   assert.equal(focused({ tagName: 'MY-APP', shadowRoot: { activeElement: { tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'DIV', isContentEditable: true } } } } }), '<div contenteditable>', 'a component inside a component');
@@ -1135,7 +1138,7 @@ function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => 
   const timers = [];
   const view = { DataTransfer, ClipboardEvent, getSelection, setTimeout: (fn, ms) => { timers.push(ms); return view.gone ? 0 : setTimeout(fn, ms); } }; // gone: a frame taken out of the page runs no timer
   el.ownerDocument = { defaultView: view, execCommand: (cmd, _, text) => { calls.push(cmd); insert(el, text); } };
-  const page = vm.createContext({ document: { activeElement: el }, mustQuery: () => el, window: top || view, setTimeout: () => { throw new Error('the script waits on the field\'s own window, not on the one it runs in'); } });
+  const page = vm.createContext({ shadowOf: (e) => e.shadowRoot || null, document: { activeElement: el }, mustQuery: () => el, window: top || view, setTimeout: () => { throw new Error('the script waits on the field\'s own window, not on the one it runs in'); } });
   return { el, calls, page, view, timers, paste: (text, target = '#box') => vm.runInContext(worker.pasteSrc(target, text, false), page) };
 }
 
@@ -5266,6 +5269,7 @@ test('click --right --trusted: a right mouse button goes out between a guard and
     const { runEval } = h.context;
     Object.assign(h.context, {
       RIGHT_GUARD_SRC: 'guard', RIGHT_READ_SRC: 'read',
+      rightTook: vm.runInContext(source.slice(source.indexOf('const rightTook ='), source.indexOf('async function cdpMouseClick(')) + '; rightTook', vm.createContext({})),
       cdpMouseClick: async (_tabId, _x, _y, dbl, button) => order.push('mouse ' + button + (dbl ? ' dbl' : '')),
       runEval: async (tabId, payload) => (payload === 'guard' ? (order.push('guard'), true) : payload === 'read' ? (order.push('read'), took) : runEval(tabId, payload)),
     });
@@ -5363,4 +5367,60 @@ test('cookies: a list cuts every value and hides the ones scripts cannot read; o
   assert.equal(await context.cmdCookies({ urlMatch: 'settings', name: 'r3_sid' }), 'r3_sid=8f2c41aa9d\n  127.0.0.1/ HttpOnly SameSite=Strict · expires 2026-12-31');
   await assert.rejects(context.cmdCookies({ urlMatch: 'settings', name: 'nope' }), /^Error: no cookie named "nope" for this tab's address — it has: theme, r3_sid, pref$/);
   await assert.rejects(context.cmdCookies({ urlMatch: 'settings', _link: 'cloud' }), /^Error: cookies is for the command line only/);
+});
+
+test('click/hover --at x,y: the page gets the events at that point, inside the web component that holds it; a point outside the window or in another website\'s frame is refused with the way (backlog 20)', () => {
+  const worker = vm.createContext({ DEEPQ: '', FRAME_SRC: '' });
+  vm.runInContext(source.slice(source.indexOf('// click/hover --at x,y (backlog 20)'), source.indexOf('const hoverSrc = (target)')) + '\nglobalThis.pointAtSrc = pointAtSrc;', worker);
+  const run = (how, hit, x = 120, y = 80) => {
+    const events = [];
+    const target = { localName: 'canvas', id: 'shapes', dispatchEvent: (e) => events.push(`${e.type} ${e.clientX},${e.clientY} b${e.button}`) };
+    const host = { localName: 'shape-card', id: '', closed: { elementFromPoint: () => target } };
+    const page = vm.createContext({
+      innerWidth: 800, innerHeight: 600, MouseEvent: class { constructor(type, o) { Object.assign(this, o, { type }); } }, PointerEvent: class { constructor(type, o) { Object.assign(this, o, { type }); } },
+      shadowOf: (e) => e.closed || null, frameCorner: () => [0, 0],
+      document: { elementFromPoint: () => (hit === 'frame' ? { tagName: 'IFRAME', localName: 'iframe', id: 'pay', contentDocument: null } : host) },
+    });
+    return Promise.resolve(vm.runInContext(worker.pointAtSrc(x, y, how), page)).then((said) => ({ said, events }));
+  };
+  return (async () => {
+    const click = await run('click');
+    assert.equal(click.said, 'clicked at (120, 80) on <canvas#shapes>');
+    assert.deepEqual(click.events, ['pointerdown 120,80 b0', 'mousedown 120,80 b0', 'pointerup 120,80 b0', 'mouseup 120,80 b0', 'click 120,80 b0']);
+    assert.equal((await run('right')).events.at(-1), 'contextmenu 120,80 b2');
+    assert.equal((await run('look')).said, '<canvas#shapes>');
+    assert.equal((await run('hover')).said, 'hovered at (120, 80) on <canvas#shapes>');
+    assert.equal(await run('look', 'frame').then((r) => r.said), '<iframe#pay> from another website');
+    await assert.rejects(run('click', 'frame'), /^Error: \(120, 80\) is inside <iframe#pay> from another website: a made-up event stays outside such a frame — add --trusted for a real click$/);
+    await assert.rejects(run('click', null, 900, 10), /^Error: \(900, 10\) is outside the window, which is 800x600 CSS px/);
+  })();
+});
+
+test('a closed web component is looked into: snap and selectors reach its fields through chrome.dom, the page\'s own world gets the open ones only (backlog 28)', () => {
+  const start = source.indexOf('  const shadowOf = (el) =>');
+  const line = source.slice(start, source.indexOf('\n', start));
+  const closedRoot = { closed: true };
+  const withDom = vm.runInContext(line + '; shadowOf', vm.createContext({ chrome: { dom: { openOrClosedShadowRoot: (el) => (el.localName === 'hint-card' ? closedRoot : null) } } }));
+  assert.equal(withDom({ localName: 'hint-card', shadowRoot: null }), closedRoot);
+  assert.equal(withDom({ localName: 'div', shadowRoot: null }), null, 'only custom elements are asked');
+  const open = { open: true };
+  assert.equal(withDom({ localName: 'name-card', shadowRoot: open }), open);
+  const mainWorld = vm.runInContext(line + '; shadowOf', vm.createContext({}));
+  assert.equal(mainWorld({ localName: 'hint-card', shadowRoot: null }), null);
+});
+
+test('click --at x,y --trusted: the real click goes to that point, after the off-limits frame check, and the answer names what is there (backlog 20)', async () => {
+  const h = cdpActionHarness({ pause: 'never' });
+  const sent = [];
+  const { runEval } = h.context;
+  Object.assign(h.context, {
+    pointAtSrc: (x, y, how) => `look ${x},${y} ${how}`,
+    cdpMouseClick: async (_tabId, x, y, dbl, button) => sent.push(`click ${x},${y} ${button}${dbl ? ' dbl' : ''}`),
+    runEval: async (tabId, payload) => (payload.startsWith('look ') ? (sent.push(payload), '<canvas#shapes>') : runEval(tabId, payload)),
+  });
+  const out = await runCdpAction(h.context, { ...cdpActionMessage('click', false), target: undefined, at: [640, 380] });
+  assert.equal(out, 'clicked at (640, 380) on <canvas#shapes> (trusted)');
+  assert.deepEqual(sent, ['look 640,380 look', 'click 640,380 left']);
+  assert.deepEqual(h.state.frameChecks, ['input'], 'the off-limits frame check ran before the click');
+  assert.equal(h.resolutions.length, 0, 'no element was aimed at');
 });

@@ -348,8 +348,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     values not; no refs, no debugger on any site; a long page
                                     comes 20,000 chars at a time and the last line names the
                                     next call (--from N); takes [css|@ref] and --from only
-  click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]
+  click <match> <@ref|css|--at x,y> [--dbl|--right] [--diff] [--trusted]
                                     click an element (fails loudly if an overlay covers it);
+                                    --at x,y clicks a point of the window in CSS px (a canvas,
+                                    a map, a chart, a field in another website's frame: real
+                                    input there needs --trusted), as measure gives points;
                                     --dbl double-clicks; --right right-clicks (with --trusted
                                     a real one: Chrome's own menu is kept closed, and the
                                     answer says whether the page took it); --trusted drives
@@ -405,7 +408,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     fail loud);
                                     combos like Control+k / Shift+Enter / Meta+k set the modifier flags;
                                     --trusted = CDP keys (isTrusted — Enter triggers browser defaults)
-  hover <match> <@ref|css> [--diff] [--trusted]  hover an element (opens hover menus); --trusted = CDP Input
+  hover <match> <@ref|css|--at x,y> [--diff] [--trusted]
+                                    hover an element, or a point (--at), opens hover menus;
+                                    --trusted = CDP Input
                                     (a menu that opens on CSS :hover needs it: a synthetic
                                     hover nothing reacted to ends 'no observable page effect')
   paste <match> [@ref|css] [--diff] [--html] [-- <text>]

@@ -58,9 +58,12 @@ snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"]
                                   a visible modal (dialog/aria-modal) swallowed by any cut is
                                   appended as '(modal layer past the cut …)' and echoed to
                                   stderr; names over 60 chars are cut mid-name (tail kept)
-click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]
+click <match> <@ref|css|--at x,y> [--dbl|--right] [--diff] [--trusted]
                                   click (fails loudly if an overlay covers the
-                                  click point); --dbl double-clicks (two click pairs + dblclick);
+                                  click point); --at x,y clicks a point of the window in CSS
+                                  px (a canvas, a map, a chart, a field in another website's
+                                  frame: real input there needs --trusted), as measure gives
+                                  points; --dbl double-clicks (two click pairs + dblclick);
                                   --right right-clicks (contextmenu; with --trusted a real
                                   one: Chrome's own menu is kept closed, and the answer says
                                   whether the page took it);
@@ -136,7 +139,9 @@ press <match> <key> [@ref|css] [--diff] [--trusted]   key press (Enter/Tab/Escap
                                   element; combos like Control+k / Shift+Enter
                                   set modifier flags; --trusted = CDP keys (Enter triggers
                                   browser defaults like form submit)
-hover <match> <@ref|css> [--diff] [--trusted]   hover (opens hover menus); --trusted = CDP Input
+hover <match> <@ref|css|--at x,y> [--diff] [--trusted]
+                                  hover an element, or a point (--at): opens hover menus;
+                                  --trusted = CDP Input
                                   (a menu that opens on CSS :hover needs it: a synthetic
                                   hover nothing reacted to ends 'no observable page effect')
 scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]

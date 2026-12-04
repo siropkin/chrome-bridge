@@ -106,7 +106,7 @@
     entry('nav', 'Navigate', B, 'nav <match> <url|--back|--forward> [--diff]', { aliases: ['navigate'] }),
     entry('close', 'Navigate', B, 'close <match> [--all]', { destructive: true }),
     entry('snap', 'Observe', B, 'snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]', RO),
-    entry('click', 'Act', B, 'click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted]'),
+    entry('click', 'Act', B, 'click <match> <@ref|css|--at x,y> [--dbl|--right] [--diff] [--trusted]'),
     entry('drag', 'Act', B, 'drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]'),
     entry('dialog', 'Act', B, 'dialog <match> accept|dismiss [--text s]'),
     entry('fill', 'Act', B, 'fill <match> <@ref|css> <value> [--diff]', { destructive: true }),
@@ -114,7 +114,7 @@
     entry('select', 'Act', B, 'select <match> <@ref|css> [text] [--diff]'),
     entry('type', 'Act', B, 'type <match> <@ref|css> <text> [--diff] [--trusted]'),
     entry('press', 'Act', B, 'press <match> <key> [@ref|css] [--diff] [--trusted]'),
-    entry('hover', 'Act', B, 'hover <match> <@ref|css> [--diff] [--trusted]'),
+    entry('hover', 'Act', B, 'hover <match> <@ref|css|--at x,y> [--diff] [--trusted]'),
     entry('paste', 'Act', B, 'paste <match> [@ref|css] [--diff] [--html] [-- <text>]', { diskBound: 'clipboard' }),
     entry('scroll', 'Navigate', B, 'scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]'),
     entry('upload', 'Act', B, 'upload <match> <@ref|css> <file...> [--chooser] [--diff]', { diskBound: '<file...>' }),
@@ -459,12 +459,23 @@
       // shell calls (click → wait → snap --diff becomes one command).
       case 'click':
       case 'hover': {
-        const rest = takeFlags(args, cmdName === 'click' ? ['--diff', '--dbl', '--right', '--trusted'] : ['--diff', '--trusted'], 2, `${cmdName} <match> <@ref|css>${cmdName === 'click' ? ' [--dbl|--right]' : ''} [--diff] [--trusted]`);
-        if (args.includes('--dbl') && args.includes('--right')) fail('usage: click <match> <@ref|css> [--dbl|--right] [--diff] [--trusted] (--dbl or --right, not both)');
+        const USAGE_PT = `${cmdName} <match> <@ref|css|--at x,y>${cmdName === 'click' ? ' [--dbl|--right]' : ''} [--diff] [--trusted]`;
+        // --at x,y: a point of the window in CSS px (backlog 20: a canvas, a
+        // map, a chart) in place of the element.
+        const ai = args.indexOf('--at');
+        let at = null;
+        if (ai >= 0) {
+          const v = args[ai + 1] || '';
+          if (!/^\d+(\.\d+)?,\d+(\.\d+)?$/.test(v)) fail(`--at needs a point x,y in CSS px of the window (e.g. --at 640,380) — usage: ${USAGE_PT}`);
+          at = v.split(',').map(Number);
+        }
+        const pa = ai >= 0 ? [...args.slice(0, ai), ...args.slice(ai + 2)] : args;
+        const rest = takeFlags(pa, cmdName === 'click' ? ['--diff', '--dbl', '--right', '--trusted'] : ['--diff', '--trusted'], at ? 1 : 2, USAGE_PT);
+        if (args.includes('--dbl') && args.includes('--right')) fail('usage: click <match> <@ref|css|--at x,y> [--dbl|--right] [--diff] [--trusted] (--dbl or --right, not both)');
         return out({
           type: cmdName,
           urlMatch: rest[0],
-          target: rest[1],
+          ...(at ? { at } : { target: rest[1] }),
           ...(cmdName === 'click' && args.includes('--dbl') ? { dbl: true } : {}),
           ...(cmdName === 'click' && args.includes('--right') ? { right: true } : {}),
           ...(args.includes('--diff') ? { diff: true } : {}),
@@ -1016,7 +1027,7 @@
     extreload: () => 'extreload',
     snap: (m) =>
       `snap ${shellq(m.urlMatch)}${m.scope ? ' ' + shellq(m.scope) : ''}${m.href ? ' --href' : ''}${m.skeleton ? ' --skeleton' : ''}${m.nofold ? ' --no-fold' : ''}${m.find ? ' --find ' + shellq(m.find) : ''}${m.plain ? ' --text' + (Number.isInteger(m.from) && m.from > 0 ? ' --from ' + m.from : '') : ''}${D(m)}`,
-    click: (m) => `click ${shellq(m.urlMatch)} ${shellq(m.target)}${m.dbl ? ' --dbl' : m.right ? ' --right' : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
+    click: (m) => `click ${shellq(m.urlMatch)} ${Array.isArray(m.at) ? '--at ' + m.at.join(',') : shellq(m.target)}${m.dbl ? ' --dbl' : m.right ? ' --right' : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     drag: (m) => `drag ${shellq(m.urlMatch)} ${shellq(m.from)} ${shellq(m.to)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     // A prompt answer can be a password, one-time code, or recovery token. It
     // must not be retained in a replay export any more than text typed into a
@@ -1043,7 +1054,7 @@
     // be on the clipboard later. Treat BOTH paste modes as non-replayable.
     paste: (m, raw) => `paste ${shellq(m.urlMatch)}${m.target ? ' ' + shellq(m.target) : ''}${m.html ? ' --html' : ''}${D(m)} -- ${V(raw, m.value)}`,
     press: (m) => `press ${shellq(m.urlMatch)} ${shellq(m.key)}${m.target ? ' ' + shellq(m.target) : ''}${m.trusted ? ' --trusted' : ''}${D(m)}`,
-    hover: (m) => `hover ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
+    hover: (m) => `hover ${shellq(m.urlMatch)} ${Array.isArray(m.at) ? '--at ' + m.at.join(',') : shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)}`,
     scroll: (m) => `scroll ${shellq(m.urlMatch)} ${shellq(m.target)}${m.until != null ? ' --until ' + shellq(m.until) : ''}${D(m)}`,
     // Absolute paths and filenames are local sensitive data; never preserve
     // them in a durable replay file. raw: each file as the caller gave it — a

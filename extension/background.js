@@ -3561,7 +3561,8 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
       else count = 1;
     }
     for (const c of el.children) count += countLines(c);
-    if (el.shadowRoot) for (const c of el.shadowRoot.children) count += countLines(c);
+    const sr = shadowOf(el);
+    if (sr) for (const c of sr.children) count += countLines(c);
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
       try { if (el.contentDocument?.body) count += countLines(el.contentDocument.body); } catch {} // cross-origin
     }
@@ -3624,7 +3625,8 @@ const SNAP_SRC = (scope, diff, href, skel, nofold) => `(() => {
       inside += walk(c, childDepth);
     };
     for (const c of el.children) kid(c);
-    if (el.shadowRoot) for (const c of el.shadowRoot.children) kid(c);
+    const sr = shadowOf(el);
+    if (sr) for (const c of sr.children) kid(c);
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { // FRAME: old <frameset> pages — walk them too, else the tree is silently empty
       try { if (el.contentDocument?.body) kid(el.contentDocument.body); } catch {} // cross-origin
     }
@@ -3822,10 +3824,17 @@ const STALE_NAV = ' — refs expire on navigation; run snap again';
 const SCOPE_MISS = ' — no element matches (native elements carry implicit roles: [role=dialog] can not match a native <dialog>; try the tag: dialog, or snap unscoped and scope with @ref)';
 const DEEPQ = `
   ${REFKEY_SRC}
+  // A component's shadow root, a closed one too (backlog 28: its field could
+  // not be reached, and a person sees both kinds the same). Page scripts run
+  // as the extension's content script, where Chrome hands closed roots over;
+  // the page's own world (a strict-CSP fallback) gets the open ones only.
+  // Custom elements only: they are what holds a closed root in practice.
+  const shadowOf = (el) => el.shadowRoot || (el.localName?.includes('-') && globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el)) || null;
   const deepAll = (sel, root) => {
     let out = [...root.querySelectorAll(sel)];
     for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) out = out.concat(deepAll(sel, el.shadowRoot));
+      const sr = shadowOf(el);
+      if (sr) out = out.concat(deepAll(sel, sr));
       // same-origin frames: their elements sit in the snap tree and are
       // drivable in place — CSS resolution must reach them (stress: click
       // iframe.html #kid-btn → 'element not found' while @ref worked)
@@ -3896,10 +3905,11 @@ const DEEPQ = `
       let hosts;
       try { hosts = deepAll(parts.slice(0, i).join(' '), root); } catch { return null; }
       for (const h of hosts) {
-        if (!h.shadowRoot) continue;
+        const sr = shadowOf(h);
+        if (!sr) continue;
         let hit = null;
-        try { hit = deepAll(rest.join(' '), h.shadowRoot)[0] || null; } catch { return null; }
-        hit = hit || acrossRoots(rest, h.shadowRoot);
+        try { hit = deepAll(rest.join(' '), sr)[0] || null; } catch { return null; }
+        hit = hit || acrossRoots(rest, sr);
         if (hit) return hit;
       }
     }
@@ -4002,7 +4012,7 @@ const FRAME_SRC = `
         const xs = circle ? [n[0] - n[2], n[0] + n[2]] : n.filter((v, i) => i % 2 === 0), ys = circle ? [n[1] - n[2], n[1] + n[2]] : n.filter((v, i) => i % 2);
         r = b && n.length > 2 ? new DOMRect(b.left + Math.min(...xs), b.top + Math.min(...ys), Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)) : b;
       } else {
-        at = [...(el.labels || []), ...(el.shadowRoot ? deepAll('*', el.shadowRoot) : []), ...deepAll('*', el)].find(box);
+        at = [...(el.labels || []), ...(shadowOf(el) ? deepAll('*', shadowOf(el)) : []), ...deepAll('*', el)].find(box);
         r = at && see(at);
       }
       if (!r) throw new Error(sel + ' has no size (0×0): the page has not laid it out, so there is nowhere to point and nothing was done — hover its row or open its menu first, then snap again (to fire its handler anyway, call .click() on it with eval)');
@@ -4180,7 +4190,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   // that late move counts as THIS action's effect and a dead control reads clean.
   // Through open shadow roots (P97): document.activeElement stops at the host,
   // so a focus that moved between two fields of one component read as no move.
-  const focusNow = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  const focusNow = () => { let a = document.activeElement; while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
   let shownAtClick = false;
@@ -4389,7 +4399,7 @@ const typeSrc = (target, text) => `(async () => {
       // a fresh sibling node beats aborting and dropping the rest of the
       // payload.
       let a = document.activeElement;
-      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; // the field may live in a component's shadow root (P97)
+      while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; // the field may live in a component's shadow root (P97)
       if ((a && /^(INPUT|TEXTAREA)$/.test(a.tagName)) || a?.isContentEditable) el = a;
       else {
         const an = window.getSelection()?.anchorNode;
@@ -4461,7 +4471,7 @@ const pasteSrc = (target, value, html) => `(async () => {
   // component's open shadow root while it is the host (P97: every paste at
   // the caret there said "no text field focused"). Before any focus():
   // focusing the frame element resets its document's activeElement to <body>.
-  try { for (let inner; el && (inner = el.shadowRoot?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
+  try { for (let inner; el && (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
   if (sel) el.focus?.();
   if (!el || !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))
     throw new Error('no text field focused — pass an @ref|css target or click the field first');
@@ -5303,7 +5313,7 @@ const trustedFocusSrc = (target, key) => `(() => {
   // Cross-origin frames throw on contentDocument — keep the iframe and let
   // the check fail. The same for a component's open shadow root, whose host is
   // all that activeElement names (P97).
-  try { for (let inner; (inner = el.shadowRoot?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
+  try { for (let inner; (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
   if (sel) el.focus?.();
   const parts = keyIn.includes('+') && keyIn !== '+' ? keyIn.split('+') : [];
   const base = parts.length ? parts.pop() : keyIn;
@@ -5311,6 +5321,12 @@ const trustedFocusSrc = (target, key) => `(() => {
   // (Shift alone still types: Shift+a = 'A').
   const shortcut = parts.some((m) => ['Control', 'Ctrl', 'Alt', 'Meta', 'Cmd', 'Command'].includes(m));
   const needsField = !keyIn || (!shortcut && (base.length === 1 || ['Backspace', 'Delete', 'Insert'].includes(base)));
+  // Another website's frame (backlog 19): the page cannot look into it, and
+  // real keys go to whatever field is focused in it — a person's click puts
+  // the focus there (click <match> --at x,y --trusted, or Tab presses).
+  let otherSite = false;
+  try { otherSite = (el.tagName === 'IFRAME' || el.tagName === 'FRAME') && !el.contentDocument; } catch { otherSite = true; }
+  if (otherSite) return '<' + el.tagName.toLowerCase() + '> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)';
   // el.editContext: a code editor's input today (Monaco 0.55 on Chrome is a <div> with an EditContext, no textarea).
   if (needsField && !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.editContext))
     throw new Error('no text field focused — pass an @ref|css target or click the field first' + (keyIn ? ' (only text-editing keys need a field; Escape/Enter/Tab/arrows dispatch to whatever holds focus)' : ''));
@@ -5427,6 +5443,11 @@ const RIGHT_READ_SRC = `(() => {
   delete window.__bridgeRightClick;
   return g.took;
 })()`;
+
+const rightTook = (took) =>
+  took === 'page' ? ' — the page took the right click (its own menu or action): snap to see it'
+  : took === 'kept' ? " — the page has no menu of its own there: Chrome's own menu was kept closed"
+  : " — the right click reached no part of this page the bridge can watch (a frame from another website?): if Chrome's own menu opened, press <match> Escape --trusted";
 
 async function cdpMouseClick(tabId, x, y, dbl, button = 'left') {
   const pair = async (count) => {
@@ -5670,7 +5691,22 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
     let suppression = null;
     let typing = false; // this command set the page's __bridgeTyping flag
     try {
-      if (msg.type === 'click') {
+      if ((msg.type === 'click' || msg.type === 'hover') && msg.at) {
+        const [x, y] = msg.at;
+        const what = await runEval(tab.id, pointAtSrc(x, y, 'look'));
+        suppression = await removeBannerForCapture(tab.id);
+        await noFrame();
+        beforeDispatch();
+        if (msg.type === 'hover') {
+          await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+          res = `hovered at (${x}, ${y}) on ${what} (trusted)`;
+        } else {
+          if (msg.right) await runEval(tab.id, RIGHT_GUARD_SRC).catch(() => {});
+          await cdpMouseClick(tab.id, x, y, msg.dbl, msg.right ? 'right' : 'left');
+          res = `clicked at (${x}, ${y}) on ${what} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})`;
+          if (msg.right) res += rightTook(await runEval(tab.id, RIGHT_READ_SRC).catch(() => null));
+        }
+      } else if (msg.type === 'click') {
         let p = await point(msg.target, true, true);
         if (!p.inBanner) suppression = await removeBannerForCapture(tab.id);
         const m0 = await runEval(tab.id, MODAL_COUNT_SRC).catch(() => 0);
@@ -5683,13 +5719,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         if (msg.right) await runEval(tab.id, RIGHT_GUARD_SRC).catch(() => {});
         await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl, msg.right ? 'right' : 'left');
         res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})`;
-        if (msg.right) {
-          const took = await runEval(tab.id, RIGHT_READ_SRC).catch(() => null);
-          res +=
-            took === 'page' ? ' — the page took the right click (its own menu or action): snap to see it'
-            : took === 'kept' ? " — the page has no menu of its own there: Chrome's own menu was kept closed"
-            : " — the right click reached no part of this page the bridge can watch (a frame from another website?): if Chrome's own menu opened, press <match> Escape --trusted";
-        }
+        if (msg.right) res += rightTook(await runEval(tab.id, RIGHT_READ_SRC).catch(() => null));
         // A failed check is not "no modal opened": say so and leave a trace
         // (a stress run once missed this note and nothing showed why).
         res += await runEval(tab.id, modalNoteSrc(m0)).catch((e) => {
@@ -5816,7 +5846,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   let el = document.activeElement || document.body;
   // A key goes to the field that holds the focus, also inside a component's
   // open shadow root: sent to the host, the field's own listeners never saw it (P97).
-  while (el.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  while (shadowOf(el)?.activeElement) el = shadowOf(el).activeElement;
   if (sel) {
     el = mustQuery(sel);
     el.focus?.();
@@ -5852,7 +5882,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   // that late move counts as THIS action's effect and a dead control reads clean.
   // Through open shadow roots (P97): document.activeElement stops at the host,
   // so a focus that moved between two fields of one component read as no move.
-  const focusNow = () => { let a = document.activeElement; while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  const focusNow = () => { let a = document.activeElement; while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, v0 = el.value, s0 = window.scrollY;
   // Same as click: a key handler that hides the panel el sits in (Escape)
   // mutates only an ancestor, and focus was never on a non-focusable el.
@@ -5882,6 +5912,55 @@ const pressSrc = (keyIn, target) => `(async () => {
   if (navigating) return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '> — page navigating';
   const effect = mutated || (shown0 && !shown()) || focusNow() !== f0 || location.href !== u0 || el.value !== v0 || window.scrollY !== s0;
   return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '>' + (effect ? '' : ' — no observable page effect: the app may ignore synthetic keys — retry with --trusted');
+})()`;
+
+// click/hover --at x,y (backlog 20): a point of the window in CSS px, as
+// measure and shot --crop give them — a canvas, a map or a chart has no
+// element under the point to aim at. how 'look' only names what is there (the
+// trusted path sends the real input itself); otherwise the page gets made-up
+// events at the point, in the frame and the web component that hold it.
+const pointAtSrc = (x, y, how) => `(async () => {
+  ${DEEPQ}
+  ${FRAME_SRC}
+  const how = ${JSON.stringify(how)};
+  let px = ${Number(x)}, py = ${Number(y)};
+  if (!(px >= 0 && py >= 0 && px < innerWidth && py < innerHeight)) throw new Error('(' + px + ', ' + py + ') is outside the window, which is ' + innerWidth + 'x' + innerHeight + ' CSS px: take the point from measure, or from a shot divided by its scale');
+  let el = document.elementFromPoint(px, py);
+  let otherSite = false;
+  for (;;) {
+    if (el && (el.tagName === 'IFRAME' || el.tagName === 'FRAME')) {
+      let doc = null;
+      try { doc = el.contentDocument; } catch {}
+      if (!doc?.body) { otherSite = true; break; }
+      const [fx, fy] = frameCorner(el);
+      px -= fx; py -= fy;
+      el = doc.elementFromPoint(px, py);
+      continue;
+    }
+    const inner = el && shadowOf(el)?.elementFromPoint(px, py);
+    if (inner && inner !== el) { el = inner; continue; }
+    break;
+  }
+  if (!el) throw new Error('nothing at (' + ${Number(x)} + ', ' + ${Number(y)} + ')');
+  const what = '<' + el.localName + (el.id ? '#' + el.id : '') + '>' + (otherSite ? ' from another website' : '');
+  if (how === 'look') return what;
+  if (otherSite) throw new Error('(' + ${Number(x)} + ', ' + ${Number(y)} + ') is inside ' + what + ': a made-up event stays outside such a frame — add --trusted for a real ' + (how === 'hover' ? 'pointer' : 'click'));
+  const right = how === 'right';
+  const o = { bubbles: true, cancelable: true, composed: true, clientX: px, clientY: py, button: right ? 2 : 0, buttons: right ? 2 : 1 };
+  if (how === 'hover') {
+    for (const t of ['pointerover', 'mouseover', 'pointermove', 'mousemove']) el.dispatchEvent(new (t.startsWith('pointer') ? PointerEvent : MouseEvent)(t, { ...o, buttons: 0 }));
+    return 'hovered at (' + ${Number(x)} + ', ' + ${Number(y)} + ') on ' + what;
+  }
+  const pair = (detail) => {
+    el.dispatchEvent(new PointerEvent('pointerdown', o));
+    el.dispatchEvent(new MouseEvent('mousedown', { ...o, detail }));
+    el.dispatchEvent(new PointerEvent('pointerup', { ...o, buttons: 0 }));
+    el.dispatchEvent(new MouseEvent('mouseup', { ...o, buttons: 0, detail }));
+    el.dispatchEvent(new MouseEvent(right ? 'contextmenu' : 'click', { ...o, buttons: 0, detail }));
+  };
+  pair(1);
+  if (how === 'dbl') { pair(2); el.dispatchEvent(new MouseEvent('dblclick', { ...o, buttons: 0, detail: 2 })); }
+  return 'clicked at (' + ${Number(x)} + ', ' + ${Number(y)} + ') on ' + what + (how === 'dbl' ? ' (double)' : right ? ' (right)' : '');
 })()`;
 
 const hoverSrc = (target) => `(async () => {
@@ -8717,6 +8796,7 @@ async function handle(msg) {
   if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type)) {
     const tab = await findTab(msg);
     const src =
+      msg.at && (msg.type === 'click' || msg.type === 'hover') ? pointAtSrc(msg.at[0], msg.at[1], msg.type === 'hover' ? 'hover' : msg.dbl ? 'dbl' : msg.right ? 'right' : 'click') :
       msg.type === 'click' ? clickSrc(msg.target, msg.dbl, msg.right) :
       msg.type === 'fill' ? fillSrc(msg.target, msg.value) :
       msg.type === 'clear' ? clearSrc(msg.target) :
@@ -8729,7 +8809,7 @@ async function handle(msg) {
     // the way the scripting-world path does, so --diff reads the new page.
     const landed = (e) => {
       if (!e?.navigated || (msg.type !== 'click' && msg.type !== 'press')) throw e;
-      return (msg.type === 'click' ? `clicked ${msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
+      return (msg.type === 'click' ? `clicked ${msg.at ? `at (${msg.at.join(', ')})` : msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
     const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above)') : r);
     return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then(once, landed));
