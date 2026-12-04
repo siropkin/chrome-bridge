@@ -309,12 +309,20 @@ const connectError = (host, port) =>
 // started running and `stop` refused: only `kill` ended it (P107). Read
 // before that look, with words of its own, so `start` refuses before it starts
 // anything; the server makes the same read of its own port as it starts.
-// The step offers a port that fetch does dial (the selftest asks it), and no
-// range: "a port from 1024 to 65535" named 6000 and 10080 as good ones.
-export const OTHER_PORT = 'set BRIDGE_PORT to another port (for example 19333), or unset it for 9333';
-export const badPort = (e, port) =>
+// The step is to unset the variable first (the extension connects to 9333
+// only); the port it offers is one fetch does dial (the selftest asks it), and
+// it names no range: "a port from 1024 to 65535" named 6000 and 10080 as good
+// ones. held: a program listens on the port, which may be the server an older
+// `start` left there. No command can stop that one, so the step starts with
+// who holds the port (review: `stop` there led to "set BRIDGE_PORT to another
+// port", and then to "stopped (nothing was running)" while it ran on).
+export const OTHER_PORT = 'unset BRIDGE_PORT (the extension connects to 9333 only), or set it to another port (for example 19333)';
+export const badPort = (e, port, held = false) =>
   e?.cause?.message === 'bad port'
-    ? new LocalAuthError('badport', `port ${port} is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached. Next: ${OTHER_PORT}, then run the command again`)
+    ? new LocalAuthError(
+        'badport',
+        `port ${port} is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached. ${held ? `A program listens there now, and if it is a bridge server that an older version started, no command can stop it. Next: ${SEE_HOLDER(port)}, quit it if it is a bridge server, then ${OTHER_PORT}, and run the command again` : `Next: ${OTHER_PORT}, then run the command again`}`
+      )
     : null;
 export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // The port: all that follows the host. "9333:8" is no port either: the URL
@@ -359,8 +367,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       break;
     } catch (e) {
       clearTimeout(timer); // the look below has its own limit
-      const bad = badPort(e, port);
-      if (bad) throw bad;
+      if (badPort(e, port)) throw badPort(e, port, !(await connectError('127.0.0.1', port))); // fetch dialed nothing: the look only says whether a program listens there
       if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError('127.0.0.1', port)) ?? e.cause;
       if (limit?.signal.aborted) {
         if (ms === RECHECK_MS) throw new LocalAuthError('silent', `the program on ${where} holds the port and does not answer (no reply in ${AUTH_TIMEOUT_MS / 1000} s), ${next}`);

@@ -1085,9 +1085,11 @@ server.on('error', (e) => {
 // A port Node's fetch will not dial (6000, 10080 …: badPort in localauth.mjs)
 // is one `listen` takes all the same, and no command could then reach or stop
 // this server (P107). `start` refuses such a port before it starts one; a
-// server run by hand asks itself once, and ends in the CLI's words.
+// server run by hand asks itself once, and ends in the CLI's words. The
+// refusal comes before anything is dialed; the limit is for a request that
+// was (a proxy setting can send it elsewhere: the line below waited on it).
 server.listen(PORT, '127.0.0.1', async () => {
-  const bad = await portFetch(`http://127.0.0.1:${PORT}/health`).then(() => null, (e) => badPort(e, PORT));
+  const bad = await portFetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(2000) }).then(() => null, (e) => badPort(e, PORT));
   if (bad) {
     console.error(`[bridge] this server did not start: ${bad.message}`);
     process.exit(1);

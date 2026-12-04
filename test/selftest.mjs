@@ -6,8 +6,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { delimiter, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { devNull, tmpdir } from 'node:os';
 import { bridgeFetch, CLI, listCheckouts, mac, nonce, OTHER_PORT, otherPort, portNonce, SEE_HOLDER, shellPath, WHO_HOLDS } from '../localauth.mjs';
 import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nativehost.mjs';
 
@@ -17,8 +17,13 @@ import { HOST_NAME, STORE_ID, hostDirs, registerHosts, unpackedId } from '../nat
 // writes into the repository the variable names: a push from a worktree,
 // through the pre-push hook, set core.bare in this checkout and gave it
 // three commits and a tag v1.0.0 (P106). No GIT_* variable reaches this run
-// or what it starts. (`--git-env`: this file's own check of that line.)
+// or what it starts, and neither do the person's own git settings: with
+// `commit.gpgsign` in the global config the scratch commits could not be
+// made, and the run ended with a stack (review; git 2.32 and up reads the
+// two variables, an older one behaves as before).
+// (`--git-env`: this file's own check of these lines.)
 for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1' });
 if (process.argv[2] === '--git-env') {
   console.log(JSON.stringify(Object.keys(process.env).filter((k) => k.startsWith('GIT_'))));
   process.exit(0);
@@ -1555,17 +1560,18 @@ try {
     assert(spawnSync('bash', ['-n', `${ROOT}install.sh`]).status === 0, 'install.sh parses (bash -n)');
 
     // P106: git's own variables never reach the tests' git calls. Asked of
-    // this file as a hook would start it, and of the hook with a `node` in
-    // front of the real one that prints what it was handed.
+    // this file as a hook would start it, and of the hook in a folder whose
+    // `test/selftest.mjs` only prints what it was handed (the hook names the
+    // file by its place in the checkout).
     {
       const asHook = { ...process.env, GIT_DIR: scratchFile('some-repo/.git'), GIT_INDEX_FILE: scratchFile('some-repo/.git/index'), GIT_WORK_TREE: scratch, GIT_AUTHOR_DATE: '2001-01-01T00:00:00Z' };
       const left = spawnSync(process.execPath, [`${ROOT}test/selftest.mjs`, '--git-env'], { encoding: 'utf8', env: asHook });
-      assert(left.stdout === '[]\n', 'selftest: started with GIT_DIR set (a hook in a linked worktree), none of git\'s variables is left for its scratch `git init`, `commit` and `tag` — they landed in the real repository', left.stdout + left.stderr);
-      const bin = scratchFile('hook-bin');
-      fs.mkdirSync(bin);
-      fs.writeFileSync(join(bin, 'node'), '#!/bin/sh\necho "GIT_DIR=${GIT_DIR-unset} GIT_INDEX_FILE=${GIT_INDEX_FILE-unset} GIT_WORK_TREE=${GIT_WORK_TREE-unset} $*"\n', { mode: 0o755 });
-      const hook = spawnSync('sh', [`${ROOT}.githooks/pre-push`], { cwd: ROOT, encoding: 'utf8', env: { ...asHook, PATH: bin + delimiter + process.env.PATH } });
-      assert(hook.status === 0 && hook.stdout === 'GIT_DIR=unset GIT_INDEX_FILE=unset GIT_WORK_TREE=unset test/selftest.mjs\n', 'pre-push hook: drops the variables git gave it before it runs the selftest', hook.stdout + hook.stderr);
+      assert(left.stdout === '["GIT_CONFIG_GLOBAL","GIT_CONFIG_NOSYSTEM"]\n', 'selftest: started with GIT_DIR set (a hook in a linked worktree), none of git\'s variables is left for its scratch `git init`, `commit` and `tag` (they landed in the real repository), and git reads no settings of the person\'s (a signing rule ended the run)', left.stdout + left.stderr);
+      const checkout = scratchFile('hook-checkout');
+      fs.mkdirSync(join(checkout, 'test'), { recursive: true });
+      fs.writeFileSync(join(checkout, 'test', 'selftest.mjs'), "console.log(['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'GIT_AUTHOR_DATE'].filter((k) => k in process.env).join(' '));\n");
+      const hook = spawnSync('sh', [`${ROOT}.githooks/pre-push`], { cwd: checkout, encoding: 'utf8', env: asHook });
+      assert(hook.status === 0 && hook.stdout === 'GIT_AUTHOR_DATE\n', 'pre-push hook: drops the variables that tie git to a repository before it runs the selftest', hook.stdout + hook.stderr);
     }
 
     // The toolbar popup (copy tab reference): the manifest must point at real
@@ -2482,7 +2488,7 @@ try {
     if (mayNot) {
       const low = await serve('1023');
       const lowStart = await run(`${ROOT}/cli.mjs`, ['start'], 1023);
-      const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1023 (the system said EACCES). Next: set BRIDGE_PORT to another port (for example 19333), or unset it for 9333, then run node ${CLI} start\n`;
+      const lowWords = (who) => `${who} did not start: this account may not listen on 127.0.0.1:1023 (the system said EACCES). Next: unset BRIDGE_PORT (the extension connects to 9333 only), or set it to another port (for example 19333), then run node ${CLI} start\n`;
       assert(low.status === 1 && low.out === '' && low.err === `[bridge] ${lowWords('this server')}`, 'server: a port this account may not listen on (1023) ends the server with one line and the step, no stack', `exit ${low.status}: ${low.out}${low.err.slice(0, 400)}`);
       assert(lowStart.status === 1 && lowStart.stdout === '' && lowStart.stderr === `ERROR: ${lowWords('the server')}` && lowStart.ms < 4500, 'start: a server that gives up is relayed at once, in the server\'s words — not "did not come up in 5s" after the 5 s', `${lowStart.ms} ms, exit ${lowStart.status}: ${lowStart.stdout}${lowStart.stderr}`);
       // install.sh puts its own "server did not start" in front: the relayed line's same words are not said twice.
@@ -2503,7 +2509,9 @@ try {
     // such a port in words of its own before anything is started, and so does
     // the server; the port the step offers is one fetch dials.
     {
-      const said = (port) => `port ${port} is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached. Next: set BRIDGE_PORT to another port (for example 19333), or unset it for 9333, then run the command again\n`;
+      const refusal = 'is one Node refuses to connect to, as browsers do (a port kept for another service), so no bridge server was asked, and one there could not be reached.';
+      const step = 'unset BRIDGE_PORT (the extension connects to 9333 only), or set it to another port (for example 19333)';
+      const said = (port) => `port ${port} ${refusal} Next: ${step}, then run the command again\n`;
       const isFree = (port) =>
         new Promise((r) => {
           const probe = net.createServer();
@@ -2511,7 +2519,7 @@ try {
         });
       // The ports of 1024 and up that fetch refuses on every Node from 18.0
       // (4190 and 6679 came later). Not the same one each time: two runs at
-      // once (a pre-push hook beside a manual run) would meet on it.
+      // once (a pre-push hook beside a manual run) then rarely meet on it.
       const ports = [1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080];
       const from = Math.floor(Math.random() * ports.length);
       let blocked = null;
@@ -2524,12 +2532,22 @@ try {
         assert(noStart.status === 1 && noStart.stdout === '' && noStart.stderr === `ERROR: ${said(blocked)}` && (await isFree(blocked)), 'start: refuses such a port before it starts a server — it left one listening there that no command could reach or stop', `exit ${noStart.status}: ${noStart.stdout}${noStart.stderr}`);
         const byHand = await serve(String(blocked));
         assert(byHand.status === 1 && byHand.out === '' && byHand.err.includes(`this server did not start: ${said(blocked)}`), 'server: run by hand on such a port it ends with the same words — it listened there', `exit ${byHand.status}: ${byHand.out}${byHand.err.slice(0, 600)}`);
-        // With a program on the port (the server an older `start` left there): the same sentence, not "quit it".
+        // update's own "run … update again" follows the sentence: not two steps to run again.
+        const upd = await run(`${ROOT}/cli.mjs`, ['update', '--check'], blocked);
+        assert(upd.status === 1 && upd.stderr === `ERROR: update found no bridge server to read the connected extension's version from — port ${blocked} ${refusal} Next: ${step}; after that, run node ${CLI} update --check again\n`, 'update --check: on such a port the sentence ends with one step to run again, its own', `exit ${upd.status}: ${upd.stdout}${upd.stderr}`);
+        // With a program on the port (the server an older `start` left there, which
+        // no command can stop): the step starts with who holds the port. (A port
+        // another run took meanwhile: nothing to ask.)
         const there = net.createServer((socket) => socket.destroy());
-        await new Promise((r) => there.listen(blocked, '127.0.0.1', r));
-        const held = await run(`${ROOT}/cli.mjs`, ['health'], blocked);
-        await new Promise((r) => there.close(r));
-        assert(held.status === 1 && held.stdout === '' && held.stderr === `ERROR: ${said(blocked)}`, 'and with a program listening on that port the words are the same — it said "the program on 127.0.0.1:… holds the port … quit it"', `exit ${held.status}: ${held.stdout}${held.stderr}`);
+        if (await new Promise((r) => there.once('error', () => r(false)).listen(blocked, '127.0.0.1', () => r(true)))) {
+          const held = await run(`${ROOT}/cli.mjs`, ['stop'], blocked);
+          await new Promise((r) => there.close(r));
+          assert(
+            held.status === 1 && held.stdout === '' && held.stderr === `ERROR: port ${blocked} ${refusal} A program listens there now, and if it is a bridge server that an older version started, no command can stop it. Next: ${SEE_HOLDER(blocked)}, quit it if it is a bridge server, then ${step}, and run the command again\n`,
+            'stop: with a program listening on such a port the step starts with who holds it — it said "the program on 127.0.0.1:… holds the port and does not answer", and then only "set BRIDGE_PORT to another port"',
+            `exit ${held.status}: ${held.stdout}${held.stderr}`
+          );
+        }
       }
       const example = Number(/for example (\d+)/.exec(OTHER_PORT)?.[1]);
       const dialed = await fetch(`http://127.0.0.1:${example}/`, { signal: AbortSignal.timeout(2000) }).then(() => true, (e) => e?.cause?.message !== 'bad port');

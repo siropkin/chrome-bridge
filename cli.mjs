@@ -796,6 +796,7 @@ async function runCommand(cmdName, args) {
         h = await getHealth();
       }
       if (!h && check) why = await bridgeFetch(BASE, '/health').then(() => '', (e) => (e instanceof LocalAuthError ? e.message : ''));
+      why = why.replace(/, (then|and) run the command again$/, ''); // the step that follows is "run update again": not two of them
       if (!h) fail(why ? `update found no bridge server to read the connected extension's version from — ${why}; after that, run node ${SELF} update${check ? ' --check' : ''} again` : `bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
       // update reads a server that can't make the proof too (one from before
       // the key must be updatable), so what such a program says is held to two
