@@ -346,11 +346,16 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     apps that check isTrusted ignore it; --trusted = CDP Input,
                                     isTrusted=true, legacy HTML5 dragstart/drop fire)
   dialog <match> accept|dismiss [--text s]
-                                    answer a JS dialog over CDP — on current Chrome reachable
-                                    only if it opened during a live debugger session (net/shot/
-                                    etc.); a dialog that wedged an unattached tab cannot be
-                                    answered: recover with nav <match> <url> — navigation drops
-                                    it (--text answers a prompt)
+                                    answer a page's pop-up question (alert, confirm, prompt;
+                                    --text answers a prompt). Give it BEFORE the step that
+                                    makes the page ask: with no question showing, the answer
+                                    is kept for the next one (call it again for a second
+                                    question; it lapses after 60 s), and on a hidden tab
+                                    focus emulation stays on until then, or Chrome answers
+                                    "no" by itself. A question that opens with no answer
+                                    given ends that step early ("waits for an answer"):
+                                    answer it then. One that wedged a tab before any of
+                                    this: nav <match> <url> drops it
   fill <match> <@ref|css> <value> [--diff]   set input value (React-safe; on a native <select>
                                     matches option value or label — error lists the options on a miss);
                                     a value starting with '--' goes after a bare '--' separator:

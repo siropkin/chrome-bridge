@@ -1099,8 +1099,10 @@ try {
     // Bare attachDbg/detachDbg remains only where the attach isn't the whole
     // body: withDbg itself, emulation, net, runEval's CDP fallback, and the
     // focus emulation a trusted step lends itself (inFront: the action inside
-    // it takes the tab's queue itself, so it can't ride withDbg).
-    assert(bg.split('await attachDbg(').length === 6 && bg.split('await detachDbg(').length === 7, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
+    // it takes the tab's queue itself, so it can't ride withDbg), and an
+    // answer given ahead to a pop-up question (dialogAheadFor: its session
+    // waits across commands for the question, as an emulation's does).
+    assert(bg.split('await attachDbg(').length === 7 && bg.split('await detachDbg(').length === 8, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
     assert(bg.split('withDbg(').length === 10, 'ext: all 9 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, perf)');
     // CDP commands serialize per tab — an unemulate racing a sibling's
     // sendCommand tore the shared session mid-flight (5.5% of interleaved
@@ -1552,7 +1554,7 @@ try {
     assert(bg.includes("|skel' : ''"), 'ext: skeleton diffs keep their own store (counts churn — mixing shapes would diff noise)');
     // Focus emulation (#18 spike): enabled by 'emulate focus', cleared by
     // unemulate with the rest of the emulation family.
-    assert(bg.includes('setFocusEmulationEnabled') && bg.split('setFocusEmulationEnabled').length === 5, 'ext: emulate focus sets and unemulate clears focus emulation, and a trusted step on a hidden tab switches it on and off around itself (inFront: the only other site)');
+    assert(bg.includes('setFocusEmulationEnabled') && bg.split('setFocusEmulationEnabled').length === 7, 'ext: emulate focus sets and unemulate clears focus emulation, and a trusted step on a hidden tab switches it on and off around itself (inFront), as an answer given ahead to a pop-up question does until it is used (dialogAheadFor, endDialogAhead): the only other sites');
 
     // The service worker is never executed here (the fake extension plays it;
     // test/background.mjs loads its top level and compiles its page scripts)

@@ -361,7 +361,7 @@ let busy = 0;
 
 // The ⚠ lines beside an answer or an error: what a swap changed (swapNotes), then the command's own.
 const asides = (msg) => {
-  const warn = [...(msg._swap || []), msg._aside].filter(Boolean);
+  const warn = [...(msg._swap || []), msg._aside, ...(msg._notes || [])].filter(Boolean);
   return warn.length ? { warn } : {};
 };
 
@@ -2287,6 +2287,7 @@ async function releaseTab(tabId, opts = {}) {
   // to explain why (found by the flow review) — same clear as unemulate,
   // serialized behind any in-flight CDP sibling.
   if (emulatedTabs.has(tabId)) await withCdp(tabId, () => clearEmulation(tabId)).catch(() => {}); // best-effort like every other step — a wedged CDP clear must not abort the release tail
+  if (dialogAhead.has(tabId)) await endDialogAhead(tabId).catch(() => {}); // an answer given ahead holds a session (and maybe focus emulation): the tab is the person's again
   // A leaked debugger refcount with no emulation is the one residue class
   // doctor --fix couldn't clear (the release path cleaned every marker but
   // the attached session; only a tab close freed it). Detach it, serialized
@@ -2394,6 +2395,9 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   emulatedTabs.delete(tabId);
   emulatedDsf.delete(tabId); // the pin died with the tab (declared below — listeners run post-eval)
   shotBaselines.delete(tabId); // full-png baselines must not outlive their tab
+  dialogAhead.delete(tabId); // its timer then finds nothing to end
+  dialogShowing.delete(tabId);
+  dialogSaid.delete(tabId);
   persist();
 });
 
@@ -2597,6 +2601,12 @@ async function attachDbg(tabId) {
     // event, and a stale stamp would needlessly extend the bfcache residual.
     dbgSince.set(tabId, Date.now());
     logLine('dbg +' + tabId);
+    // Page events on every session: Chrome lets the debugger answer a pop-up
+    // question (confirm, prompt) only when they were on BEFORE it opened, and
+    // only upload --chooser switched them on, so dialog answered "cannot be
+    // answered" after every recipe the manual named (backlog 3). Bounded: on a
+    // renderer that a question already blocks, Page.enable never answers.
+    await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {}), new Promise((r) => setTimeout(r, 500))]);
   } catch (e) {
     if (!/already attached/i.test(String(e))) {
       // Roll back against the CURRENT map value, not the pre-await capture —
@@ -2675,6 +2685,9 @@ chrome.debugger.onDetach.addListener((src) => {
     journal('dbg-external-detach', src.tabId);
   }
   emulatedTabs.delete(src.tabId);
+  // An answer given ahead dies with its session (its timer would detach nothing).
+  dialogAhead.delete(src.tabId); // its timer then finds nothing to end
+  dialogShowing.delete(src.tabId);
   // The DSF override must die with the session too — otherwise shot's dpr math
   // keeps reading a pin that no longer applies (stale after an infobar cancel
   // or a foreign-DevTools detach). Memory-only, so no hydration catch-up
@@ -6225,6 +6238,94 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
 // rewrites the store, and the action diffs against the WRONG baseline: false
 // 'uncertain', or A's effects showing in B's diff (stress-review finding).
 // The snap family serializes per tab; non-snap commands keep full parallelism.
+// What the page does while an action runs that its own answer can't see
+// (backlog 2, 5, 25): a pop-up question and what it got, a copy to the
+// clipboard that Chrome refused, and requests it started. The page's own
+// functions are wrapped for the action's time only, and put back after it
+// (a page that replaced one meanwhile keeps its own). A function, run through
+// injectMain: a strict CSP can't refuse it, so no debugger.
+// on: install, null. off: read and put back, { dialogs, copy, reqs, pending,
+// changed } — changed: the page's nodes moved after the action's own check.
+// settle: ms to wait for the requests to answer and the page to change.
+function actionWatch(on, settle) {
+  const W = '__bridgeWatch';
+  if (on) {
+    if (window[W]) return null;
+    const w = (window[W] = { dialogs: [], copy: [], reqs: 0, pending: 0, muts: 0, undo: [] });
+    const wrap = (obj, key, make) => {
+      if (!obj || typeof obj[key] !== 'function') return;
+      const own = Object.prototype.hasOwnProperty.call(obj, key), was = obj[key], fn = make(was);
+      try { obj[key] = fn; } catch { return; }
+      w.undo.push(() => { if (obj[key] === fn) { if (own) obj[key] = was; else delete obj[key]; } });
+    };
+    for (const k of ['alert', 'confirm', 'prompt'])
+      wrap(window, k, (was) => function (...a) {
+        const t = performance.now(), r = was.apply(this, a);
+        w.dialogs.push({ type: k, message: String(a[0] ?? '').slice(0, 200), answer: r === undefined ? null : r, ms: Math.round(performance.now() - t) });
+        return r;
+      });
+    const sent = (p) => { w.reqs++; w.pending++; Promise.resolve(p).catch(() => {}).finally(() => { w.pending--; }); };
+    wrap(window, 'fetch', (was) => function (...a) { const p = was.apply(this, a); sent(p); return p; });
+    if (window.XMLHttpRequest) wrap(XMLHttpRequest.prototype, 'send', (was) => function (...a) { sent(new Promise((r) => this.addEventListener('loadend', r, { once: true }))); return was.apply(this, a); });
+    if (navigator.clipboard) for (const k of ['writeText', 'write']) wrap(navigator.clipboard, k, (was) => function (...a) { const p = was.apply(this, a); p.then(() => w.copy.push('ok'), (e) => w.copy.push(e?.name || 'refused')); return p; });
+    wrap(document, 'execCommand', (was) => function (c, ...a) { const r = was.call(this, c, ...a); if (/^(copy|cut)$/i.test(String(c))) w.copy.push(r ? 'ok' : 'refused'); return r; });
+    const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
+    const mo = new MutationObserver((ms) => { for (const m of ms) if (!ours(m.target) && ![...m.addedNodes, ...m.removedNodes].every(ours)) w.muts++; });
+    mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+    w.undo.push(() => mo.disconnect());
+    w.stop = setTimeout(() => { for (const u of w.undo) u(); delete window[W]; }, 75000); // a read that never came
+    return null;
+  }
+  const w = window[W];
+  if (!w) return null;
+  const muts0 = w.muts;
+  const out = () => {
+    clearTimeout(w.stop);
+    for (const u of w.undo) u();
+    delete window[W];
+    return { dialogs: w.dialogs, copy: w.copy, reqs: w.reqs, pending: w.pending, changed: w.muts > muts0 };
+  };
+  if (!settle || !w.reqs) return out();
+  return new Promise((r) => {
+    const t0 = Date.now();
+    const look = () => (w.muts > muts0 || Date.now() - t0 > settle ? r(out()) : setTimeout(look, w.pending ? 50 : 150));
+    look();
+  });
+}
+const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
+const NO_EFFECT = / — no observable page effect: the app may ignore synthetic (clicks|keys) — retry with --trusted/;
+async function watched(tabId, msg, run) {
+  const on = await bounded(injectMain(tabId, actionWatch, [true]).then(() => true, () => false), 300);
+  let result = await raceDialog(tabId, run());
+  if (result?.waitingDialog) {
+    // The page waits for an answer: no script runs in it until then.
+    (msg._notes ||= []).push(`${result.waitingDialog} and waits for an answer, so the step may not be finished — ${DIALOG_NEXT(dialogShowing.get(tabId)?.type)}`);
+    msg._dialogWaits = true; // nothing reads the page until it is answered (observeDiff would hang)
+    const did = { click: 'clicked', press: 'pressed', hover: 'hovered', drag: 'dragged', fill: 'filled', type: 'typed into', paste: 'pasted into', clear: 'cleared', scroll: 'scrolled' }[msg.type] || msg.type;
+    return `${did} ${msg.type === 'press' ? msg.key : msg.target || msg.from || ''} — the page opened a pop-up question and waits for an answer`;
+  }
+  const said = dialogSaid.get(tabId);
+  dialogSaid.delete(tabId);
+  if (said) (msg._notes ||= []).push(...said);
+  if (!on) return result;
+  const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
+  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0]).then((r) => r?.[0]?.result, () => null), noEffect ? 3000 : 300);
+  if (!seen) return result;
+  const hidden = seen.dialogs.length && (await injectMain(tabId, () => document.visibilityState).then((r) => r?.[0]?.result, () => null)) === 'hidden';
+  for (const d of seen.dialogs) {
+    if (said) break; // the debugger answered it, and said so above
+    const asked = `the page asked ${quoteQ(d.message)} (${d.type})`;
+    if (d.type !== 'alert' && d.ms < 50 && hidden) (msg._notes ||= []).push(`${asked} and Chrome answered ${d.answer === false || d.answer === null ? 'no' : JSON.stringify(d.answer)} by itself, because this tab is not in front. To answer it yourself: dialog <match> accept (or dismiss; --text "…" for a prompt) before this step, then run it again`);
+    else if (d.ms < 50 && hidden) (msg._notes ||= []).push(`${asked} (an alert), and Chrome closed it by itself, because this tab is not in front`);
+  }
+  if (seen.copy.length && !seen.copy.includes('ok')) (msg._notes ||= []).push(`the page tried to copy to the clipboard and Chrome refused it (${seen.copy[0]}): ${msg.trusted ? 'it needs the page in front and focused' : 'a synthetic click is not a person\'s gesture — run this step with --trusted'}`);
+  if (noEffect && seen.reqs) {
+    const pending = seen.pending ? `, ${seen.pending} still waiting for an answer` : '';
+    result = result.replace(NO_EFFECT, seen.changed ? ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending}, and then changed` : ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending} and has not changed yet: wait for its result (wait <match> --text "…"), and don't run this step again`);
+  }
+  return result;
+}
+
 const snapQ = new Map(); // tabId -> chain (self-pruning, groupChain-style)
 function withSnap(tabId, fn) {
   const run = (snapQ.get(tabId) || Promise.resolve()).then(fn);
@@ -6238,7 +6339,8 @@ function withSnap(tabId, fn) {
 // ACTION's effects. It used to diff against "whatever the agent last snapped"
 // — click A, then click B --diff showed A's effects in B's diff, and with no
 // prior snap it returned a full tree labeled as a diff.
-async function actAndVerify(tabId, msg, run) {
+async function actAndVerify(tabId, msg, run0) {
+  const run = (check) => watched(tabId, msg, () => run0(check));
   if (!msg.diff) {
     const url0 = (await chrome.tabs.get(tabId).catch(() => null))?.url;
     const result = await run();
@@ -6265,6 +6367,7 @@ async function actAndVerify(tabId, msg, run) {
     await runEval(tabId, SNAP_SRC(null, false, false)); // pre-action baseline, read last: what the page does by itself after it shows as the action's diff
     check();
     const result = await run(check);
+    if (msg._dialogWaits) return result;
     return await observeDiff(tabId, result, url0, doc0, wall0);
   });
 }
@@ -7107,6 +7210,65 @@ async function cmdFetch(tab, msg) {
 // A JS dialog (alert/confirm/prompt) blocks the renderer: every eval and
 // synthetic key wedges to the server's 70s timeout, so the agent cannot
 // rescue itself without CDP — the one channel that answers a dialog.
+// Pop-up questions (alert, confirm, prompt) seen through a debugger session
+// (attachDbg switches Page events on): the one showing now, per tab, and the
+// answers given ahead of time (dialog <match> accept|dismiss with no question
+// showing). An answer given ahead holds a session on the tab, with focus
+// emulation on a hidden tab, so the question opens there instead of Chrome
+// answering it "no" by itself; it is used by the next question or lapses.
+const dialogShowing = new Map(); // tabId -> { type, message }
+const dialogAhead = new Map(); // tabId -> { answers: [{ accept, text }], timer, focus }
+const dialogSaid = new Map(); // tabId -> lines for the next answer (what was asked, what it got)
+const dialogWaiters = new Map(); // tabId -> Set of resolvers: a command racing a question that waits
+const DIALOG_AHEAD_MS = 60_000;
+const quoteQ = (s) => JSON.stringify(String(s ?? '').replace(/\s+/g, ' ').slice(0, 120));
+chrome.debugger.onEvent.addListener((src, method, params) => {
+  const tabId = src.tabId;
+  if (method === 'Page.javascriptDialogClosed') return void dialogShowing.delete(tabId);
+  if (method !== 'Page.javascriptDialogOpening' || params?.type === 'beforeunload') return;
+  const ahead = dialogAhead.get(tabId);
+  const answer = ahead?.answers.shift();
+  const asked = `the page asked ${quoteQ(params.message)} (${params.type})`;
+  if (!answer) {
+    dialogShowing.set(tabId, { type: params.type, message: params.message });
+    for (const r of dialogWaiters.get(tabId) || []) r(asked);
+    return;
+  }
+  const said = answer.accept ? (params.type === 'prompt' && answer.text ? `accept with ${quoteQ(answer.text)}` : 'accept') : 'dismiss';
+  // Said before it is sent: the step that made the page ask can end before this call's own answer comes back.
+  dialogSaid.set(tabId, [...(dialogSaid.get(tabId) || []), `${asked}: answered ${said}, as dialog gave ahead`]);
+  chrome.debugger
+    .sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: answer.accept, ...(answer.text ? { promptText: answer.text } : {}) })
+    .catch((e) => logLine('dialog answer failed: ' + errText(e)));
+  if (!ahead.answers.length) endDialogAhead(tabId);
+});
+async function endDialogAhead(tabId) {
+  const ahead = dialogAhead.get(tabId);
+  if (!ahead) return;
+  dialogAhead.delete(tabId);
+  clearTimeout(ahead.timer);
+  if (ahead.focus) await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+  await detachDbg(tabId);
+}
+// A command that waits on the page (a click whose handler asks a question)
+// answers when a question opens with none given ahead: the page is blocked
+// until someone answers, and every command on the tab waited its 70 s.
+function raceDialog(tabId, work) {
+  if (dialogShowing.has(tabId)) return work;
+  let done;
+  const asked = new Promise((r) => {
+    done = r;
+    if (!dialogWaiters.has(tabId)) dialogWaiters.set(tabId, new Set());
+    dialogWaiters.get(tabId).add(r);
+  });
+  const off = () => {
+    dialogWaiters.get(tabId)?.delete(done);
+    if (!dialogWaiters.get(tabId)?.size) dialogWaiters.delete(tabId);
+  };
+  return Promise.race([work, asked.then((q) => ({ waitingDialog: q }))]).finally(off);
+}
+const DIALOG_NEXT = (type) => 'answer it: dialog <match> accept' + (type === 'prompt' ? ' --text "…"' : '') + ' or dialog <match> dismiss';
+
 async function cmdDialog(tab, msg) {
   // Ground truth (live, Chrome 152): handleJavaScriptDialog only answers a
   // dialog when the session's Page domain was enabled BEFORE the dialog
@@ -7115,14 +7277,18 @@ async function cmdDialog(tab, msg) {
   // the box sits on screen. CDP cannot rescue a stuck tab — but NAVIGATION
   // drops the dialog and revives the renderer (verified against a real
   // 40-minute-stuck alert: nav <match> <url> unwedged it instantly).
+  // attachDbg switches them on at every attach since backlog 3.
+  const showing = dialogShowing.get(tab.id);
   return await withDbg(tab.id, async () => {
     try {
       await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.handleJavaScriptDialog', {
         accept: msg.accept !== false,
         ...(msg.text ? { promptText: msg.text } : {}),
       });
+      dialogShowing.delete(tab.id);
     } catch (e) {
       if (!/No dialog is showing/.test(errText(e))) throw e;
+      dialogShowing.delete(tab.id);
       // "No dialog is showing" + a BLOCKED renderer = a native dialog CDP
       // can't touch. Distinguish it from the honest no-dialog case with a
       // short probe: a blocked renderer can't run any script.
@@ -7135,10 +7301,36 @@ async function cmdDialog(tab, msg) {
           'a dialog IS showing but cannot be answered over CDP on this Chrome (the debugger must have attached before the dialog opened). ' +
             'Dismiss it by navigating — nav <match> <any url> drops the dialog and revives the tab — or: close <match>'
         );
-      throw new Error(errText(e)); // renderer alive → genuinely no dialog — the cause, not the protocol JSON envelope
+      return null; // renderer alive → no question showing: this answer is for the next one
     }
-    return (msg.accept === false ? 'dismissed' : 'accepted') + ' dialog on tab ' + tab.id;
-  });
+    return (msg.accept === false ? 'dismissed' : 'accepted') + (showing ? ` ${quoteQ(showing.message)} (${showing.type})` : ' dialog') + ' on tab ' + tab.id;
+  }).then((said) => said ?? dialogAheadFor(tab, msg));
+}
+// No question showing: keep this answer for the next one (several calls queue,
+// in order: a confirm, then a prompt). The session and its focus emulation
+// stay until the last one is used or a minute passes.
+async function dialogAheadFor(tab, msg) {
+  let ahead = dialogAhead.get(tab.id);
+  if (!ahead) {
+    await attachDbg(tab.id);
+    ahead = { answers: [], timer: null, focus: false };
+    dialogAhead.set(tab.id, ahead);
+    try {
+      // A hidden tab: Chrome answers a question "no" by itself unless the page counts as in front.
+      if ((await runEval(tab.id, 'document.visibilityState').catch(() => null)) === 'hidden') {
+        await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+        ahead.focus = true;
+      }
+    } catch (e) {
+      await endDialogAhead(tab.id);
+      throw e;
+    }
+  }
+  clearTimeout(ahead.timer);
+  ahead.timer = setTimeout(() => endDialogAhead(tab.id), DIALOG_AHEAD_MS);
+  ahead.answers.push({ accept: msg.accept !== false, ...(msg.text ? { text: msg.text } : {}) });
+  const n = ahead.answers.length;
+  return `no question is showing on tab ${tab.id}, so this answer (${msg.accept === false ? 'dismiss' : 'accept'}${msg.text ? ' with ' + quoteQ(msg.text) : ''}) is kept for the ${n === 1 ? 'next one' : 'question after the ' + (n - 1) + ' answer' + (n === 2 ? '' : 's') + ' given before it'} the page asks in the next ${DIALOG_AHEAD_MS / 1000} s: now run the step that makes it ask (click <match> …)${ahead.focus ? ". The tab is hidden, so focus emulation is on until then (the page counts as in front and seen, and Chrome's debugging bar shows)" : ''}`;
 }
 
 // File upload: eval can't touch <input type=file> (JS-set values are ignored

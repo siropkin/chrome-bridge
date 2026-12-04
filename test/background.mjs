@@ -656,6 +656,7 @@ function actionQueue({ baseline = async () => {} } = {}) {
     ownershipSeq: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
     runEval: baseline, SNAP_SRC: () => '', WALL_SRC: '', observeDiff: async (_tabId, result) => result,
+    watched: (_tabId, _msg, run) => run(),
   });
   vm.runInContext(queueSource, context);
   return context;
@@ -776,6 +777,7 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
     runEval: async (_tabId, src) => { order.push(src); if (src === 'WALL') return { captcha: 'reCAPTCHA' }; },
     SNAP_SRC: () => 'SNAP', WALL_SRC: 'WALL',
     observeDiff: async (...args) => args,
+    watched: (_tabId, _msg, run) => run(),
   });
   vm.runInContext(queueSource, context);
   const args = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { order.push('act'); return 'clicked'; });
@@ -1844,7 +1846,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   const blocker = deferred();
   const cleanup = deferred();
   Object.assign(context, {
-    netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), tabOwner: new Map([[7, 'local']]),
+    netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), dialogAhead: new Map(), tabOwner: new Map([[7, 'local']]),
     failedSinceOk: new Map(), emulatedTabs: new Set([7]), cdpRefs: new Map(),
     stopTick() {}, clearEmulation() {},
     withCdp: () => cleanup.promise,
@@ -3073,7 +3075,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   let replaced, closed;
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
-  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines'].map((name) => [name, new Map()]));
+  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
@@ -4847,4 +4849,113 @@ test('shot --box: an element that is not there, or has no size, is the caller\'s
   shot.chrome.debugger = { sendCommand: async () => ({ cssContentSize: { width: 1280, height: 20000 }, cssVisualViewport: { clientWidth: 1265, clientHeight: 800, pageX: 0, pageY: 300 } }) };
   shot.drawBoxes = async (b64, msg, rects, area, how, capped) => json({ area, capped, low: how({ y: 16200, target: '#low' }), panel: how({ y: 900, target: '#in-panel' }) });
   assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', full: true, max: 0, boxes: [{ target: '#save' }] }), json({ area: { x: -0, y: -300, w: 1280, h: 16384 }, capped: false, low: 'it is past the 16384 px of height a --full shot holds: take that part with --crop', panel: "it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> #in-panel) and take the shot without --full" }));
+});
+
+// Backlog 2 and 3 (research 2026-12-04): a question Chrome answered "no" in a hidden
+// tab read as "clicked", and dialog could not answer one after any recipe the manual named.
+test('dialog: every attach switches Page events on (bounded), so a question that opens later can be answered', () => {
+  const attach = source.slice(source.indexOf('async function attachDbg('), source.indexOf('async function detachDbg('));
+  assert.match(attach, /await chrome\.debugger\.attach\(\{ tabId \}, '1\.3'\);[\s\S]*?Promise\.race\(\[chrome\.debugger\.sendCommand\(\{ tabId \}, 'Page\.enable'\)\.catch\(\(\) => \{\}\), new Promise\(\(r\) => setTimeout\(r, 500\)\)\]\)/);
+});
+
+function dialogWorker() {
+  let onEvent;
+  const sent = [];
+  const detached = [];
+  const context = vm.createContext({
+    setTimeout, clearTimeout, Promise, JSON, String, Set, Map,
+    logLine() {},
+    errText: (e) => String(e?.message || e),
+    detachDbg: async (tabId) => { detached.push(tabId); },
+    chrome: { debugger: { onEvent: { addListener: (fn) => { onEvent = fn; } }, sendCommand: async (target, method, params) => { sent.push([target.tabId, method, params]); } } },
+  });
+  const state = vm.runInContext(source.slice(source.indexOf('const dialogShowing = new Map();'), source.indexOf('async function cmdDialog(')) + '\n({ dialogShowing, dialogAhead, dialogSaid, dialogWaiters, raceDialog })', context);
+  return { context: state, sent, detached, fire: (tabId, method, params) => onEvent({ tabId }, method, params) };
+}
+
+test('dialog: answers given ahead are used in order by the next questions, and say so; the last one ends the session', async () => {
+  const { context, sent, detached, fire } = dialogWorker();
+  context.dialogAhead.set(7, { answers: [{ accept: true }, { accept: true, text: 'old stock' }], timer: null, focus: false });
+  fire(7, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete item 42?' });
+  fire(7, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'Why do you delete it?' });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.map(([, m, p]) => [m, p]))), [['Page.handleJavaScriptDialog', { accept: true }], ['Page.handleJavaScriptDialog', { accept: true, promptText: 'old stock' }]]);
+  assert.deepEqual([...context.dialogSaid.get(7)], ['the page asked "Delete item 42?" (confirm): answered accept, as dialog gave ahead', 'the page asked "Why do you delete it?" (prompt): answered accept with "old stock", as dialog gave ahead']);
+  assert.deepEqual(detached, [7], 'the session held for them is let go after the last one');
+  assert.equal(context.dialogAhead.has(7), false);
+});
+
+test('dialog: a question with no answer given ahead ends a step that waits on it, instead of the 70 s cap', async () => {
+  const { context, fire } = dialogWorker();
+  const step = context.raceDialog(7, new Promise(() => {})); // a click whose handler waits on the question
+  fire(7, 'Page.javascriptDialogOpening', { type: 'prompt', message: 'Why?' });
+  assert.deepEqual({ ...(await step) }, { waitingDialog: 'the page asked "Why?" (prompt)' });
+  assert.deepEqual({ ...context.dialogShowing.get(7) }, { type: 'prompt', message: 'Why?' });
+  assert.equal(context.dialogWaiters.has(7), false, 'the waiter is gone once the race ends');
+  fire(7, 'Page.javascriptDialogClosed', {});
+  assert.equal(context.dialogShowing.has(7), false);
+  fire(7, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' });
+  assert.equal(context.dialogShowing.has(7), false, 'leaving a page is not a question an agent answers here');
+});
+
+test('action watch: what a page asked and got, a copy Chrome refused and requests started are read, and the page\'s own functions are put back', async () => {
+  const page = { performance: { now: () => 0 }, setTimeout, clearTimeout, Promise, String, Object, Date };
+  const confirm = () => false;
+  const fetch = () => Promise.resolve('r');
+  const execCommand = () => false;
+  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {} } });
+  page.MutationObserver = class { observe() {} disconnect() {} };
+  page.window = page;
+  const actionWatch = vm.runInNewContext(source.slice(source.indexOf('function actionWatch('), source.indexOf('const bounded = ')) + '; actionWatch', page);
+  assert.equal(actionWatch(true), null);
+  assert.notEqual(page.confirm, confirm, 'wrapped while the action runs');
+  assert.equal(page.confirm('Delete item 42?'), false, 'the page gets what Chrome answered');
+  await page.fetch('/api/save');
+  assert.equal(page.document.execCommand('copy'), false);
+  const seen = actionWatch(false, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false });
+  assert.equal(page.confirm, confirm, 'put back after it');
+  assert.equal(page.fetch, fetch);
+  assert.equal(page.document.execCommand, execCommand);
+  assert.equal(page.__bridgeWatch, undefined);
+});
+
+function watchedWorker(seen, { hidden = true, said = null } = {}) {
+  const calls = [];
+  const context = vm.createContext({
+    setTimeout, clearTimeout, Promise, JSON, String, Set, Map,
+    raceDialog: (_tabId, work) => work, actionWatch: function actionWatch() {},
+    dialogSaid: new Map(said ? [[7, said]] : []), dialogShowing: new Map(),
+    injectMain: async (_tabId, func, args) => { calls.push(args || []); if (!args) return [{ result: hidden ? 'hidden' : 'visible' }]; return [{ result: args[0] ? null : seen }]; },
+  });
+  vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
+  return { context, calls };
+}
+
+test('action watch: a question Chrome answered "no" in a hidden tab, and a copy it refused, are said beside the answer (backlog 2, 25)', async () => {
+  const { context } = watchedWorker({ dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['NotAllowedError', 'refused'], reqs: 0, pending: 0, changed: false });
+  const msg = { type: 'click', target: '#del' };
+  assert.equal(await context.watched(7, msg, async () => 'clicked #del'), 'clicked #del');
+  assert.deepEqual([...msg._notes], [
+    'the page asked "Delete item 42?" (confirm) and Chrome answered no by itself, because this tab is not in front. To answer it yourself: dialog <match> accept (or dismiss; --text "…" for a prompt) before this step, then run it again',
+    "the page tried to copy to the clipboard and Chrome refused it (NotAllowedError): a synthetic click is not a person's gesture — run this step with --trusted",
+  ]);
+  const ahead = watchedWorker({ dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: true, ms: 30 }], copy: [], reqs: 0, pending: 0, changed: false }, { hidden: false, said: ['the page asked "Delete item 42?" (confirm): answered accept, as dialog gave ahead'] });
+  const msg2 = { type: 'click', target: '#del' };
+  await ahead.context.watched(7, msg2, async () => 'clicked #del');
+  assert.deepEqual([...msg2._notes], ['the page asked "Delete item 42?" (confirm): answered accept, as dialog gave ahead'], 'one line for one question');
+});
+
+test('action watch: a click that sent a request is never told to retry (backlog 5: "retry with --trusted" on clicks that had worked)', async () => {
+  const NO = ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
+  const later = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 0, changed: true });
+  assert.equal(await later.context.watched(7, { type: 'click' }, async () => 'clicked #save' + NO), 'clicked #save — the page sent 1 request, and then changed');
+  assert.equal(later.calls[1][1], 2500, 'with the warning, the read waits for the request and the page');
+  const still = watchedWorker({ dialogs: [], copy: [], reqs: 2, pending: 1, changed: false });
+  assert.equal(await still.context.watched(7, { type: 'press' }, async () => 'pressed Enter on <input> — no observable page effect: the app may ignore synthetic keys — retry with --trusted'), 'pressed Enter on <input> — the page sent 2 requests, 1 still waiting for an answer and has not changed yet: wait for its result (wait <match> --text "…"), and don\'t run this step again');
+  const none = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  assert.equal(await none.context.watched(7, { type: 'click' }, async () => 'clicked #x' + NO), 'clicked #x' + NO, 'no request: the warning stands');
+  const clean = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 1, changed: false });
+  await clean.context.watched(7, { type: 'click' }, async () => 'clicked #x');
+  assert.equal(clean.calls[1][1], 0, 'a click that already shows an effect waits for nothing');
 });
