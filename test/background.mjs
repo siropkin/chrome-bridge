@@ -5224,3 +5224,37 @@ test('hover and drag watch every root their elements sit in: a change inside a w
   const got = rootsOf(item);
   assert.ok(got.length === 3 && got[0] === shadow && got[1] === frameDoc && got[2] === document, 'the shadow root, the frame\'s document, the page');
 });
+
+test('nav --back/--forward: the tab goes through its own history and the answer names where it came to; with nowhere to go it says so, and a cloud link gets no address of an off-limits page (backlog 21)', async () => {
+  const start = source.indexOf("  if (msg.type === 'navigate') {\n    const tab = await findTab(msg);");
+  const block = source.slice(start, source.indexOf("  if (msg.type === 'close') {", start));
+  const calls = [];
+  let history = ['https://a.test/1', 'https://a.test/2'];
+  let off = null;
+  const context = vm.createContext({
+    URL,
+    findTab: async () => ({ id: 7, url: history.at(-1) }),
+    waitForLoad: async () => true,
+    markTab: async () => {},
+    offLimitsLanding: async () => off,
+    chrome: {
+      tabs: {
+        goBack: async (id) => { calls.push(['back', id]); if (history.length < 2) throw new Error('Cannot find a next page in history.'); history = history.slice(0, -1); },
+        goForward: async () => { throw new Error('Cannot find a next page in history.'); },
+        update: async () => calls.push(['update']),
+        get: async () => ({ id: 7, url: history.at(-1), title: 'Page ' + history.length }),
+      },
+    },
+  });
+  vm.runInContext('async function nav(msg) {\n' + block + '\n}', context);
+  assert.deepEqual({ ...(await context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' })) }, { id: 7, loaded: true, url: 'https://a.test/1', title: 'Page 1' });
+  assert.deepEqual(calls, [['back', 7]], 'no tabs.update');
+  await assert.rejects(context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' }), /^Error: this tab has no page to go back to — nothing changed$/);
+  await assert.rejects(context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'forward' }), /^Error: this tab has no page to go forward to — nothing changed$/);
+  history = ['https://a.test/1', 'http://10.0.0.1/'];
+  off = '10.0.0.1 — on this computer';
+  history.push('https://a.test/3');
+  const cloud = { ...(await context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' })) };
+  assert.equal(cloud.url, undefined);
+  assert.equal(cloud.note, 'went to 10.0.0.1 — on this computer');
+});

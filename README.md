@@ -183,6 +183,7 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 - "Check my dashboard every morning and post the change to Slack." A cron-launched agent uses the tab that's already logged in. If a login wall shows up, `wait --human` hands the tab to you.
 - Fill a CMS from a CSV without logging in again.
 - Compare a staging build against the Figma mockup. [The mockup-comparison recipe](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) is the checklist, and there's an 8px alignment grid overlay.
+- Go back or forward in a tab, as its Back button does: `nav <tab> --back`, `nav <tab> --forward`.
 - See a page in a mobile view without resizing your window: `emulate <tab> 390 844 mobile`.
 - See a page in dark mode, offline, on a slow network or in another city, for that tab only: `emulate <tab> dark`, `emulate <tab> offline`, `emulate <tab> slow`, `emulate <tab> geo 38.72 -9.14`; `unemulate <tab>` ends it.
 - Work in an existing authenticated session, including SSO and internal dashboards behind a VPN. This does not bypass login challenges or anti-bot restrictions.

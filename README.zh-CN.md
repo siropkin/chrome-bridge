@@ -181,6 +181,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - "每天早上看一眼我的仪表盘,把变化发到 Slack。"cron 启动的智能体直接用已登录的标签页。遇到登录墙时,`wait --human` 会把标签页交给你。
 - 从 CSV 填写 CMS,不用重新登录。
 - 对照 Figma 设计稿检查 staging 构建。[设计稿对照流程](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) 是检查清单,还有 8px 对齐网格叠加层。
+- 像浏览器的后退按钮一样在标签页里后退或前进:`nav <tab> --back`、`nav <tab> --forward`。
 - 不调整窗口大小就能看页面的移动端视图:`emulate <tab> 390 844 mobile`。
 - 只对这个标签页模拟深色模式、离线、慢速网络或另一个城市的位置:`emulate <tab> dark`、`emulate <tab> offline`、`emulate <tab> slow`、`emulate <tab> geo 38.72 -9.14`;`unemulate <tab>` 结束模拟。
 - 在已有登录会话中工作,包括 SSO 和 VPN 后面的内部仪表盘。这不会绕过登录验证或反机器人限制。

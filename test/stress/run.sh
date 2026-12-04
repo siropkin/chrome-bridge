@@ -980,6 +980,12 @@ s_misc() {
   [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails"
   [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "online keeps dark" || bad "online ended dark too"
   "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
+  # nav --back/--forward (backlog 21): the tab's own history, and the answer names the page
+  "${CLI[@]}" nav "$M" "$FX/static.html?x=hist" >/dev/null 2>&1
+  "${CLI[@]}" nav "$M" --back >"$OUT/08-hist.log" 2>&1
+  assert_grep "nav --back names the page it came to" "$OUT/08-hist.log" '"url":"[^"]*x=marks"'
+  "${CLI[@]}" nav "$M" --forward >>"$OUT/08-hist.log" 2>&1
+  assert_grep "nav --forward comes back" "$OUT/08-hist.log" '"url":"[^"]*x=hist"'
   # resize + back: it changes the person's real window (and a maximized or
   # fullscreen one comes back as a normal one), so locally it is skipped.
   if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then

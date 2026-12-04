@@ -102,7 +102,7 @@
     entry('profiles', 'Local admin', L, 'profiles', RO),
     entry('doctor', 'Housekeeping', B, 'doctor [--fix]'),
     entry('open', 'Navigate', B, 'open <url> [--snap]'),
-    entry('nav', 'Navigate', B, 'nav <match> <url> [--diff]', { aliases: ['navigate'] }),
+    entry('nav', 'Navigate', B, 'nav <match> <url|--back|--forward> [--diff]', { aliases: ['navigate'] }),
     entry('close', 'Navigate', B, 'close <match> [--all]', { destructive: true }),
     entry('snap', 'Observe', B, 'snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]', RO),
     entry('click', 'Act', B, 'click <match> <@ref|css> [--dbl] [--diff] [--trusted]'),
@@ -362,9 +362,15 @@
         // Match/action commands fail locally on a typoed flag. Silently
         // ignoring --dfif here is worse than a normal usage error: an agent can
         // reasonably believe its requested observation mode ran on a real tab.
-        const rest = takeFlags(args, ['--diff'], 2, 'nav <match> <url> [--diff]');
-        if (rest.length !== 2) fail('usage: nav <match> <url> [--diff]');
-        return out({ type: 'navigate', urlMatch: rest[0], url: rest[1], ...(args.includes('--diff') ? { diff: true } : {}) });
+        // --back/--forward: the tab's own history (backlog 21: agents used
+        // eval history.back()). In place of the url, never beside it.
+        const USAGE_NAV = 'nav <match> <url|--back|--forward> [--diff]';
+        const way = ['--back', '--forward'].filter((f) => args.includes(f));
+        const rest = takeFlags(args, ['--diff', '--back', '--forward'], way.length ? 1 : 2, USAGE_NAV);
+        if (way.length > 1 || rest.length !== (way.length ? 1 : 2)) fail('usage: ' + USAGE_NAV);
+        const diff = args.includes('--diff') ? { diff: true } : {};
+        if (way.length) return out({ type: 'navigate', urlMatch: rest[0], history: way[0].slice(2), ...diff });
+        return out({ type: 'navigate', urlMatch: rest[0], url: rest[1], ...diff });
       }
 
       case 'close': {
@@ -979,7 +985,7 @@
   // the cli's: its throw would cost server.mjs's ring the whole entry.
   const REPLAY = {
     open: (m) => `open ${shellq(m.url)}${m.snap ? ' --snap' : ''}`,
-    navigate: (m) => `nav ${shellq(m.urlMatch)} ${shellq(m.url)}${D(m)}`,
+    navigate: (m) => `nav ${shellq(m.urlMatch)} ${m.history === 'back' || m.history === 'forward' ? '--' + m.history : shellq(m.url)}${D(m)}`,
     close: (m) => `close ${shellq(m.urlMatch)}${m.all ? ' --all' : ''}`,
     mark: (m) => `mark ${shellq(m.urlMatch)}`,
     release: (m) => `release ${shellq(m.urlMatch)}`,

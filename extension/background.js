@@ -8255,7 +8255,8 @@ async function handle(msg) {
   // (stress: open "::x" created a driven chrome-extension://… tab and reported
   // ok, unmatchable until it committed). Validate before any tab exists — one
   // guard here covers both creators and every caller of them.
-  if (msg.type === 'open' || msg.type === 'navigate') {
+  if (msg.type === 'navigate' && msg.history !== undefined && msg.history !== 'back' && msg.history !== 'forward') throw new Error('nav: history is back or forward');
+  if (msg.type === 'open' || (msg.type === 'navigate' && !msg.history)) {
     let u;
     try {
       u = new URL(msg.url);
@@ -8433,7 +8434,13 @@ async function handle(msg) {
     // Listener before update: a fast page can hit 'complete' before
     // tabs.update resolves, and a missed event would mean a wasted 8s wait.
     const loaded = waitForLoad(tab.id);
-    await chrome.tabs.update(tab.id, { url: msg.url });
+    if (msg.history) {
+      // The tab's own history, as the person's Back button: a page kept in
+      // Chrome's back/forward cache comes back as it was left.
+      await (msg.history === 'back' ? chrome.tabs.goBack(tab.id) : chrome.tabs.goForward(tab.id)).catch((e) => {
+        throw /history/i.test(String(e?.message || e)) ? new Error(`this tab has no page to go ${msg.history} to — nothing changed`) : e;
+      });
+    } else await chrome.tabs.update(tab.id, { url: msg.url });
     // Fire-and-forget, like every other mark site: markTab's injectBanner can
     // pend on the uncommitted navigation tabs.update just started (the same
     // trap findTab's comment documents) — awaiting it would strand the whole
@@ -8452,6 +8459,13 @@ async function handle(msg) {
       if (wall.login) return 'needs_human · navigated to a login/2FA wall — ' + HAND_OFF_LOGIN;
       const snap = await runEval(tab.id, SNAP_SRC(null, false, false));
       return `succeeded · navigated${complete ? '' : ' (still loading)'} — fresh snap (refs are new):\n${snap}`;
+    }
+    if (msg.history) {
+      // Where it went: the agent did not name it. A cloud link gets no
+      // address of a page it may not read, only that it is one.
+      const off = await offLimitsLanding(tab.id);
+      const now = off ? null : await chrome.tabs.get(tab.id).catch(() => null);
+      return { id: tab.id, loaded: complete, ...(off ? { note: 'went to ' + off } : { url: now?.url, title: now?.title }) };
     }
     return { id: tab.id, loaded: complete };
   }

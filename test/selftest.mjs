@@ -1069,7 +1069,7 @@ try {
     assert(r.status === 0 && r.stdout === helpSnap.stdout, `cli ${argv.join(' ')} = help snap`, r.stdout + r.stderr);
   }
   const helpAlias = await cli('navigate', '--help');
-  assert(helpAlias.status === 0 && helpAlias.stdout.startsWith('  nav <match> <url>'), 'cli help follows an alias (navigate → nav)', helpAlias.stdout + helpAlias.stderr);
+  assert(helpAlias.status === 0 && helpAlias.stdout.startsWith('  nav <match> <url|--back|--forward>'), 'cli help follows an alias (navigate → nav)', helpAlias.stdout + helpAlias.stderr);
   const helpShared = await cli('help', 'release');
   assert(helpShared.status === 0 && helpShared.stdout.startsWith('  mark|release <match>'), 'cli help release prints the shared mark|release line', helpShared.stdout + helpShared.stderr);
   const helpUnknown = await cli('help', 'nope');
@@ -1154,7 +1154,7 @@ try {
     // strings relative to the extension itself (stress: open "::x" created a
     // driven chrome-extension://… tab and reported ok).
     assert(
-      bg.includes("msg.type === 'open' || msg.type === 'navigate'") && bg.includes('invalid URL '),
+      bg.includes("msg.type === 'open' || (msg.type === 'navigate' && !msg.history)") && bg.includes('invalid URL '),
       'ext: open/nav validate the URL before creating a tab'
     );
     // A stray unemulate (nothing emulated) must no-op cleanly — the CDP clear

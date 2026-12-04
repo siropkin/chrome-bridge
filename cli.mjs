@@ -316,8 +316,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     loaded:false means the cap fired on a still-loading page —
                                     snap/eval/wait --text work on what's there); --snap prints
                                     the new tab's snap under the reply, in the same call
-  nav <match> <url> [--diff]        navigate matching tab (waits for load, 8s cap;
+  nav <match> <url|--back|--forward> [--diff]   navigate matching tab (waits for load, 8s cap;
                                     same loaded:false semantics as open)
+                                    --back/--forward: the tab's own history, as the Back
+                                    button; the answer names the page it came to
   close <match> [--all]             close the matching tab — --all closes every match
                                     (the remedy for identical-URL tabs no <match> can separate)
   snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]

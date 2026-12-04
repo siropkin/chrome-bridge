@@ -28,11 +28,13 @@ open <url> [--snap]               open + mark a new tab (waits for load, 8s cap;
                                   chrome://, chrome-extension://, and Web Store targets
                                   are REFUSED (Chrome blocks scripting there — the tab
                                   could never be driven); same for nav
-nav <match> <url> [--diff]        navigate matching tab (waits for load, 8s cap;
+nav <match> <url|--back|--forward> [--diff]   navigate matching tab (waits for load, 8s cap;
                                   same loaded:false semantics as open). Nav to the URL
                                   the tab already shows IS a reload (state resets) —
                                   the result warns; skip nav to drive the page as-is.
-                                  Only --diff is accepted; typos fail before routing
+                                  --back/--forward: the tab's own history, as the Back
+                                  button; the answer names the page it came to.
+                                  Typoed flags fail before routing
 close <match> [--all]             close the matching tab — --all closes every match
                                   (the remedy for identical-URL tabs no <match> can separate)
 snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]
