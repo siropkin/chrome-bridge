@@ -79,8 +79,9 @@ dialog <match> accept|dismiss [--text s]
                                   answer a page's pop-up question (alert, confirm, prompt;
                                   --text answers a prompt). Give it BEFORE the step that
                                   makes the page ask: with no question showing, the answer
-                                  is kept for the next one (call it again for a second
-                                  question; it lapses after 60 s), and on a hidden tab
+                                  is kept for the next one, during the next step only
+                                  (call it again for a second question; it lapses after
+                                  60 s), and on a hidden tab
                                   focus emulation stays on until then, or Chrome answers
                                   "no" by itself. A question that opens with no answer
                                   given ends that step early ("waits for an answer"):

@@ -3195,7 +3195,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
         }
       // What the page sent, when Chrome left it out of the first notice.
       for (const [id, r] of c)
-        if (r.req?.hasPostData && sentText(r.req) == null && (har || (bodyFilter && r.url.includes(bodyFilter)))) {
+        if (!publicOnly && r.req?.hasPostData && sentText(r.req) == null && (har || (bodyFilter && r.url.includes(bodyFilter)))) {
           const p = await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Network.getRequestPostData', { requestId: id }), c.dead]).catch(() => null);
           if (p?.postData != null) r.req = { ...r.req, postData: p.postData };
         }
@@ -3250,7 +3250,8 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     const ms = r.ms !== undefined ? ' ' + r.ms + 'ms' : '';
     lines.push(`${r.method} ${status} ${u}${kb}${ms}${r.init || ''}`);
     // What the page sent: no command showed it (backlog 7).
-    const sent = bodyFilter && r.url.includes(bodyFilter) ? sentText(r.req) : null;
+    // A cloud capture keeps none: a sign-in form sends the password (review).
+    const sent = !publicOnly && bodyFilter && r.url.includes(bodyFilter) ? sentText(r.req) : null;
     if (sent) lines.push('  ↳ sent: ' + (sent.length > 1500 ? sent.slice(0, 1500) + ` … ${sent.length - 1500} chars more` : sent).replace(/\s+/g, ' ').trim());
     if (r.body) lines.push('  ↳ ' + r.body.replace(/\s+/g, ' ').trim());
     if (lines.length >= 100) { lines.push('… truncated at 100 requests — use --filter'); break; }
@@ -3310,7 +3311,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
           // The wire's headers, when Chrome sent them, are the whole set.
           const reqH = c.xreq.get(id) || r.req?.headers;
           const resH = c.xres.get(id) || r.res?.headers;
-          const sent = sentText(r.req);
+          const sent = publicOnly ? null : sentText(r.req);
           return {
           startedDateTime: r.wall != null ? new Date(r.wall * 1000).toISOString() : new Date(r.t).toISOString(),
           time: r.ms || 0,
@@ -5778,7 +5779,11 @@ const hoverSrc = (target) => `(async () => {
   let moved = false;
   const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
   const mo = new MutationObserver((ms) => { if (ms.some((m) => !ours(m.target))) moved = true; });
-  mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  // Each root the element sits in (a web component's shadow root, a frame's
+  // document, the page): a change inside a root is not seen from outside it (review).
+  const rootsOf = (e) => { const out = []; for (let n = e, r; n && (r = n.getRootNode()); n = r.nodeType === 11 ? r.host : r !== document ? r.defaultView?.frameElement : null) out.push(r); return out; };
+  const watchRoots = (mo, els) => { for (const r of new Set(els.flatMap(rootsOf))) mo.observe(r.nodeType === 9 ? r.documentElement : r, { childList: true, subtree: true, attributes: true, characterData: true }); };
+  watchRoots(mo, [el]);
   el.dispatchEvent(new PointerEvent('pointerover', o));
   el.dispatchEvent(new MouseEvent('mouseover', o));
   el.dispatchEvent(new MouseEvent('mouseenter', { ...o, bubbles: false }));
@@ -5822,7 +5827,11 @@ const dragSrc = (from, to) => `(async () => {
   let moved = false;
   const ours = (n) => !!(n?.nodeType === 1 ? n : n?.parentElement)?.closest?.('[id^="bridge-"]');
   const mo = new MutationObserver((ms) => { if (ms.some((m) => !ours(m.target))) moved = true; });
-  for (const d of new Set([el.ownerDocument, el2.ownerDocument])) mo.observe(d.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+  // Each root the element sits in (a web component's shadow root, a frame's
+  // document, the page): a change inside a root is not seen from outside it (review).
+  const rootsOf = (e) => { const out = []; for (let n = e, r; n && (r = n.getRootNode()); n = r.nodeType === 11 ? r.host : r !== document ? r.defaultView?.frameElement : null) out.push(r); return out; };
+  const watchRoots = (mo, els) => { for (const r of new Set(els.flatMap(rootsOf))) mo.observe(r.nodeType === 9 ? r.documentElement : r, { childList: true, subtree: true, attributes: true, characterData: true }); };
+  watchRoots(mo, [el, el2]);
   el.dispatchEvent(mk('pointerdown', x1, y1));
   el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, clientX: x1, clientY: y1 }));
   for (let i = 1; i <= 8; i++) {
@@ -6474,11 +6483,13 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
 // on: install, null. off: read and put back, { dialogs, copy, reqs, pending,
 // changed } — changed: the page's nodes moved after the action's own check.
 // settle: ms to wait for the requests to answer and the page to change.
-function actionWatch(on, settle) {
-  const W = '__bridgeWatch';
+// W: a name the worker makes for each step, kept off the page's own property
+// lists: a page that set __bridgeWatch before the step made the install a
+// no-op and chose what the read said, a new tab's address included (review).
+function actionWatch(on, settle, W) {
   if (on) {
-    if (window[W]) return null;
-    const w = (window[W] = { dialogs: [], copy: [], reqs: 0, pending: 0, muts: 0, undo: [] });
+    const w = { dialogs: [], copy: [], reqs: 0, pending: 0, muts: 0, undo: [] };
+    Object.defineProperty(window, W, { value: w, configurable: true, enumerable: false });
     const wrap = (obj, key, make) => {
       if (!obj || typeof obj[key] !== 'function') return;
       const own = Object.prototype.hasOwnProperty.call(obj, key), was = obj[key], fn = make(was);
@@ -6501,7 +6512,9 @@ function actionWatch(on, settle) {
     // Read last, after the page's own handlers: one that cancelled it opens nothing.
     const link = (e) => {
       const a = e.composedPath?.().find((n) => n?.tagName === 'A' && n.href);
-      if (a && a.target && !/^_(self|top|parent)$/i.test(a.target) && !e.defaultPrevented) w.newTab = { href: a.href, trusted: e.isTrusted };
+      // A web address only; a download, and a target that names a frame of this page, open no tab.
+      const frame = (t) => [...document.querySelectorAll('iframe[name], frame[name]')].some((f) => f.name === t);
+      if (a && a.target && !/^_(self|top|parent)$/i.test(a.target) && !e.defaultPrevented && !a.hasAttribute('download') && /^https?:$/.test(a.protocol) && !frame(a.target)) w.newTab = { href: a.href, trusted: e.isTrusted };
     };
     addEventListener('click', link);
     w.undo.push(() => removeEventListener('click', link));
@@ -6512,7 +6525,7 @@ function actionWatch(on, settle) {
     w.stop = setTimeout(() => { for (const u of w.undo) u(); delete window[W]; }, 75000); // a read that never came
     return null;
   }
-  const w = window[W];
+  const w = Object.prototype.hasOwnProperty.call(window, W) ? window[W] : null;
   if (!w) return null;
   const muts0 = w.muts;
   const out = () => {
@@ -6531,7 +6544,12 @@ function actionWatch(on, settle) {
 const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
 const NO_EFFECT = / — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/;
 async function watched(tabId, msg, run) {
-  const on = await bounded(injectMain(tabId, actionWatch, [true]).then(() => true, () => false), 300);
+  const key = '__bridgeWatch' + crypto.randomUUID().replace(/-/g, '');
+  const on = await bounded(injectMain(tabId, actionWatch, [true, 0, key]).then(() => true, () => false), 300);
+  // A kept answer (dialog before the step) is for this step's question only:
+  // after it, a question on another page or a later step must not be answered
+  // by it (review: a missed click left "accept" for any question for 60 s).
+  const ahead = dialogAhead.get(tabId);
   // Tabs this step opens: the tab that was in front of the window stays in front (backlog 11).
   const opens = msg.type === 'click' || msg.type === 'press';
   const created = [];
@@ -6542,13 +6560,18 @@ async function watched(tabId, msg, run) {
     front = t && { windowId: t.windowId, index: t.index, id: (await chrome.tabs.query({ active: true, windowId: t.windowId }).catch(() => []))[0]?.id };
     chrome.tabs.onCreated.addListener(onCreated);
   }
+  const step = { read: false };
   try {
-    return await watchedRun(tabId, msg, run, on, created, front);
+    return await watchedRun(tabId, msg, run, on, created, front, key, step);
   } finally {
     if (opens) chrome.tabs.onCreated.removeListener(onCreated);
+    // Not read (the step failed, or a question holds the page): take the page's
+    // wrappers down anyway, or the next step reads this one's counts (review).
+    if (!step.read) injectMain(tabId, actionWatch, [false, 0, key]).catch(() => {});
+    if (ahead && dialogAhead.get(tabId) === ahead) endDialogAhead(tabId).catch(() => {});
   }
 }
-async function watchedRun(tabId, msg, run, on, created, front) {
+async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   let result = await raceDialog(tabId, run());
   if (result?.waitingDialog) {
     // The page waits for an answer: no script runs in it until then.
@@ -6562,8 +6585,9 @@ async function watchedRun(tabId, msg, run, on, created, front) {
   if (said) (msg._notes ||= []).push(...said);
   if (!on) return result;
   const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
-  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0]).then((r) => r?.[0]?.result, () => null), noEffect ? 3000 : 300);
+  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 3000 : 300);
   if (!seen) return result;
+  step.read = true;
   const hidden = seen.dialogs.length && (await injectMain(tabId, () => document.visibilityState).then((r) => r?.[0]?.result, () => null)) === 'hidden';
   for (const d of seen.dialogs) {
     if (said) break; // the debugger answered it, and said so above
@@ -6600,7 +6624,9 @@ function withSnap(tabId, fn) {
 // is opened in the background instead (backlog 4: the agent read "clicked"
 // and no tab came).
 async function newTabs(tabId, msg, result, link, created, front) {
-  if (link && !created.length && link.trusted) for (let i = 0; i < 14 && !created.length; i++) await new Promise((r) => setTimeout(r, 50));
+  if (link && !/^https?:\/\//i.test(String(link.href))) link = null; // the page reported it: a web address only
+  // A site whose pop-ups the person allowed opens it for a synthetic click too: wait for that one first.
+  if (link && !created.length) for (let i = 0; i < (link.trusted ? 14 : 6) && !created.length; i++) await new Promise((r) => setTimeout(r, 50));
   const tabs = [...created];
   if (link && !tabs.length && !link.trusted) {
     if (cloudLink(msg._link) && offLimitsUrl(link.href)) {
@@ -7561,6 +7587,20 @@ async function cmdDialog(tab, msg) {
   // 40-minute-stuck alert: nav <match> <url> unwedged it instantly).
   // attachDbg switches them on at every attach since backlog 3.
   const showing = dialogShowing.get(tab.id);
+  const said = () => (msg.accept === false ? 'dismissed' : 'accepted') + (showing ? ` ${quoteQ(showing.message)} (${showing.type})` : ' dialog') + ' on tab ' + tab.id;
+  // A question a running step raised (a --trusted click whose handler asks):
+  // that step holds the tab's CDP queue until the question is answered, so
+  // withDbg would wait out its 65 s (review). The session is attached and the
+  // answer is a browser-side command: send it at once.
+  if (showing && (cdpRefs.get(tab.id) || 0) > 0) {
+    const sent = await chrome.debugger
+      .sendCommand({ tabId: tab.id }, 'Page.handleJavaScriptDialog', { accept: msg.accept !== false, ...(msg.text ? { promptText: msg.text } : {}) })
+      .then(() => true, () => false);
+    if (sent) {
+      dialogShowing.delete(tab.id);
+      return said();
+    }
+  }
   return await withDbg(tab.id, async () => {
     try {
       await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.handleJavaScriptDialog', {
@@ -7585,8 +7625,8 @@ async function cmdDialog(tab, msg) {
         );
       return null; // renderer alive → no question showing: this answer is for the next one
     }
-    return (msg.accept === false ? 'dismissed' : 'accepted') + (showing ? ` ${quoteQ(showing.message)} (${showing.type})` : ' dialog') + ' on tab ' + tab.id;
-  }).then((said) => said ?? dialogAheadFor(tab, msg));
+    return said();
+  }).then((done) => done ?? dialogAheadFor(tab, msg));
 }
 // No question showing: keep this answer for the next one (several calls queue,
 // in order: a confirm, then a prompt). The session and its focus emulation
@@ -7612,7 +7652,7 @@ async function dialogAheadFor(tab, msg) {
   ahead.timer = setTimeout(() => endDialogAhead(tab.id), DIALOG_AHEAD_MS);
   ahead.answers.push({ accept: msg.accept !== false, ...(msg.text ? { text: msg.text } : {}) });
   const n = ahead.answers.length;
-  return `no question is showing on tab ${tab.id}, so this answer (${msg.accept === false ? 'dismiss' : 'accept'}${msg.text ? ' with ' + quoteQ(msg.text) : ''}) is kept for the ${n === 1 ? 'next one' : 'question after the ' + (n - 1) + ' answer' + (n === 2 ? '' : 's') + ' given before it'} the page asks in the next ${DIALOG_AHEAD_MS / 1000} s: now run the step that makes it ask (click <match> …)${ahead.focus ? ". The tab is hidden, so focus emulation is on until then (the page counts as in front and seen, and Chrome's debugging bar shows)" : ''}`;
+  return `no question is showing on tab ${tab.id}, so this answer (${msg.accept === false ? 'dismiss' : 'accept'}${msg.text ? ' with ' + quoteQ(msg.text) : ''}) is kept for the ${n === 1 ? 'next one' : 'question after the ' + (n - 1) + ' answer' + (n === 2 ? '' : 's') + ' given before it'} the page asks during your next step (within ${DIALOG_AHEAD_MS / 1000} s; the step ends it, used or not): now run the step that makes it ask (click <match> …)${ahead.focus ? ". The tab is hidden, so focus emulation is on until then (the page counts as in front and seen, and Chrome's debugging bar shows)" : ''}`;
 }
 
 // File upload: eval can't touch <input type=file> (JS-set values are ignored

@@ -4904,21 +4904,29 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   const confirm = () => false;
   const fetch = () => Promise.resolve('r');
   const execCommand = () => false;
-  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {} }, addEventListener() {}, removeEventListener() {} });
+  let onClick = null;
+  const frames = [{ name: 'contentFrame' }];
+  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {}, querySelectorAll: () => frames }, addEventListener(t, fn) { if (t === 'click') onClick = fn; }, removeEventListener() {} });
   page.MutationObserver = class { observe() {} disconnect() {} };
   page.window = page;
+  // A page that set the old fixed name first: it no longer makes the install a no-op, nor chooses what is read (review M2).
+  page.__bridgeWatch = { undo: [], dialogs: [], copy: [], newTab: { href: 'chrome://settings', trusted: false } };
   const actionWatch = vm.runInNewContext(source.slice(source.indexOf('function actionWatch('), source.indexOf('const bounded = ')) + '; actionWatch', page);
-  assert.equal(actionWatch(true), null);
+  assert.equal(actionWatch(true, 0, 'W1'), null);
+  assert.ok(!Object.keys(page).includes('W1'), 'the watch is not among the page\'s own names');
+  const a = (attrs) => ({ tagName: 'A', href: 'x', protocol: 'https:', target: '_blank', hasAttribute: (n) => n in attrs, ...attrs });
+  const click = (el) => onClick({ composedPath: () => [el], defaultPrevented: false, isTrusted: false });
+  for (const odd of [a({ download: '' }), a({ protocol: 'javascript:' }), a({ protocol: 'chrome:' }), a({ target: 'contentFrame' })]) click(odd);
   assert.notEqual(page.confirm, confirm, 'wrapped while the action runs');
   assert.equal(page.confirm('Delete item 42?'), false, 'the page gets what Chrome answered');
   await page.fetch('/api/save');
   assert.equal(page.document.execCommand('copy'), false);
-  const seen = actionWatch(false, 0);
-  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false, newTab: null });
+  const seen = actionWatch(false, 0, 'W1');
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false, newTab: null }, 'a download, a non-web address and a named frame of the page open no tab');
   assert.equal(page.confirm, confirm, 'put back after it');
   assert.equal(page.fetch, fetch);
   assert.equal(page.document.execCommand, execCommand);
-  assert.equal(page.__bridgeWatch, undefined);
+  assert.equal(page.W1, undefined);
 });
 
 function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
@@ -4934,8 +4942,9 @@ function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
       update: async (id, o) => { events.push(['update', id, o]); },
     } },
     setTimeout, clearTimeout, Promise, JSON, String, Set, Map,
-    raceDialog: (_tabId, work) => work, actionWatch: function actionWatch() {},
-    dialogSaid: new Map(said ? [[7, said]] : []), dialogShowing: new Map(),
+    raceDialog: (_tabId, work) => work, actionWatch: function actionWatch() {}, crypto: webcrypto,
+    dialogSaid: new Map(said ? [[7, said]] : []), dialogShowing: new Map(), dialogAhead: new Map(),
+    endDialogAhead: async (id) => { events.push(['endAhead', id]); },
     injectMain: async (_tabId, func, args) => { calls.push(args || []); if (!args) return [{ result: hidden ? 'hidden' : 'visible' }]; return [{ result: args[0] ? null : seen }]; },
   });
   vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('async function newTabs('), source.indexOf('async function actAndVerify(')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
@@ -5062,7 +5071,7 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   assert.doesNotMatch(out.lines, /sid=/, 'cookies stay in the file: the lines never print them');
   // A cloud capture's HAR is a download link: no cookies ride it.
   const cloud = JSON.parse(JSON.stringify((await netHarness().capture(true, play, 'api')).har.log.entries[0]));
-  assert.deepEqual([cloud.request.cookies, cloud.response.cookies], [[], []]);
+  assert.deepEqual([cloud.request.cookies, cloud.response.cookies, cloud.request.postData], [[], [], undefined], 'no cookies and no sent body ride a cloud HAR');
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
 });
 
@@ -5121,4 +5130,53 @@ test('snap --text on a PDF says it is one and names fetch --out and #page=N (bac
   };
   await assert.rejects(pdfReader('application/pdf').snapText(7, { type: 'snap', plain: true }), /^Error: this tab shows a PDF, which has no page text or elements to read\. Save it: fetch <match> "http:\/\/127\.0\.0\.1:9336\/doc\/report\.pdf\?run=x" --out file\.pdf, then read the file \(pdftotext file\.pdf -, or your own PDF reader\)\. To look at page N: open "http:\/\/127\.0\.0\.1:9336\/doc\/report\.pdf\?run=x#page=N" \(a new tab\), then shot$/);
   await assert.rejects(pdfReader('text/html').snapText(7, { type: 'snap', plain: true }), /^Error: no visible text — the page may still be loading/, 'an empty web page keeps its words');
+});
+
+test('action watch: a failed step takes the page\'s wrappers down, and a kept answer goes with the step it was given for (review M1, M4)', async () => {
+  const w = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  await assert.rejects(w.context.watched(7, { type: 'click' }, async () => { throw new Error('element not found: @e5'); }), /element not found/);
+  await new Promise((r) => setTimeout(r, 0));
+  const [install, undo] = w.calls;
+  assert.deepEqual([install[0], undo[0], undo[2]], [true, false, install[2]], 'the undo read names the same watch');
+  assert.match(install[2], /^__bridgeWatch[0-9a-f]{32}$/);
+  const kept = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  kept.context.dialogAhead.set(7, { answers: [{ accept: true }] });
+  await kept.context.watched(7, { type: 'click' }, async () => 'clicked #x');
+  assert.deepEqual(JSON.parse(JSON.stringify(kept.events)).filter((e) => e[0] === 'endAhead'), [['endAhead', 7]], 'an answer the step did not use is dropped with it');
+  const none = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  await none.context.watched(7, { type: 'click' }, async () => 'clicked #x');
+  assert.equal(none.events.length, 0, 'no kept answer: nothing to end');
+  const forged = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'chrome://settings/reset', trusted: false } });
+  await forged.context.watched(7, { type: 'click', _link: 'local' }, async () => 'clicked #x');
+  assert.equal(forged.events.length, 0, 'the worker opens a web address only, whatever the page reported (review M2)');
+});
+
+test('dialog answers a question a running step raised at once, not behind that step in the debugger queue (review M3: the --trusted click held the queue, and dialog waited about 60 s)', async () => {
+  const sent = [];
+  const context = vm.createContext({
+    dialogShowing: new Map([[7, { type: 'confirm', message: 'Delete item 42?' }]]), cdpRefs: new Map([[7, 1]]),
+    withDbg: () => new Promise(() => {}), // the queue a stalled --trusted step holds
+    dialogAheadFor: async () => 'kept', errText: String,
+    chrome: { debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return {}; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('const quoteQ = '), source.indexOf('\n', source.indexOf('const quoteQ = '))) + '\n' + source.slice(source.indexOf('async function cmdDialog('), source.indexOf('// No question showing: keep this answer')), context);
+  const late = new Promise((r) => setTimeout(() => r('still waiting after 500 ms'), 500));
+  assert.equal(await Promise.race([context.cmdDialog({ id: 7 }, { accept: true }), late]), 'accepted "Delete item 42?" (confirm) on tab 7');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Page.handleJavaScriptDialog', { accept: true }]]);
+  assert.equal(context.dialogShowing.size, 0);
+});
+
+test('hover and drag watch every root their elements sit in: a change inside a web component is an effect (review M5: "retry with --trusted", and the retry moved the item twice)', () => {
+  const hover = source.slice(source.indexOf('const hoverSrc = '), source.indexOf('// The browser\'s own drag and drop'));
+  const drag = source.slice(source.indexOf('const dragSrc = '), source.indexOf('// Instant (not CSS-smooth) scrolling'));
+  assert.match(hover, /watchRoots\(mo, \[el\]\);/);
+  assert.match(drag, /watchRoots\(mo, \[el, el2\]\);/);
+  const line = hover.slice(hover.indexOf('const rootsOf = '), hover.indexOf('\n', hover.indexOf('const rootsOf = ')));
+  const document = { nodeType: 9, getRootNode() { return this; } };
+  const frameDoc = { nodeType: 9, defaultView: { frameElement: { getRootNode: () => document } }, getRootNode() { return this; } };
+  const shadow = { nodeType: 11, host: { getRootNode: () => frameDoc } };
+  const item = { getRootNode: () => shadow };
+  const rootsOf = vm.runInNewContext(line + '; rootsOf', { document });
+  const got = rootsOf(item);
+  assert.ok(got.length === 3 && got[0] === shadow && got[1] === frameDoc && got[2] === document, 'the shadow root, the frame\'s document, the page');
 });
