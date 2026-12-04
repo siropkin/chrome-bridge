@@ -108,6 +108,8 @@ paste <match> [@ref|css] [--diff] [--html] [-- <text>]
                                   text/plain fallback) — block editors parse it into native
                                   blocks: a whole article in one paste
 upload <match> <@ref|css> <file...> [--chooser] [--diff]   set a file input's files (CDP; hidden inputs work;
+                                  a target with no input inside — a drop box — uses the
+                                  page's only file input and says so, or lists them;
                                   an unknown --flag fails rather than being treated as
                                   a file). --chooser targets the button that OPENS the
                                   OS picker — the chooser is intercepted and the files

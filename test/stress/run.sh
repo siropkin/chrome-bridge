@@ -315,7 +315,16 @@ s_interact() {
   "${CLI[@]}" eval upload.html "document.getElementById('out').textContent" >>"$OUT/03-upload.log"
   assert_grep "page saw both files" "$OUT/03-upload.log" 'hidden change'
   assert_grep "page saw the byte file whole" "$OUT/03-upload.log" 'plain change: bytes.txt 20B'
+  # backlog 17: a target with no file input names the page's inputs, or uses its only one
+  "${CLI[@]}" upload upload.html 'h1' "$OUT/up.txt" >>"$OUT/03-upload.log" 2>&1 && bad "upload on a heading must fail" || true
+  assert_grep "upload on a target without an input lists the page's inputs" "$OUT/03-upload.log" 'no file input at or inside h1 — the page has 2: input#plain, input#hidden'
   "${CLI[@]}" close upload.html --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" open "$FX/dropzone.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" upload dropzone.html '#drop' "$OUT/up.txt" >>"$OUT/03-upload.log" 2>&1
+  assert_grep "upload on a drop box uses the page's only file input, and says so" "$OUT/03-upload.log" "so the page's only one was used: input#file (accepts .txt)"
+  "${CLI[@]}" eval dropzone.html "document.getElementById('out').textContent" >>"$OUT/03-upload.log"
+  assert_grep "the drop box's page got the file" "$OUT/03-upload.log" 'got: up.txt'
+  "${CLI[@]}" close dropzone.html --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 3b

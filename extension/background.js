@@ -7659,20 +7659,33 @@ async function cmdUpload(tab, msg) {
   // The whole body rides actAndVerify so the verdict baseline precedes the
   // CDP mutation (setFileInputFiles fires real input/change events).
   return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
-    const mode = await runEval(
+    const picked = await runEval(
       tab.id,
       `(() => {
       ${DEEPQ}
       const sel = ${JSON.stringify(msg.target)};
       const el = mustQuery(sel);
-      const input = el.tagName === 'INPUT' && el.type === 'file' ? el : el.querySelector?.('input[type=file]');
+      let input = el.tagName === 'INPUT' && el.type === 'file' ? el : el.querySelector?.('input[type=file]');
+      let note = '';
       // No parent-subtree fallback: from a stray target (a heading) it would
-      // silently pick some unrelated input on the page. Fail loud instead.
-      if (!input) throw new Error('no file input at or inside ' + sel + ' — target the <input type=file> or an element wrapping it');
+      // pick some unrelated input. A drop box keeps its input elsewhere
+      // (backlog 17: "no file input at or inside @e2", and the agent had to
+      // find --chooser in the help): the page's only file input is used and
+      // named; several are listed; none names --chooser.
+      if (!input) {
+        const all = [...document.querySelectorAll('input[type=file]')];
+        const name = (i) => 'input' + (i.id ? '#' + i.id : '') + (i.name ? '[name="' + i.name + '"]' : '') + (i.accept ? ' (accepts ' + i.accept + ')' : '');
+        const miss = 'no file input at or inside ' + sel;
+        if (!all.length) throw new Error(miss + ', and the page has none: it opens the file picker from a button — upload <match> <that button> <file...> --chooser');
+        if (all.length > 1) throw new Error(miss + ' — the page has ' + all.length + ': ' + all.slice(0, 6).map(name).join(', ') + '. Target one of them (a css selector), or the button that opens the picker with --chooser');
+        input = all[0];
+        note = " (no file input at or inside " + sel + ", so the page's only one was used: " + name(input) + ')';
+      }
       input.setAttribute(${JSON.stringify(TAG)}, '');
-      return input.multiple ? 'multiple' : 'single';
+      return { mode: input.multiple ? 'multiple' : 'single', note };
     })()`
     );
+    const { mode, note } = picked;
     if (mode === 'single' && msg.files.length > 1) {
       await runEval(tab.id, `document.querySelector('[${TAG}]')?.removeAttribute('${TAG}')`).catch(() => {});
       throw new Error('input has no "multiple" attribute — pass one file');
@@ -7693,7 +7706,7 @@ async function cmdUpload(tab, msg) {
       await runEval(tab.id, `document.querySelector('[${TAG}]')?.removeAttribute('${TAG}')`).catch(() => {});
     }
     const names = uploadNames(msg.files);
-    return `uploaded ${msg.files.length} file(s) to ${msg.target}: ${names}`;
+    return `uploaded ${msg.files.length} file(s) to ${msg.target}: ${names}${note}`;
   });
 }
 

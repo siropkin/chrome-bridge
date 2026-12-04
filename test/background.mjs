@@ -859,7 +859,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
       if (payload === '!!window.__bridgeTyping') return state.typing;
       if (payload === 'window.__bridgeTyping = true') { state.typing = true; return true; }
       if (payload === 'window.__bridgeTyping = false') { state.typing = false; return false; }
-      if (payload.includes('input.setAttribute(')) { state.tagged = true; return 'single'; }
+      if (payload.includes('input.setAttribute(')) { state.tagged = true; return { mode: 'single', note: '' }; }
       if (payload.includes("removeAttribute('data-bridge-upload')")) { state.tagged = false; return; }
       throw new Error('unexpected eval: ' + payload);
     },

@@ -414,7 +414,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     changed — never read it as ok)
   upload <match> <@ref|css> <file...> [--chooser] [--diff]
                                     set a file input's files (CDP — works on hidden
-                                    inputs; target the input or an element wrapping it).
+                                    inputs; target the input or an element wrapping it;
+                                    a drop box with no input inside uses the page's only
+                                    file input and says so, or lists them, or names --chooser).
                                     --chooser: target the button that OPENS the OS file
                                     picker — it gets intercepted, no dialog shown (for
                                     apps whose input exists only at pick time). Its click

@@ -1,0 +1,13 @@
+<!doctype html>
+<title>bridge dropzone test</title>
+<body style="font:14px sans-serif;padding:24px">
+  <!-- backlog 17: a drop box whose real file input sits elsewhere in the page -->
+  <div id="drop" style="border:2px dashed #7c3aed;padding:40px;text-align:center">Drop a file here</div>
+  <pre id="out">(no files)</pre>
+  <form style="display:none"><input id="file" type="file" accept=".txt"></form>
+  <script>
+    document.getElementById('file').addEventListener('change', (e) => {
+      document.getElementById('out').textContent = 'got: ' + [...e.target.files].map((f) => f.name).join(', ');
+    });
+  </script>
+</body>
