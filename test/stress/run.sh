@@ -998,6 +998,9 @@ s_misc() {
   assert_grep "nav --back names the page it came to" "$OUT/08-hist.log" '"url":"[^"]*x=marks"'
   "${CLI[@]}" nav "$M" --forward >>"$OUT/08-hist.log" 2>&1
   assert_grep "nav --forward comes back" "$OUT/08-hist.log" '"url":"[^"]*x=hist"'
+  # shot to a .pdf (backlog 23): Chrome's print of the tab
+  "${CLI[@]}" shot "$M" "$OUT/08-page.pdf" >"$OUT/08-pdf.log" 2>&1
+  [ "$(head -c 5 "$OUT/08-page.pdf" 2>/dev/null)" = "%PDF-" ] && ok "shot to a .pdf saves a PDF" || bad "shot to a .pdf: no PDF ($(cat "$OUT/08-pdf.log"))"
   # select (backlog 27): a word of the heading becomes the page's selection
   "${CLI[@]}" select "$M" h1 "nothing moves" >"$OUT/08-select.log" 2>&1
   assert_grep "select answers what it selected" "$OUT/08-select.log" '^selected "nothing moves" in h1$'

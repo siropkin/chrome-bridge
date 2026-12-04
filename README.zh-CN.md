@@ -183,6 +183,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - 对照 Figma 设计稿检查 staging 构建。[设计稿对照流程](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) 是检查清单,还有 8px 对齐网格叠加层。
 - 像浏览器的后退按钮一样在标签页里后退或前进:`nav <tab> --back`、`nav <tab> --forward`。
 - 读取页面的「复制」按钮放进剪贴板的内容:`clipboard`(只在命令行里可用,云端 AI 应用永远用不了)。
+- 把页面按标签页里现在的样子存成 PDF:`shot <tab> page.pdf`。
 - 在编辑器里选中一个词,再点页面的「加粗」:`select <tab> <editor> "ready"`,然后 `click`。
 - 右键点击元素,打开页面自己的菜单:`click <tab> <element> --right`(加 `--trusted` 就是真实的右键点击)。
 - 不调整窗口大小就能看页面的移动端视图:`emulate <tab> 390 844 mobile`。

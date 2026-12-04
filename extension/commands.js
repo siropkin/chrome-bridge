@@ -835,6 +835,14 @@
           else if (k === '--crop') msg.crop = v.split(',').map(Number);
           else fail(`unknown flag ${k}${SHOT_FLAGS}`);
         }
+        // <out> ending .pdf: the page printed to a PDF (backlog 23), with its
+        // links and text, as Chrome's Save as PDF makes it. No picture flags.
+        if (/\.pdf$/i.test(shotOut)) {
+          const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'diff', 'boxes', 'title'].find((k) => msg[k] !== undefined);
+          if (pictureOnly) fail(`a .pdf is the page printed, not a picture: --${pictureOnly === 'boxes' ? 'box' : pictureOnly} is for a .png or .jpg`);
+          msg.format = 'pdf';
+          return out(msg, { out: shotOut, max: undefined });
+        }
         if (msg.full && msg.crop) fail('--full and --crop are mutually exclusive');
         // --diff compares whole-viewport shots — crop/full have no baseline to diff
         if (msg.diff && (msg.full || msg.crop)) fail('--diff is exclusive with --full/--crop');
@@ -1075,6 +1083,7 @@
     // caller's {"crop":"z"} used to throw here and lose the ring entry (the
     // try/catch around server.mjs pushAct saves the server, not the line).
     shot: (m) =>
+      m.format === 'pdf' ? `shot ${shellq(m.urlMatch)} shot-replay.pdf${m.full ? ' --full' : ''}` :
       `shot ${shellq(m.urlMatch)} shot-replay.png${m.full ? ' --full' : ''}${
         Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(Number.isFinite) ? ' --crop ' + m.crop.join(',') : ''
       }` +

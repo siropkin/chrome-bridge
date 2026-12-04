@@ -7929,7 +7929,25 @@ async function cmdUpload(tab, msg) {
 }
 
 const shotFallbackQ = new Map(); // windowId -> captureVisibleTab fallback chain (see cmdShot's catch)
+// shot <match> out.pdf (backlog 23): Chrome's own print of the page as it is
+// now (what was typed, opened or changed in the tab), background graphics on.
+async function shotPdf(tab, msg) {
+  if (cloudLink(msg._link)) throw new Error('a PDF of a page is saved by the command line only: through Cloud Bridge, take a picture (a .png name)');
+  await awaitMark(tab.id);
+  const bannered = await withDbg(tab.id, async () => {
+    const hidden = await removeBannerForCapture(tab.id);
+    try {
+      const { data } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.printToPDF', { printBackground: true, preferCSSPageSize: true });
+      return data;
+    } finally {
+      await restoreBanner(tab.id, hidden);
+    }
+  });
+  return 'data:application/pdf;base64,' + bannered;
+}
+
 async function cmdShot(tab, msg) {
+  if (msg.format === 'pdf') return shotPdf(tab, msg);
   const format = msg.format === 'jpeg' ? 'jpeg' : 'png';
   // First-ever shot on a fresh tab: let the in-flight auto-mark LAND before
   // the banner-free capture window — its injectBanner queues behind groupTab's

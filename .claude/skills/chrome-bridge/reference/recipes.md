@@ -202,6 +202,10 @@ Eyeballing two full screenshots misses alignment and containment ("tiles are cen
 3. **One line per rubric item** (hand the crops to a subagent): copy (exact strings, case, punctuation), alignment, containment (container bg/radius/padding), spacing (order + gaps), color, typography (size/weight), states (capture default/active/disabled/hover — the same set the mockup shows).
 4. **Report diffs only:** `element — mockup vs impl — blocker | polish | ok-to-differ`. "Looks the same" is not a finding; numbers are.
 
+## Save a page as a PDF
+
+`shot <match> page.pdf` prints the tab as Chrome's Save as PDF does, with what was typed or opened in it, its text and links kept; no picture flags. It is not a second browser's copy, so a page that changed in the tab prints as it is now. The command line only (Cloud Bridge takes pictures).
+
 ## A screenshot for a PR
 
 A picture a reviewer reads in five seconds: full resolution, with what changed boxed and named. One command, no second program (verified 2026-12-02, Chrome 158 on macOS and Chromium under xvfb on Linux).

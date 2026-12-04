@@ -1116,7 +1116,7 @@ try {
     // answer given ahead to a pop-up question (dialogAheadFor: its session
     // waits across commands for the question, as an emulation's does).
     assert(bg.split('await attachDbg(').length === 7 && bg.split('await detachDbg(').length === 8, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
-    assert(bg.split('withDbg(').length === 10, 'ext: all 9 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, perf)');
+    assert(bg.split('withDbg(').length === 11, 'ext: all 10 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, shot to a PDF, perf)');
     // CDP commands serialize per tab — an unemulate racing a sibling's
     // sendCommand tore the shared session mid-flight (5.5% of interleaved
     // CDP commands in stress). (Remaining bare withCdp sites: release's

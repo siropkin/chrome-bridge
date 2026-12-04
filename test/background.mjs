@@ -5321,3 +5321,20 @@ test('select: a text that runs across nodes becomes the selection, an editor is 
   assert.deepEqual(field.range, [6, 11]);
   assert.throws(() => page({ tagName: 'SELECT' }).run('x'), /is a <select>: choose an option with fill <match> #ed <option text>$/);
 });
+
+test('shot to a .pdf: Chrome prints the page as it is, background on, with the pill out of the print and back after; a cloud link is refused (backlog 23)', async () => {
+  const sent = [];
+  const banner = [];
+  const context = vm.createContext({
+    awaitMark: async () => {}, cloudLink: (l) => l === 'cloud',
+    withDbg: async (_id, fn) => fn(),
+    removeBannerForCapture: async () => { banner.push('off'); return true; },
+    restoreBanner: async (_id, existed) => banner.push('on ' + existed),
+    chrome: { debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return { data: 'JVBERi0=' }; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('// shot <match> out.pdf'), source.indexOf('async function cmdShot(')), context);
+  assert.equal(await context.shotPdf({ id: 7 }, { format: 'pdf' }), 'data:application/pdf;base64,JVBERi0=');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Page.printToPDF', { printBackground: true, preferCSSPageSize: true }]]);
+  assert.deepEqual(banner, ['off', 'on true']);
+  await assert.rejects(context.shotPdf({ id: 7 }, { format: 'pdf', _link: 'cloud' }), /^Error: a PDF of a page is saved by the command line only/);
+});

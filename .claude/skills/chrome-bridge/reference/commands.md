@@ -177,6 +177,9 @@ eval <match> <js|->               '-' reads JS from stdin; output caps at
                                   top-level const/let are call-scoped: re-runs never collide
                                   (set globals via window.x)
 shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]
+                                  <out> ending .pdf: the page printed as Chrome's Save as
+                                  PDF, as it is now in the tab (text and links kept; no
+                                  picture flags; the command line only);
                                   --max caps the long edge (default 1280, sized for agent
                                   reading; 0 = native res — use it for any screenshot a
                                   human will see: PRs, issues, chat, docs);

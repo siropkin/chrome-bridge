@@ -91,6 +91,9 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('select m @e4 ready')).msg), json({ type: 'select', urlMatch: 'm', target: '@e4', text: 'ready' }));
   assert.equal(json((await parse('select m "#ed"')).msg), json({ type: 'select', urlMatch: 'm', target: '#ed' }));
   await assert.rejects(() => parse('select m @e4 ready now'), /^Error: unexpected extra argument 'now' — usage: select <match> <@ref\|css> \[text\] \[--diff\]$/);
+  assert.equal(json((await parse('shot m page.pdf')).msg), json({ type: 'shot', urlMatch: 'm', format: 'pdf' }));
+  await assert.rejects(() => parse('shot m page.pdf --max 800'), /^Error: a \.pdf is the page printed, not a picture: --max is for a \.png or \.jpg$/);
+  await assert.rejects(() => parse('shot m page.PDF --box @e1'), /--box is for a \.png/);
   // backlog 25: the clipboard is the command line's only — the shared parser (the cloud link's) refuses it, and no tool names it.
   await assert.rejects(() => parse('clipboard'), /^Error: clipboard is local-only/);
   assert.ok(!C.TOOLS.some((t) => t.command === 'clipboard') && !C.TOOLS.find((t) => t.name === 'chrome_batch').description.includes('clipboard,'));
@@ -501,7 +504,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
-    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
+    'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
   const covered = new Set();
   for (const line of lines) {
