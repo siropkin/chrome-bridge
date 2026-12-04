@@ -82,7 +82,7 @@ After Chrome reports a `SyntaxError`, the CLI attempts a local compile-only chec
 
 New errors come to you without asking: every command on a driven tab prints `⚠ N new page errors since the last command` to stderr, listing the newest 5. It covers `console.error` plus uncaught errors and rejections, and stdout stays the command's own result. The tap re-arms on each load of a driven tab, but anything thrown before that load completes is missed. It wraps `console.error`, so DevTools attributes those lines to the bridge wrapper.
 
-`console <match>` gives the full log (log/info/warn too). The first call installs that hook, seeded with the errors already caught, and it captures from then on. Re-run it after every navigation, because the hook dies on reload. Reading it counts as seeing the pending errors.
+`console <match>` gives the full log: errors, warnings and logs, kept from the bridge's first command on the page (the same tap). What the page wrote before that is not in it, and the first call's last line says so. Re-run it after every navigation, because the tap dies on reload. Reading it counts as seeing the pending errors.
 
 ## Wait for app state, not time
 

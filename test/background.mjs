@@ -1963,7 +1963,7 @@ const errorTapSource = source.slice(source.indexOf('function pageErrorTap('), so
 
 test('page-error tap reports only errors new since the previous drain', () => {
   const listeners = {};
-  const page = vm.createContext({ console: { error() {} }, Error, addEventListener: (type, fn) => { listeners[type] = fn; } });
+  const page = vm.createContext({ console: { error() {}, warn() {}, info() {}, log() {} }, Error, addEventListener: (type, fn) => { listeners[type] = fn; } });
   page.window = page;
   vm.runInContext(errorTapSource, page);
   assert.equal(page.pageErrorTap(true), null, 'first call only installs');
@@ -1980,6 +1980,24 @@ test('page-error tap reports only errors new since the previous drain', () => {
   const burst = page.pageErrorTap(true);
   assert.equal(burst.count, 30);
   assert.deepEqual([...burst.lines], ['error e25', 'error e26', 'error e27', 'error e28', 'error e29']);
+});
+
+test('console\'s first call shows the warnings and logs the tap kept before it, in order, and says from when (backlog 1: it printed the error alone, and an agent said "no warnings")', () => {
+  const listeners = {};
+  const page = vm.createContext({ console: { error() {}, warn() {}, info() {}, log() {} }, Error, JSON, String, Array, addEventListener: (type, fn) => { listeners[type] = fn; } });
+  page.window = page;
+  vm.runInContext(errorTapSource, page);
+  page.pageErrorTap(true); // the first driving command installs the tap
+  page.console.error('payment widget failed');
+  page.console.warn('shipping API v1 is deprecated');
+  page.console.log('cart', { n: 2 });
+  assert.equal(page.pageErrorTap(true).count, 1, 'only errors count as page errors beside a command');
+  const consoleSrc = vm.runInNewContext(source.slice(source.indexOf('const consoleSrc ='), source.indexOf('// Bot-wall / login-wall')) + '; consoleSrc');
+  page.window.addEventListener = () => {};
+  const first = vm.runInContext(consoleSrc(false), page);
+  assert.equal(first, 'error payment widget failed\nwarn shipping API v1 is deprecated\nlog cart {"n":2}\n(errors, warnings and logs are kept from the bridge\'s first command on this page on: what the page wrote before that is not here)');
+  page.console.warn('later');
+  assert.equal(vm.runInContext(consoleSrc(false), page).split('\n').at(-1), 'warn later', 'the note comes with the first call only');
 });
 
 const waitJsSrc = vm.runInNewContext(source.slice(source.indexOf('const waitJsSrc ='), source.indexOf('// Post-action settle')) + '; waitJsSrc');

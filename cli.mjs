@@ -479,7 +479,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     alignment, gap, padding, margin, border, radius, colors,
                                     font (= size/weight) and family
   console <match> [--clear] [--ask [question]]
-                                    page console + errors (hook installs on first call);
+                                    page console: errors, warnings and logs, kept from the
+                                    bridge's first command on the page (earlier ones: not here);
                                     --ask triages the log with local Gemini Nano — only
                                     the verdict costs cloud tokens, not the noise.
                                     No need to poll it for errors: every command on a driven

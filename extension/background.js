@@ -4497,7 +4497,10 @@ async function capturePerf(tabId, duration) {
 function pageErrorTap(drain) {
   let s = window.__bridgeErrs;
   if (!s || typeof s !== 'object') {
-    s = window.__bridgeErrs = { n: 0, seen: 0, ring: [] };
+    // all: every console line in order (errors, warnings, logs), for console's
+    // first call — it printed only the errors from before it, and an agent
+    // told the person "there were no warnings" (backlog 1, 2026-12-04).
+    s = window.__bridgeErrs = { n: 0, seen: 0, ring: [], all: [] };
     const fmt = (a) => {
       try {
         return typeof a === 'string' ? a : a instanceof Error ? String(a) : JSON.stringify(a);
@@ -4505,11 +4508,25 @@ function pageErrorTap(drain) {
         return String(a);
       }
     };
-    const push = (kind, args) => {
-      s.n++;
-      s.ring.push((kind + ' ' + args.map(fmt).join(' ')).replace(/\s+/g, ' ').slice(0, 300));
-      if (s.ring.length > 20) s.ring.shift();
+    const line = (kind, args) => (kind + ' ' + args.map(fmt).join(' ')).replace(/\s+/g, ' ').slice(0, 300);
+    const keep = (l) => {
+      s.all.push(l);
+      if (s.all.length > 100) s.all.shift();
     };
+    const push = (kind, args) => {
+      const l = line(kind, args);
+      s.n++;
+      s.ring.push(l);
+      if (s.ring.length > 20) s.ring.shift();
+      keep(l);
+    };
+    for (const k of ['warn', 'info', 'log']) {
+      const was = console[k];
+      console[k] = function (...a) {
+        keep(line(k, a));
+        return was.apply(this, a);
+      };
+    }
     const orig = console.error;
     console.error = function (...a) {
       push('error', a);
@@ -4544,9 +4561,12 @@ async function pageErrorsFor(msg) {
 // so the '⚠ N new page errors … console <match>' pointer never lands on an
 // empty log; reading the console counts as seeing those errors.
 const consoleSrc = (clear) => `(() => {
+  let first = false;
   if (!window.__bridgeLog) {
+    first = true;
     const buf = (window.__bridgeLog = []);
-    if (window.__bridgeErrs && Array.isArray(window.__bridgeErrs.ring)) for (const l of window.__bridgeErrs.ring) buf.push(String(l));
+    const e = window.__bridgeErrs;
+    if (e && Array.isArray(e.all || e.ring)) for (const l of e.all || e.ring) buf.push(String(l));
     const fmt = (a) => { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch { return String(a); } };
     const push = (kind, args) => { buf.push(kind + ' ' + Array.from(args).map(fmt).join(' ').slice(0, 300)); if (buf.length > 300) buf.shift(); };
     for (const k of ['error', 'warn', 'info', 'log']) {
@@ -4559,7 +4579,9 @@ const consoleSrc = (clear) => `(() => {
   if (window.__bridgeErrs && typeof window.__bridgeErrs === 'object') window.__bridgeErrs.seen = window.__bridgeErrs.n;
   const out = window.__bridgeLog.join('\\n');
   if (${clear ? 'true' : 'false'}) window.__bridgeLog.length = 0;
-  return out || '(empty — hook installed; captures console + page errors from now on, re-run after navigation)';
+  if (!out) return '(empty — hook installed; captures console + page errors from now on, re-run after navigation)';
+  // What came before the bridge's first command on this page is not in it: say so once.
+  return first ? out + '\\n(errors, warnings and logs are kept from the bridge\\'s first command on this page on: what the page wrote before that is not here)' : out;
 })()`;
 
 // Bot-wall / login-wall detection (#8, folded into the verdict pipeline): a

@@ -202,7 +202,8 @@ perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): 
 measure <match> <css|@ref>        rect + computed styles as JSON, one entry per match: display,
                                   alignment, gap, padding, margin, border, radius, colors,
                                   font (= size/weight) and family
-console <match> [--clear] [--ask [q]]   page console + errors (hook installs on first call);
+console <match> [--clear] [--ask [q]]   page console: errors, warnings and logs, kept from the
+                                  bridge's first command on the page (earlier ones: not here);
                                   --ask triages the log with local Nano — only the verdict costs cloud tokens.
                                   Polling it is unnecessary: every command on a driven tab prints
                                   '⚠ N new page errors since the last command' (console.error +
