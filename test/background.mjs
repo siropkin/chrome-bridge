@@ -5064,3 +5064,43 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   assert.deepEqual([cloud.request.cookies, cloud.response.cookies], [[], []]);
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
 });
+
+test('a selector that names a web component and then a field inside its open shadow root finds the field, through nested roots too; a miss on such a page names the @ref (backlog 10: "element not found" for a field snap listed)', () => {
+  // A tiny DOM: tag or #id per part, descendant spaces within one root.
+  const simple = (el, part) => (part.startsWith('#') ? el.id === part.slice(1) : el.tagName === part.toUpperCase());
+  const within = (root) => { const out = []; const walk = (n) => { for (const k of n.children) { out.push(k); walk(k); } }; walk(root); return out; };
+  const matchesIn = (el, parts, root) => {
+    if (!simple(el, parts[parts.length - 1])) return false;
+    let i = parts.length - 2;
+    for (let p = el.parent; p && p !== root && i >= 0; p = p.parent) if (simple(p, parts[i])) i--;
+    return i < 0;
+  };
+  const asRoot = (n) => Object.assign(n, {
+    querySelectorAll(sel) {
+      if (/^[>+~]/.test(sel.trim())) throw new Error('SyntaxError: ' + sel);
+      if (sel === '*') return within(n);
+      const parts = sel.trim().split(/\s+/).filter((x) => x !== '>');
+      return within(n).filter((e) => matchesIn(e, parts, n));
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  });
+  const el = (tag, id = '', kids = [], shadowKids) => {
+    const n = { tagName: tag.toUpperCase(), id, children: kids };
+    for (const k of kids) k.parent = n;
+    if (shadowKids) { n.shadowRoot = asRoot({ children: shadowKids }); for (const k of shadowKids) k.parent = n.shadowRoot; }
+    return n;
+  };
+  const field = el('input', 'email'), inner = el('input', 'deep');
+  const doc = asRoot({ children: [el('main', '', [el('profile-card', 'p1', [], [el('label', '', [field]), el('address-box', '', [], [el('div', '', [inner])])])])] });
+  const context = vm.createContext({ document: doc, window: {}, getComputedStyle: () => ({}) });
+  context.window = context;
+  vm.runInContext(source.slice(source.indexOf('const REFKEY_SRC = `'), source.indexOf('// --- eval machinery')) + '\nglobalThis.deepq = DEEPQ;', context);
+  const find = (sel) => vm.runInContext(`(() => { ${context.deepq}; return mustQuery(${JSON.stringify(sel)}); })()`, context);
+  assert.equal(find('profile-card input'), field);
+  assert.equal(find('main #p1 label input'), field);
+  assert.equal(find('profile-card > label input'), field);
+  assert.equal(find('profile-card address-box div input'), inner, 'nested roots: one split per root');
+  assert.equal(find('#deep'), inner, 'one part: the deep walk, as before');
+  assert.throws(() => find('profile-card textarea'), /^Error: element not found: profile-card textarea — check the selector against a fresh snap \(an element inside a web component: use its @ref from snap\)$/);
+  assert.throws(() => find('a, b'), /element not found/, 'a comma list is not split');
+});

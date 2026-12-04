@@ -294,6 +294,9 @@ s_interact() {
   assert_grep "fill shadow input via ref" "$OUT/03-shadow.log" 'succeeded · filled'
   "${CLI[@]}" fill rich.html '#sin' 'shadow-css' --diff >>"$OUT/03-shadow.log" 2>&1
   assert_grep "fill shadow input via piercing css" "$OUT/03-shadow.log" 'succeeded · filled #sin'
+  # host, then the field inside its root: one selector across the root (backlog 10)
+  "${CLI[@]}" fill rich.html 'rich-widget #sin' 'shadow-css' >>"$OUT/03-shadow.log" 2>&1
+  assert_grep "fill shadow input via host + inner css" "$OUT/03-shadow.log" 'filled rich-widget #sin'
   "${CLI[@]}" click rich.html "@$bref" --diff >>"$OUT/03-shadow.log" 2>&1
   "${CLI[@]}" eval rich.html "document.querySelector('rich-widget').shadowRoot.getElementById('sout').textContent" >>"$OUT/03-shadow.log"
   assert_grep "shadow button click lands (sin readback)" "$OUT/03-shadow.log" 'sin=shadow-css'

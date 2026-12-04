@@ -3820,7 +3820,46 @@ const DEEPQ = `
       }
       return refEl;
     }
-    return document.querySelector(sel) || deepAll(sel, document)[0] || null;
+    return document.querySelector(sel) || deepAll(sel, document)[0] || acrossRoots(selParts(sel), document);
+  };
+  // A selector that names the host and then what is inside its shadow root
+  // ("profile-card input") matches in no single root (backlog 10: "element
+  // not found" for a field snap listed). Split it at its descendant spaces:
+  // the left part finds a host, the rest is looked for inside its root, and
+  // so on down nested roots. Only on a miss: it walks every element.
+  // ponytail: a comma list and the + ~ combinators across a root are not split.
+  const selParts = (sel) => {
+    const out = [];
+    let cur = '', depth = 0, q = '';
+    for (const ch of sel) {
+      if (q) { if (ch === q) q = ''; cur += ch; continue; }
+      if (ch === '"' || ch === "'") q = ch;
+      else if (ch === '[' || ch === '(') depth++;
+      else if (ch === ']' || ch === ')') depth--;
+      else if (ch === ',' && !depth) return [];
+      else if (!ch.trim() && !depth) { if (cur) out.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    if (cur) out.push(cur);
+    return out;
+  };
+  const acrossRoots = (parts, root) => {
+    for (let i = 1; i < parts.length; i++) {
+      if (['>', '+', '~'].includes(parts[i - 1]) || ['+', '~'].includes(parts[i])) continue;
+      let rest = parts.slice(i);
+      if (rest[0] === '>') rest = rest.slice(1);
+      if (!rest.length) continue;
+      let hosts;
+      try { hosts = deepAll(parts.slice(0, i).join(' '), root); } catch { return null; }
+      for (const h of hosts) {
+        if (!h.shadowRoot) continue;
+        let hit = null;
+        try { hit = deepAll(rest.join(' '), h.shadowRoot)[0] || null; } catch { return null; }
+        hit = hit || acrossRoots(rest, h.shadowRoot);
+        if (hit) return hit;
+      }
+    }
+    return null;
   };
   // deepQuery + the canonical miss error in one place — every action script
   // embeds this; the '@' suffix teaches the recovery move. The hint splits on
@@ -3832,7 +3871,7 @@ const DEEPQ = `
     window.__bridgeRefs
       ? ${JSON.stringify(STALE_RERENDER)}
       : ${JSON.stringify(STALE_NAV)};
-  const queryErr = (sel) => 'element not found: ' + sel + (sel.startsWith('@') ? staleRefHint() : ' — check the selector against a fresh snap');
+  const queryErr = (sel) => 'element not found: ' + sel + (sel.startsWith('@') ? staleRefHint() : ' — check the selector against a fresh snap' + ([...document.querySelectorAll('*')].some((e) => e.shadowRoot) ? ' (an element inside a web component: use its @ref from snap)' : ''));
   const mustQuery = (sel) => {
     const el = deepQuery(sel);
     if (!el) throw new Error(queryErr(sel));
