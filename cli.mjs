@@ -566,6 +566,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     but single-line eval code is kept VERBATIM: a secret inside
                                     the JS lands in the export, so don't embed any)
   swlogs                            service-worker console tail (errors/warnings)
+  clipboard                         print the OS clipboard as text (what a page's Copy button put
+                                    there; the command line only — it can hold a password)
   extreload                         reload the extension from disk — picks up code changes
                                     without the chrome://extensions click (the stale-version
                                     health warning's fix)
@@ -1211,6 +1213,14 @@ async function runCommand(cmdName, args) {
 
     case 'swlogs':
       print((await cmd({ type: 'swlogs' })).join('\n') || '(no errors or warnings logged)');
+      break;
+
+    // The OS clipboard as text (backlog 25: after a page's Copy button the agent
+    // had only the shell's own pbpaste, and one run would not use it). The
+    // command line only: never a Cloud Bridge tool, as it can hold a password.
+    case 'clipboard':
+      if (args.length) fail('usage: clipboard');
+      process.stdout.write(io.clipboard().replace(/\n?$/, '\n'));
       break;
 
     case 'extreload': {

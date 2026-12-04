@@ -581,6 +581,11 @@ try {
   );
   const pasteEmpty = await cliRaw(['paste', 'example.com', '@e2'], null, { BRIDGE_CLIPBOARD: '' });
   assert(pasteEmpty.status !== 0 && pasteEmpty.stderr.includes('clipboard is empty'), 'cli paste fails loudly on an empty clipboard', pasteEmpty.stdout + pasteEmpty.stderr);
+  // clipboard (backlog 25): the OS clipboard as text, the command line only.
+  const clip = await cliRaw(['clipboard'], null, { BRIDGE_CLIPBOARD: 'ORDER-42' });
+  assert(clip.status === 0 && clip.stdout === 'ORDER-42\n', 'cli clipboard prints the clipboard', clip.stdout + clip.stderr);
+  const clipExtra = await cliRaw(['clipboard', 'x'], null, { BRIDGE_CLIPBOARD: 'ORDER-42' });
+  assert(clipExtra.status !== 0 && clipExtra.stderr.includes('usage: clipboard'), 'cli clipboard takes no argument', clipExtra.stdout + clipExtra.stderr);
   const pasteUsage = await cli('paste');
   assert(pasteUsage.status !== 0 && pasteUsage.stderr.includes('usage: paste'), 'cli paste usage error', pasteUsage.stdout + pasteUsage.stderr);
 
@@ -1302,7 +1307,7 @@ try {
     );
     // CLI-local commands (no wire type), the nav→navigate alias, and probe
     // (a server-internal routing query — no CLI surface).
-    const CLI_LOCAL = ['batch', 'health', 'start', 'stop', 'update', 'uninstall', 'watch', 'history', 'profiles', 'probe'];
+    const CLI_LOCAL = ['batch', 'health', 'start', 'stop', 'update', 'uninstall', 'watch', 'history', 'profiles', 'probe', 'clipboard'];
     const usageWire = new Set([...usageCmds].filter((c) => !CLI_LOCAL.includes(c)).map((c) => (c === 'nav' ? 'navigate' : c)));
     assert(
       [...usageWire].sort().join() === [...handleTypes].filter((t) => t !== 'ping' && t !== 'probe').sort().join(),

@@ -133,6 +133,7 @@
     entry('watch', 'Local admin', L, 'watch', RO),
     entry('history', 'Local admin', L, 'history [match] [-n N] [--batch out]', { readOnly: true, diskBound: '--batch' }),
     entry('swlogs', 'Local admin', L, 'swlogs', RO),
+    entry('clipboard', 'Local admin', L, 'clipboard', RO),
     entry('extreload', 'Local admin', L, 'extreload'),
     entry('emulate', 'Navigate', B, 'emulate <match> <w> <h> [mobile] [dsf=N]'),
     entry('unemulate', 'Navigate', B, 'unemulate <match>'),

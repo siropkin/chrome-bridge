@@ -88,6 +88,9 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('click m @e3 --right --trusted')).msg), json({ type: 'click', urlMatch: 'm', target: '@e3', right: true, trusted: true }));
   await assert.rejects(() => parse('click m @e3 --right --dbl'), /--dbl or --right, not both/);
   await assert.rejects(() => parse('hover m @e3 --right'), /^Error: unknown flag --right/);
+  // backlog 25: the clipboard is the command line's only — the shared parser (the cloud link's) refuses it, and no tool names it.
+  await assert.rejects(() => parse('clipboard'), /^Error: clipboard is local-only/);
+  assert.ok(!C.TOOLS.some((t) => t.command === 'clipboard') && !C.TOOLS.find((t) => t.name === 'chrome_batch').description.includes('clipboard,'));
   assert.equal(json((await parse('emulate m dark')).msg), json({ type: 'emulate', urlMatch: 'm', scheme: 'dark' }));
   assert.equal(json((await parse('emulate m offline')).msg), json({ type: 'emulate', urlMatch: 'm', network: 'offline' }));
   assert.equal(json((await parse('emulate m geo 38.7223 -9.1393')).msg), json({ type: 'emulate', urlMatch: 'm', geo: [38.7223, -9.1393] }));
