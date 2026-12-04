@@ -1,8 +1,9 @@
 <!doctype html>
-<!-- Source for docs/social.png (1280x640 GitHub social preview).
+<!-- Source for docs/social.png (the GitHub social preview: a 1280x640 page, saved at 2x).
      Render: serve the repo root (python3 -m http.server 8931), open /docs/social.html,
-     `cli.mjs emulate <match> 1280 640 dsf=2`, `cli.mjs shot <match> docs/social.png --max 1280`.
-     dsf=2 + --max = retina raster downsampled to exact px — plain 1x captures read soft. -->
+     `cli.mjs emulate <match> 1280 640 dsf=2`, `cli.mjs shot <match> docs/social.png --max 0`.
+     dsf=2 + --max 0 = the retina raster as it is (2560x1280): plain 1x captures read soft.
+     The words follow the README's first screen; the pill is the real one's (label, ✕, ⏏). -->
 <html>
 <head>
 <meta charset="utf-8">
@@ -60,11 +61,11 @@
 </style>
 </head>
 <body>
-  <div class="banner">🟣 bridge ✕</div>
+  <div class="banner">🟣 reading page… ✕ ⏏</div>
   <main>
     <h1>chrome-bridge<span class="dot">.</span></h1>
-    <div class="pitch">Let any AI agent drive your <b>real</b> Chrome.</div>
-    <div class="sub">Logged-in tabs &middot; zero npm dependencies &middot; no relaunch, no MCP server</div>
+    <div class="pitch">Your AI agent works in the Chrome you already use.</div>
+    <div class="sub">Your tabs and sign-ins &middot; you see each step &middot; free and open source</div>
     <div class="term">
       <div><span class="p">$</span> <span class="c">node cli.mjs snap localhost:8082</span></div>
       <div class="o">&nbsp;&nbsp;link "Deploy" <span class="r">@e4</span></div>

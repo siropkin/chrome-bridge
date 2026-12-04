@@ -1,4 +1,8 @@
-<!doctype html><meta charset="utf-8"><title>tile</title><style>
+<!doctype html><meta charset="utf-8"><title>tile</title>
+<!-- Source for promo-tile.png (the store's small promo tile, 440x280, no alpha).
+     Render like ../social.html: `emulate <match> 440 280 dsf=2`, `shot <match> tile-2x.png --max 0`,
+     then `sips -z 280 440 tile-2x.png --out promo-tile.png` (a shot at `--max 440` keeps an alpha channel). -->
+<style>
   html,body{margin:0}body{position:relative;width:440px;height:280px;overflow:hidden}
   .wrap{position:absolute;inset:0;background:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;font:20px system-ui,sans-serif;color:#1c1917}
   img{width:96px;height:96px}
@@ -11,7 +15,7 @@
   <img src="../../extension/icons/icon128.png" alt="">
   <div class="text">
     <div class="name">Chrome Bridge</div>
-    <div class="tag">A local CLI bridge for your agent.<br>Work in your existing Chrome tabs.</div>
+    <div class="tag">Your AI works in the Chrome you already use.<br>You see each step on the tab.</div>
     <div id="pill">🟣 reading page… ✕ ⏏</div>
   </div>
 </div>
