@@ -831,7 +831,7 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
 
 const trustedInputSource = source.slice(source.indexOf('const LENT_FOCUS ='), source.indexOf('// Key press on the focused element')); // inFront and trustedInput
 const uploadSource = source.slice(source.indexOf('// Files are local paths (the CLI)'), source.indexOf('const shotFallbackQ ='));
-const trustedRouteSource = source.slice(source.indexOf("  if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type))"), source.indexOf("  if (['click', 'fill', 'clear', 'type', 'press', 'hover'].includes(msg.type))"));
+const trustedRouteSource = source.slice(source.indexOf("  if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type))"), source.indexOf("  if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type))"));
 
 function cdpActionHarness({ pause = 'queue' } = {}) {
   const context = actionQueue();
@@ -5290,4 +5290,34 @@ test('click --right without --trusted: the page gets button 2 and contextmenu, n
   const plain = vm.runInContext('clickSrc("#a", false)', worker);
   assert.match(plain, /button: 0 \}/);
   assert.match(plain, /new MouseEvent\('click', \{ \.\.\.o, detail \}\)/);
+});
+
+test('select: a text that runs across nodes becomes the selection, an editor is focused first, a field gets its own range, and a <select> or a missing text is refused with the way (backlog 27)', async () => {
+  const worker = vm.createContext({ DEEPQ: '' });
+  vm.runInContext(source.slice(source.indexOf('// select (backlog 27)'), source.indexOf('// Per-char typing:')) + '\nglobalThis.selectSrc = selectSrc;', worker);
+  const page = (el) => {
+    const picked = {};
+    const focused = [];
+    const ctx = vm.createContext({
+      mustQuery: () => el, JSON, NodeFilter: { SHOW_TEXT: 4 },
+      document: {
+        createRange: () => ({ setStart: (n, o) => (picked.start = [n.data, o]), setEnd: (n, o) => (picked.end = [n.data, o]), selectNodeContents: (n) => (picked.all = n) }),
+        createTreeWalker: (root) => { let i = 0; return { nextNode: () => root.texts[i++] || null }; },
+      },
+      getSelection: () => ({ removeAllRanges() {}, addRange: () => {}, toString: () => picked.text || 'ready' }),
+    });
+    el.focus = () => focused.push(el.tagName);
+    return { run: (text) => vm.runInContext(worker.selectSrc('#ed', text), ctx), picked, focused };
+  };
+  const editor = { tagName: 'DIV', isContentEditable: true, parentElement: { isContentEditable: false }, texts: [{ data: 'Status: re' }, { data: 'ady now' }] };
+  const p = page(editor);
+  assert.equal(p.run('ready'), 'selected "ready" in #ed (the editor has focus: its toolbar acts on it)');
+  assert.deepEqual(p.picked.start, ['Status: re', 8]);
+  assert.deepEqual(p.picked.end, ['ady now', 3]);
+  assert.deepEqual(p.focused, ['DIV']);
+  assert.throws(() => page(editor).run('done'), /^Error: "done" is not in the text of #ed \(it reads "Status: ready now"\)$/);
+  const field = { tagName: 'INPUT', value: 'hello world', setSelectionRange(a, b) { this.range = [a, b]; } };
+  assert.equal(page(field).run('world'), 'selected "world" in #ed');
+  assert.deepEqual(field.range, [6, 11]);
+  assert.throws(() => page({ tagName: 'SELECT' }).run('x'), /is a <select>: choose an option with fill <match> #ed <option text>$/);
 });

@@ -56,6 +56,7 @@
     dialog: "Answer a page's pop-up questions",
     fill: 'Fill in fields, replacing what is there',
     clear: 'Clear fields',
+    select: 'Select text',
     type: 'Type text',
     press: 'Press keys',
     hover: 'Point at things (opens hover menus)',
@@ -110,6 +111,7 @@
     entry('dialog', 'Act', B, 'dialog <match> accept|dismiss [--text s]'),
     entry('fill', 'Act', B, 'fill <match> <@ref|css> <value> [--diff]', { destructive: true }),
     entry('clear', 'Act', B, 'clear <match> <@ref|css> [--diff]', { destructive: true }),
+    entry('select', 'Act', B, 'select <match> <@ref|css> [text] [--diff]'),
     entry('type', 'Act', B, 'type <match> <@ref|css> <text> [--diff] [--trusted]'),
     entry('press', 'Act', B, 'press <match> <key> [@ref|css] [--diff] [--trusted]'),
     entry('hover', 'Act', B, 'hover <match> <@ref|css> [--diff] [--trusted]'),
@@ -472,6 +474,11 @@
       case 'drag': {
         const rest = takeFlags(args, ['--diff', '--trusted'], 3, 'drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]');
         return out({ type: 'drag', urlMatch: rest[0], from: rest[1], to: rest[2], ...(args.includes('--diff') ? { diff: true } : {}), ...(args.includes('--trusted') ? { trusted: true } : {}) });
+      }
+
+      case 'select': {
+        const rest = takeFlags(args, ['--diff'], 2, 'select <match> <@ref|css> [text] [--diff]', 3);
+        return out({ type: 'select', urlMatch: rest[0], target: rest[1], ...(rest.length > 2 ? { text: rest[2] } : {}), ...(args.includes('--diff') ? { diff: true } : {}) });
       }
 
       case 'clear': {
@@ -1021,6 +1028,7 @@
     // comment warns fails silently): the commands ran fine and silently
     // dropped out of every history --batch export.
     clear: (m) => `clear ${shellq(m.urlMatch)} ${shellq(m.target)}${D(m)}`,
+    select: (m) => `select ${shellq(m.urlMatch)} ${shellq(m.target)}${typeof m.text === 'string' ? ' ' + shellq(m.text) : ''}${D(m)}`,
     type: (m, raw) => `type ${shellq(m.urlMatch)} ${shellq(m.target)}${m.trusted ? ' --trusted' : ''}${D(m)} -- ${V(raw, m.value)}`,
     // A clipboard-mode replay would read whatever sensitive content happens to
     // be on the clipboard later. Treat BOTH paste modes as non-replayable.

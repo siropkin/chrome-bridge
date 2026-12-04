@@ -386,6 +386,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     matches option value or label — error lists the options on a miss);
                                     a value starting with '--' goes after a bare '--' separator:
                                     fill <match> <ref> -- <value>
+  select <match> <@ref|css> [text] [--diff]
+                                    select the element's text, or the first place [text]
+                                    shows in it (also across bold/links), as a person's drag
+                                    does — then click the page's Bold, Link or Copy. A field
+                                    gets its own selection; an editor is focused first
   clear <match> <@ref|css> [--diff]   empty an input/textarea/contenteditable — works where
                                     synthetic select-all+Backspace can't (editor-owned models
                                     like Editor.js get a Selection-delete or DOM removal)

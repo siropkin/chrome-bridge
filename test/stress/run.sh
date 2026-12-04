@@ -998,6 +998,10 @@ s_misc() {
   assert_grep "nav --back names the page it came to" "$OUT/08-hist.log" '"url":"[^"]*x=marks"'
   "${CLI[@]}" nav "$M" --forward >>"$OUT/08-hist.log" 2>&1
   assert_grep "nav --forward comes back" "$OUT/08-hist.log" '"url":"[^"]*x=hist"'
+  # select (backlog 27): a word of the heading becomes the page's selection
+  "${CLI[@]}" select "$M" h1 "nothing moves" >"$OUT/08-select.log" 2>&1
+  assert_grep "select answers what it selected" "$OUT/08-select.log" '^selected "nothing moves" in h1$'
+  [ "$("${CLI[@]}" eval "$M" 'getSelection().toString()' 2>/dev/null)" = "nothing moves" ] && ok "select: the page's selection is the word" || bad "select: the page's selection is not the word"
   # resize + back: it changes the person's real window (and a maximized or
   # fullscreen one comes back as a normal one), so locally it is skipped.
   if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then

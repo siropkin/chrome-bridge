@@ -2052,6 +2052,7 @@ const ACT_VERBS = {
   dialog: ['answering a dialog', 'answered a dialog'],
   fill: ['filling in', 'filled in'],
   clear: ['clearing', 'cleared'],
+  select: ['selecting text in', 'selected text in'],
   paste: ['pasting into', 'pasted into'],
   upload: ['uploading file to', 'uploaded file to'],
   type: ['typing into', 'typed into'],
@@ -4315,6 +4316,51 @@ const clearSrc = (target) => `(() => {
     return 'cleared ' + sel;
   }
   throw new Error('clear needs an input, textarea, or contenteditable — got <' + el.tagName.toLowerCase() + '>');
+})()`;
+
+// select (backlog 27): an element's text, or the first place a text shows in
+// it, becomes the page's selection, as a person's drag or double click makes
+// it — then the page's own Bold, Copy or Link acts on it. A field gets its
+// own selection range; an editor is focused first, so its toolbar acts on it.
+const selectSrc = (target, text) => `(() => {
+  ${DEEPQ}
+  const sel = ${JSON.stringify(target)}, want = ${JSON.stringify(text ?? null)};
+  const el = mustQuery(sel);
+  if (el.tagName === 'SELECT') throw new Error(sel + ' is a <select>: choose an option with fill <match> ' + sel + ' <option text>');
+  const quote = (t) => JSON.stringify(t.length > 60 ? t.slice(0, 60) + '…' : t);
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+    const v = el.value, i = want === null ? 0 : v.indexOf(want);
+    if (i < 0) throw new Error(JSON.stringify(want) + ' is not in the value of ' + sel + ' (' + quote(v) + ')');
+    const end = want === null ? v.length : i + want.length;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(i, end);
+    return 'selected ' + quote(v.slice(i, end)) + ' in ' + sel;
+  }
+  let host = el;
+  while (host.parentElement && host.parentElement.isContentEditable) host = host.parentElement;
+  if (el.isContentEditable) host.focus({ preventScroll: true });
+  const range = document.createRange();
+  if (want === null) range.selectNodeContents(el);
+  else {
+    // The text as a person reads it may run across several nodes ("re<b>ady</b>").
+    const nodes = [];
+    const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let all = '';
+    for (let n; (n = walk.nextNode()); ) { nodes.push([n, all.length]); all += n.data; }
+    const i = all.indexOf(want);
+    if (i < 0) throw new Error(JSON.stringify(want) + ' is not in the text of ' + sel + ' (it reads ' + quote(all.trim()) + ')');
+    const at = (pos, isEnd) => {
+      for (const [n, from] of nodes) if (pos < from + n.data.length || (isEnd && pos === from + n.data.length)) return [n, pos - from];
+      const [n] = nodes[nodes.length - 1];
+      return [n, n.data.length];
+    };
+    range.setStart(...at(i, false));
+    range.setEnd(...at(i + want.length, true));
+  }
+  const s = getSelection();
+  s.removeAllRanges();
+  s.addRange(range);
+  return 'selected ' + quote(s.toString()) + ' in ' + sel + (el.isContentEditable ? ' (the editor has focus: its toolbar acts on it)' : '');
 })()`;
 
 // Per-char typing: real keydown/input/keyup per character, so autocomplete and
@@ -7198,7 +7244,7 @@ function askRefusal(q, answer) {
 // cli.mjs USAGE · extension/commands.js REGISTRY + parse() (or cli.mjs run() for the
 // commands the CLI handles itself) · extension/commands.js REPLAY · server.mjs route() (only if it
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
-const MUTATING = new Set(['click', 'fill', 'clear', 'paste', 'type', 'press', 'upload', 'eval', 'hover', 'scroll', 'grid', 'emulate', 'resize', 'drag', 'dialog', 'fetch']);
+const MUTATING = new Set(['click', 'fill', 'clear', 'select', 'paste', 'type', 'press', 'upload', 'eval', 'hover', 'scroll', 'grid', 'emulate', 'resize', 'drag', 'dialog', 'fetch']);
 // What a link may run on a tab ANOTHER link drives: pure reads (selftest:
 // readOnly in the commands.js registry, never MUTATING). Everything else —
 // actions, nav/close, page code, waits, note, mark/release — belongs to the
@@ -8622,12 +8668,13 @@ async function handle(msg) {
     return await inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch)));
   }
 
-  if (['click', 'fill', 'clear', 'type', 'press', 'hover'].includes(msg.type)) {
+  if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type)) {
     const tab = await findTab(msg);
     const src =
       msg.type === 'click' ? clickSrc(msg.target, msg.dbl, msg.right) :
       msg.type === 'fill' ? fillSrc(msg.target, msg.value) :
       msg.type === 'clear' ? clearSrc(msg.target) :
+      msg.type === 'select' ? selectSrc(msg.target, msg.text) :
       msg.type === 'type' ? typeSrc(msg.target, msg.value) :
       msg.type === 'press' ? pressSrc(msg.key, msg.target) :
       hoverSrc(msg.target);
