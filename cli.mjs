@@ -461,11 +461,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     --ws also captures WebSocket frames (→ sent / ← received,
                                     300 chars each, 200 per capture — chat/streaming apps);
                                     --body s also captures JSON/text response bodies for URLs
-                                    containing s (≤8, 1500 chars each; implies --filter s);
+                                    containing s (≤8, 1500 chars each; implies --filter s),
+                                    and what the page sent (↳ sent:); an answer the page never
+                                    read has none, and says so;
                                     --har out.har saves the capture as HAR 1.2 (DevTools/Burp
                                     open it; text/JSON bodies land in the file, not the lines) —
                                     the HAR carries full headers incl. cookies/tokens: owner-only
-                                    0600, treat it as a secret
+                                    0600, treat it as a secret. Other extensions' own files
+                                    (chrome-extension://) are left out
   fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]
                                     in-page fetch riding the logged-in session — login-walled
                                     JSON/feeds answer it; binary responses need --out, text

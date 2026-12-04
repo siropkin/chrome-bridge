@@ -3086,6 +3086,17 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     }
     return;
   }
+  // The headers as sent on the wire (Cookie, Set-Cookie): Chrome sends them
+  // apart, sometimes before the request itself (backlog 9: a HAR said it held
+  // cookies and had none). Kept for the local HAR alone: a cloud HAR is a
+  // download link, and cookies never leave this computer through Cloud Bridge.
+  if (method === 'Network.requestWillBeSentExtraInfo' || method === 'Network.responseReceivedExtraInfo') {
+    if (c.har && !c.publicOnly) (method === 'Network.requestWillBeSentExtraInfo' ? c.xreq : c.xres).set(params.requestId, params.headers);
+    return;
+  }
+  // Another extension's own files (27 of 30 entries in one capture, backlog 9):
+  // not the page's traffic, and they tell what the person has installed.
+  if (method === 'Network.requestWillBeSent' && params.request.url.startsWith('chrome-extension://')) return;
   if (method === 'Network.requestWillBeSent') {
     // Initiator (already on the wire): the request→issuing-script jump —
     // first stack frame with a URL, or the parser's URL. 'other' with no URL
@@ -3108,23 +3119,36 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     const r = c.get(params.requestId);
     if (r) {
       r.ms = Date.now() - r.t; r.size = params.encodedDataLength;
-      // --body: filtered bodies append to the printed lines (agent context —
-      // 8 max). --har: text/JSON bodies go into the FILE (50 max, they don't
-      // cost context), the lines stay untouched.
-      const textish = /json|text|xml|javascript/.test(r.mime || '');
-      const forLine = !!(c.bodyFilter && (c.bodyCount || 0) < 8 && r.url.includes(c.bodyFilter));
-      const forHar = !!(c.har && (c.bodyCount || 0) < 50);
-      if (textish && (forLine || forHar) && !(c.publicOnly && netOffLimits(r.url))) {
-        c.bodyCount = (c.bodyCount || 0) + 1;
-        r.lineBody = forLine;
-        r.bodyP = chrome.debugger.sendCommand(src, 'Network.getResponseBody', { requestId: params.requestId }).catch(() => null);
-      }
+      askBody(c, src.tabId, params.requestId, r);
     }
   } else if (method === 'Network.loadingFailed') {
     const r = c.get(params.requestId);
     if (r) { r.ms = Date.now() - r.t; r.error = params.errorText; }
   }
 });
+
+// --body: filtered bodies append to the printed lines (agent context — 8 max).
+// --har: text/JSON bodies go into the FILE (50 max, they don't cost context),
+// the lines stay untouched.
+function askBody(c, tabId, requestId, r) {
+  const textish = /json|text|xml|javascript/.test(r.mime || '');
+  const forLine = !!(c.bodyFilter && (c.bodyCount || 0) < 8 && r.url.includes(c.bodyFilter));
+  const forHar = !!(c.har && (c.bodyCount || 0) < 50);
+  if (textish && (forLine || forHar) && !(c.publicOnly && netOffLimits(r.url))) {
+    c.bodyCount = (c.bodyCount || 0) + 1;
+    r.lineBody = forLine;
+    r.bodyP = chrome.debugger.sendCommand({ tabId }, 'Network.getResponseBody', { requestId }).catch(() => null);
+  }
+}
+
+// What a request sent, as text: CDP's Request.postData is a STRING (the HAR
+// read .text of it, and every POST came out empty — backlog 7); a large or
+// binary one comes only as postDataEntries, or not at all (hasPostData).
+const sentText = (req) =>
+  req?.postData != null ? String(req.postData) :
+  req?.postDataEntries?.length ? req.postDataEntries.map((e) => { try { return atob(e.bytes || ''); } catch { return ''; } }).join('') :
+  null;
+const headerOf = (hdrs, name) => Object.entries(hdrs || {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
 // publicOnly: the caller is a cloud link (see refuseOffLimitsTab).
 async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publicOnly = false) {
@@ -3136,6 +3160,8 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
   c.ws = ws;
   c.wsUrls = new Map();
   c.wsFrames = [];
+  c.xreq = new Map();
+  c.xres = new Map();
   netCollectors.set(tabId, c);
   // Kill switch for the pre-sleep awaits: onDetach sets c.detached and fires
   // c.wake — but c.wake only exists once the sleep starts, so a detach during
@@ -3156,7 +3182,22 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     // own requests. Unknown main frame: every document load counts.
     if (publicOnly) c.mainFrame = (await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Page.getFrameTree'), c.dead]).catch(() => null))?.frameTree?.frame?.id || null;
     await Promise.race([new Promise((r) => setTimeout(r, Math.min(duration || 4000, 30000))), new Promise((r) => (c.wake = r))]); // onDetach wakes us — a cut-short capture reports now, not after the full --dur
-    if ((bodyFilter || har) && !c.detached)
+    if ((bodyFilter || har) && !c.detached) {
+      // An answer the page never read has no loadingFinished (a fetch whose
+      // script checks r.ok only): ask for its body once now — a small one has
+      // arrived — and say so when Chrome holds none (backlog 8: no body and no
+      // word, and the agent pressed Save a second time to see it).
+      for (const [id, r] of c)
+        if (r.res && r.size === undefined && !r.error && !r.bodyP) {
+          askBody(c, tabId, id, r);
+          r.unread = true;
+        }
+      // What the page sent, when Chrome left it out of the first notice.
+      for (const [id, r] of c)
+        if (r.req?.hasPostData && sentText(r.req) == null && (har || (bodyFilter && r.url.includes(bodyFilter)))) {
+          const p = await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Network.getRequestPostData', { requestId: id }), c.dead]).catch(() => null);
+          if (p?.postData != null) r.req = { ...r.req, postData: p.postData };
+        }
       // Await body fetches while still attached — they fail after detach.
       // (Skipped after a detach: those callbacks may never fire.)
       for (const r of c.values())
@@ -3169,10 +3210,11 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
             // tail read as the whole list (the entries past 1500 chars looked
             // absent from the API).
             r.body =
-              !b ? '(body unavailable)' :
+              !b ? (r.unread ? '(no body: the page never read this answer, so Chrome holds none to give)' : '(body unavailable)') :
               b.base64Encoded ? '(binary body)' :
               b.body.length > 1500 ? b.body.slice(0, 1500) + ` … ${b.body.length - 1500} chars more — full body: fetch <match> <url> --out <file>` : b.body;
         }
+    }
     await chrome.debugger.sendCommand({ tabId }, 'Network.disable').catch(() => {});
   } finally {
     netCollectors.delete(tabId);
@@ -3206,6 +3248,9 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     const kb = r.size !== undefined ? ' ' + (r.size > 1024 ? Math.round(r.size / 1024) + 'kB' : r.size + 'B') : '';
     const ms = r.ms !== undefined ? ' ' + r.ms + 'ms' : '';
     lines.push(`${r.method} ${status} ${u}${kb}${ms}${r.init || ''}`);
+    // What the page sent: no command showed it (backlog 7).
+    const sent = bodyFilter && r.url.includes(bodyFilter) ? sentText(r.req) : null;
+    if (sent) lines.push('  ↳ sent: ' + (sent.length > 1500 ? sent.slice(0, 1500) + ` … ${sent.length - 1500} chars more` : sent).replace(/\s+/g, ' ').trim());
     if (r.body) lines.push('  ↳ ' + r.body.replace(/\s+/g, ' ').trim());
     if (lines.length >= 100) { lines.push('… truncated at 100 requests — use --filter'); break; }
   }
@@ -3238,6 +3283,15 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
   // _initiator field). Bodies ride content.text (base64-encoded flagged) for
   // the requests the capture fetched them for.
   const H = (hdrs) => Object.entries(hdrs || {}).map(([name, value]) => ({ name, value: Array.isArray(value) ? value.join('\n') : String(value) }));
+  // name=value pairs of a Cookie header, or of each Set-Cookie line (with its flags).
+  const jar = (v, set) =>
+    v == null ? [] :
+    String(v).split(set ? '\n' : ';').map((x) => x.trim()).filter(Boolean).map((line) => {
+      const [pair, ...attrs] = set ? line.split(';').map((x) => x.trim()) : [line];
+      const at = pair.indexOf('=');
+      const flag = (f) => attrs.some((a) => a.toLowerCase() === f);
+      return { name: pair.slice(0, at < 0 ? pair.length : at).trim(), value: at < 0 ? '' : pair.slice(at + 1).trim(), ...(set && flag('httponly') ? { httpOnly: true } : {}), ...(set && flag('secure') ? { secure: true } : {}) };
+    });
   const qs = (u) => {
     try {
       return [...new URL(u).searchParams].map(([name, value]) => ({ name, value }));
@@ -3251,27 +3305,32 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
       log: {
         version: '1.2',
         creator: { name: 'chrome-bridge', version: chrome.runtime.getManifest().version },
-        entries: [...c.values()].map((r) => ({
+        entries: [...c].map(([id, r]) => {
+          // The wire's headers, when Chrome sent them, are the whole set.
+          const reqH = c.xreq.get(id) || r.req?.headers;
+          const resH = c.xres.get(id) || r.res?.headers;
+          const sent = sentText(r.req);
+          return {
           startedDateTime: r.wall != null ? new Date(r.wall * 1000).toISOString() : new Date(r.t).toISOString(),
           time: r.ms || 0,
           request: {
             method: r.method,
             url: r.url,
             httpVersion: r.req?.protocol || 'HTTP/1.1',
-            headers: H(r.req?.headers),
+            headers: H(reqH),
             queryString: qs(r.url),
-            cookies: [],
+            cookies: jar(headerOf(reqH, 'cookie')),
             headersSize: -1,
-            bodySize: -1,
-            ...(r.req?.postData ? { postData: { mimeType: r.req.postData.mimeType || '', text: String(r.req.postData.text || '').slice(0, 100_000) } } : {}),
+            bodySize: sent != null ? sent.length : -1,
+            ...(sent != null ? { postData: { mimeType: headerOf(reqH, 'content-type') || '', text: sent.slice(0, 100_000) } } : {}),
           },
           response: r.res
             ? {
                 status: r.res.status,
                 statusText: r.res.statusText || '',
                 httpVersion: r.res.protocol || 'HTTP/1.1',
-                headers: H(r.res.headers),
-                cookies: [],
+                headers: H(resH),
+                cookies: jar(headerOf(resH, 'set-cookie'), true),
                 content: {
                   size: r.size || 0,
                   mimeType: r.res.mimeType || '',
@@ -3285,7 +3344,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
           cache: {},
           timings: { send: 0, wait: r.ms || 0, receive: 0 },
           _initiator: { type: r.initObj?.type || 'other', ...(r.initObj?.url ? { url: r.initObj.url } : {}), ...(r.initObj?.stack?.callFrames?.[0]?.url ? { frame: r.initObj.stack.callFrames[0].url + ':' + r.initObj.stack.callFrames[0].lineNumber } : {}) },
-        })),
+        }; }),
       },
     },
   };

@@ -554,7 +554,7 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
     URL, setTimeout,
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
-      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { if (method === 'Network.getResponseBody') { bodies.push(params.requestId); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
+      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
       tabs: { get: async () => ({ id: 7, url: tabUrl }) },
       runtime: { getManifest: () => ({ version: 'test' }) },
     },
@@ -566,10 +566,10 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
     listener({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, encodedDataLength: 10 });
   };
   // Starts a capture, lets it attach, plays the requests, returns its result.
-  const capture = async (publicOnly, play) => {
-    const run = context.captureNetwork(7, 60, undefined, '/', true, false, publicOnly);
+  const capture = async (publicOnly, play, bodyFilter = '/') => {
+    const run = context.captureNetwork(7, 60, undefined, bodyFilter, true, false, publicOnly);
     await new Promise((r) => setTimeout(r, 10));
-    play(request);
+    play(request, (method, params) => listener({ tabId: 7 }, method, params));
     return run;
   };
   return { capture, bodies };
@@ -5031,4 +5031,36 @@ test('a debugger refused while a script still runs is no stuck tab: focus leaves
   const stuck = await run({ inject: async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension'); } });
   assert.equal(stuck.out, stuck.STUCK_TAB, 'no script runs either: the tab is stuck, and the old words stand');
   assert.equal((await run({ url: 'chrome-extension://abc/page.html', inject: async () => [{ result: true }] })).out, null, "a tab on another extension's page keeps its own error");
+});
+
+test('net: the HAR holds what a page sent and the cookies on the wire, --body prints the sent body, an answer the page never read says why it has no body, and other extensions\' files are left out (backlog 7, 8, 9)', async () => {
+  const play = (_request, send) => {
+    send('Network.requestWillBeSentExtraInfo', { requestId: 'p1', headers: { cookie: 'sid=abc; theme=dark', 'content-type': 'application/json' } }); // the wire's headers can come first
+    send('Network.requestWillBeSent', { requestId: 'p1', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/load', method: 'POST', headers: { 'Content-Type': 'application/json' }, postData: '{"cart":"C-1","qty":3}', hasPostData: true }, initiator: { type: 'other' } });
+    send('Network.responseReceived', { requestId: 'p1', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    send('Network.responseReceivedExtraInfo', { requestId: 'p1', headers: { 'Set-Cookie': 'sid=new; HttpOnly; Secure\nseen=1' } });
+    send('Network.loadingFinished', { requestId: 'p1', encodedDataLength: 10 });
+    send('Network.requestWillBeSent', { requestId: 'p2', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/upload', method: 'POST', headers: {}, hasPostData: true }, initiator: { type: 'other' } });
+    send('Network.requestWillBeSent', { requestId: 'unread1', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/save', method: 'POST', headers: {} }, initiator: { type: 'other' } });
+    send('Network.responseReceived', { requestId: 'unread1', response: { status: 500, mimeType: 'application/json', headers: {} } });
+    send('Network.requestWillBeSent', { requestId: 'x1', wallTime: 1, type: 'Script', request: { url: 'chrome-extension://abcdef/inject.js', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+  };
+  const { capture } = netHarness();
+  const out = await capture(false, play, 'api');
+  const [load, upload, save, ...rest] = JSON.parse(JSON.stringify(out.har.log.entries));
+  assert.equal(rest.length, 0, "another extension's own files are not the page's traffic");
+  assert.deepEqual(load.request.postData, { mimeType: 'application/json', text: '{"cart":"C-1","qty":3}' });
+  assert.deepEqual(load.request.cookies, [{ name: 'sid', value: 'abc' }, { name: 'theme', value: 'dark' }]);
+  assert.deepEqual(load.response.cookies, [{ name: 'sid', value: 'new', httpOnly: true, secure: true }, { name: 'seen', value: '1' }]);
+  assert.ok(load.request.headers.some((h) => h.name === 'cookie'), 'the request headers are the ones sent on the wire');
+  assert.equal(upload.request.postData.text, 'BIG-p2', 'a body left out of the first notice is asked for');
+  assert.equal(save.response.status, 500);
+  assert.doesNotMatch(out.lines, /chrome-extension/);
+  assert.match(out.lines, /POST 200 \/api\/load 10B \d+ms\n  ↳ sent: \{"cart":"C-1","qty":3\}\n  ↳ BODY-p1/);
+  assert.match(out.lines, /POST 500 \/api\/save\n  ↳ (?:sent: .*\n  ↳ )?\(no body: the page never read this answer, so Chrome holds none to give\)/);
+  assert.doesNotMatch(out.lines, /sid=/, 'cookies stay in the file: the lines never print them');
+  // A cloud capture's HAR is a download link: no cookies ride it.
+  const cloud = JSON.parse(JSON.stringify((await netHarness().capture(true, play, 'api')).har.log.entries[0]));
+  assert.deepEqual([cloud.request.cookies, cloud.response.cookies], [[], []]);
+  assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
 });

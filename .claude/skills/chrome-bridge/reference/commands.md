@@ -196,11 +196,14 @@ net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                   request) — run successive captures for longer windows;
                                   --ws appends WebSocket frames (→ sent / ← received, 200 per
                                   capture) — chat/streaming apps are invisible without them;
-                                  --body s appends response bodies for URLs containing s (≤8);
+                                  --body s appends response bodies for URLs containing s (≤8)
+                                  and what the page sent (↳ sent:); an answer the page never
+                                  read has none, and says so;
                                   --har out.har also saves the capture as HAR 1.2 (DevTools/
                                   Burp open it; bodies land in the file, not the lines) — the
                                   HAR carries full request/response headers incl. cookies and
-                                  tokens: written owner-only (0600), treat it as a secret
+                                  tokens: written owner-only (0600), treat it as a secret.
+                                  Other extensions' own files (chrome-extension://) are left out
 perf <match> [--dur ms]           CPU over a window (default 5s, max 30s; CDP): renderer +
                                   main-thread CPU %, main-thread busy split (script/style/
                                   layout/other), style+layout rates, heap; plus running
