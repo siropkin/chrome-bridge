@@ -1178,7 +1178,10 @@ s_ids() {
   "${CLI[@]}" snap "id:$id" >"$OUT/ids-snap.log" 2>&1
   assert_grep "snap by id: reference hits the right tab" "$OUT/ids-snap.log" 'Static page'
   "${CLI[@]}" snap "id:99999999" >"$OUT/ids-gone.log" 2>&1
-  assert_grep "dead id names the re-copy remedy" "$OUT/ids-gone.log" 're-copy it from the toolbar popup'
+  assert_grep "dead id: tabs for an agent, the popup for a person (P60)" "$OUT/ids-gone.log" 'no tab with id:99999999( in any connected profile)? — the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again \(a person can re-copy its id from the toolbar popup\)'
+  # With a profile named the extension answers, without one the server may (several profiles): the same words.
+  "${CLI[@]}" snap "id:99999999" --profile "$P1" >"$OUT/ids-gone-p1.log" 2>&1
+  assert_grep "dead id in a named profile: the same last words (P60)" "$OUT/ids-gone-p1.log" 'no tab with id:99999999 — the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again \(a person can re-copy its id from the toolbar popup\)'
   "${CLI[@]}" tabs "x=ids" | grep -q '"id":'"$id" && ok "tabs lists the id: reference target" || bad "tabs row missing the id"
   "${CLI[@]}" close "id:$id" >/dev/null 2>&1
   "${CLI[@]}" tabs "x=ids" | grep -q '"id"' && bad "close by id: left the tab" || ok "close by id: reference"

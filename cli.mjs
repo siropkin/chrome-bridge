@@ -289,7 +289,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     with multiple Chrome profiles connected, merged with a profile tag.
                                     Rows carry the tab id: a <match> of id:<tabId> — from the toolbar
                                     popup's Copy button — targets exactly that tab, no ambiguity
-                                    (ids die on browser restart and change on prerender — re-copy)
+                                    (ids die on browser restart. A tab Chrome replaces gets a new
+                                    id: the old one goes on naming it, and a ⚠ line says the new one)
   profiles                          list connected Chrome profiles — id and name (for --profile) + version
   doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge markers the bridge
                                     doesn't track (🟣 group, status favicon, emulation, debugger),

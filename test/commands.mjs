@@ -116,6 +116,11 @@ test('render: tabs filters, doctor hides driven tabs, snap surfaces cut warnings
   assert.equal(C.render(await parse('tabs id:22'), tabs).text, json([tabs[1]]));
   assert.equal(C.render(await parse('tabs 1'), tabs).text, json([tabs[1]]), 'substring of url or title, not id');
   assert.equal(C.render(await parse('tabs'), tabs).text, json(tabs));
+  // A tab Chrome replaced lists its old ids, and id:<old> finds it like every other command does (P60).
+  const swapped = [{ id: 71, url: 'https://a.test/', oldIds: [7, 70] }, { id: 8, url: 'https://b.test/7' }];
+  for (const m of ['id:71', 'id:7', 'id:70']) assert.equal(C.render(await parse('tabs ' + m), swapped).text, json([swapped[0]]), m);
+  assert.equal(C.render(await parse('tabs id:8'), swapped).text, json([swapped[1]]));
+  assert.equal(C.render(await parse('tabs id:9'), swapped).text, json([]));
   assert.equal(C.render(await parse('doctor'), [{ id: 1, driven: true }, { id: 2 }]).text, json([{ id: 2 }]));
   const tree = 'a @e1\n… truncated at 300 nodes — scope it\nb\n(modal layer past the cut — dialog)\n  button "x" @e9\n  more';
   assert.equal(json(C.render(await parse('snap m'), tree)), json({ text: tree, warnings: ['… truncated at 300 nodes — scope it', '(modal layer past the cut — dialog)\n  button "x" @e9'] }));

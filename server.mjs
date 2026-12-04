@@ -461,7 +461,7 @@ async function route(msg, dispatch) {
     if (!matching.length)
       throw new Error(
         /^id:\d+$/.test(msg.urlMatch || '')
-          ? `no tab with ${msg.urlMatch} in any connected profile — tab ids die on browser restart and change on prerender; re-copy it from the toolbar popup`
+          ? `no tab with ${msg.urlMatch} in any connected profile — the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again (a person can re-copy its id from the toolbar popup)`
           : `no tab matching "${msg.urlMatch}" in any connected profile — run tabs to find it`
       );
     if (matching.length > 1) {

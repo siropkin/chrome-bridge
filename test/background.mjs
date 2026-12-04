@@ -2857,6 +2857,7 @@ function ownershipHarness({ driven = [], owners = [], reclaimed = [] } = {}) {
   const tabs = [{ id: 7, url: 'https://a.test/x', title: 'A' }, { id: 8, url: 'https://b.test/', title: 'B' }, { id: 9, url: 'https://c.test/', title: 'C' }];
   const context = vm.createContext({
     drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
+    tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off',
     persist() {}, setFavicon: async () => {}, recordActivity: (tabId) => recorded.push(tabId),
@@ -2867,7 +2868,7 @@ function ownershipHarness({ driven = [], owners = [], reclaimed = [] } = {}) {
   // findTab's off-limits gate (cloud links on localhost/LAN tabs) lives with the other off-limits helpers.
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   vm.runInContext(offSource + '\n' + findTabSource, Object.assign(context, { URL }));
-  return { context, marked, recorded };
+  return { context, marked, recorded, tabs };
 }
 
 test('ownership: with Local AI agents off, an in-flight local command cannot claim a tab; cloud still can (review finding)', async () => {
@@ -2938,6 +2939,157 @@ test('findTab: a bare number that is a live tab\'s id says to write id:<n> (it r
   assert.deepEqual(marked, [8], 'only the id: form claimed a tab');
 });
 
+// --- A tab Chrome replaced (P60): tabs.onReplaced gives it a new id. No Chrome
+// here could be made to do it (2026-12-03: on Chrome 156 an activated
+// speculation-rules prerender and chrome.tabs.discard both kept the id), so
+// these run remapTabId with the pair the event is documented to carry.
+function swapHarness({ driven = [7], owners = [], emulated = [] } = {}) {
+  const h = ownershipHarness({ driven, owners });
+  const persisted = [];
+  Object.assign(h.context, {
+    emulatedTabs: new Set(emulated), emulatedDsf: new Map(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
+    failedSinceOk: new Map(), shotBaselines: new Map(), stopTick() {}, persist: () => persisted.push(1),
+  });
+  vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), h.context);
+  vm.runInContext(source.slice(source.indexOf('function remapTabId('), source.indexOf("// The pill's ⏏:")), h.context);
+  // Chrome's side of a swap: the tab is listed under the new id only.
+  const swap = (newId, oldId) => { h.tabs.find((t) => t.id === oldId).id = newId; h.context.remapTabId(newId, oldId); };
+  const run = async (type, urlMatch, link = 'local') => {
+    const msg = { type, urlMatch, _link: link };
+    const tab = await h.context.findTab(msg).catch((e) => ({ refused: e.message }));
+    return { ...(tab.refused ? { refused: tab.refused } : { id: tab.id }), swap: msg._swap ? [...msg._swap] : undefined };
+  };
+  return { ...h, swap, run, persisted };
+}
+const ID_NOW = (now, used) => `Chrome replaced this tab and gave it a new id: use id:${now} from now on. id:${used} still names it until the extension is reloaded or updated, or Chrome restarts`;
+const EMULATION_ENDED = "this tab's emulation ended when Chrome replaced the tab: run emulate again if you still need it";
+const EMULATION_BEFORE = 'the emulation this tab had before ended when Chrome replaced the tab: only what this command sets is on now';
+
+test('a tab Chrome replaced: its old id goes on naming it, and the answer says the new one (P60: it was "no tab with id:… re-copy it from the toolbar popup")', async () => {
+  const { context, swap, run } = swapHarness();
+  assert.deepEqual(await run('snap', 'id:7'), { id: 7, swap: undefined }, 'before any swap: nothing beside the answer');
+  swap(70, 7);
+  assert.deepEqual(await run('click', 'id:7'), { id: 70, swap: [ID_NOW(70, 7)] });
+  assert.deepEqual(await run('click', 'id:7'), { id: 70, swap: [ID_NOW(70, 7)] }, 'every command that still uses the old id is told');
+  assert.deepEqual(await run('click', 'id:70'), { id: 70, swap: undefined }, 'the new id needs no line');
+  assert.deepEqual(await run('click', 'a.test'), { id: 70, swap: undefined }, 'nor does a URL match');
+  assert.equal(context.drivenTabs.has(70), true, 'the driven mark moved with it, as before');
+  // The old id without "id:" gets the hint a live id gets (it read "the tab may have navigated": review).
+  assert.equal((await run('snap', '7')).refused, 'no tab\'s URL or title contains "7", but a tab has that id — an id goes as id:7; nothing ran');
+  assert.match((await run('snap', '12345')).refused, /^no tab matching "12345" — the tab may have navigated/);
+  swap(71, 70); // replaced a second time
+  assert.deepEqual(await run('snap', 'id:7'), { id: 71, swap: [ID_NOW(71, 7)] }, 'the first id names it after two swaps');
+  assert.deepEqual(await run('snap', 'id:70'), { id: 71, swap: [ID_NOW(71, 70)] });
+  // probe (the server's routing with several profiles) and close --all pick with this predicate.
+  const tabMatches = vm.runInContext('tabMatches', context); // a const: not a property of the context
+  assert.equal(tabMatches({ id: 71 }, 'id:7', 'local'), true);
+  assert.equal(tabMatches({ id: 8 }, 'id:7', 'local'), false);
+  // tabs rows carry the old ids, and the CLI's `tabs id:<old>` filters on them (test/commands.mjs).
+  const oldIdsOf = (id) => [...vm.runInContext(`oldIdsOf(${id})`, context)];
+  assert.deepEqual(oldIdsOf(71), [7, 70]);
+  assert.match(source, /oldIds: oldIdsOf\(t\.id\)/);
+  // close: the tab is gone after it, so no id to use from now on.
+  assert.deepEqual(await run('close', 'id:7'), { id: 71, swap: undefined });
+  // An id that comes back (Chrome does not reuse one in a session) is never its own old id.
+  swap(7, 71);
+  assert.deepEqual(oldIdsOf(7), [70, 71]);
+  assert.deepEqual(await run('snap', 'id:7'), { id: 7, swap: undefined });
+  // A tab nobody drives has no other write of the stored state: the name must outlive the worker, which sleeps after 30 s.
+  const idle = swapHarness({ driven: [] });
+  idle.swap(70, 7);
+  assert.equal(idle.persisted.length, 1);
+});
+
+test('a tab Chrome replaced: an emulation that ended with the old page is said once, to the tab\'s own link, on the next answer (P60: it was dropped without a word)', async () => {
+  const { context, swap, run, persisted } = swapHarness({ emulated: [7] });
+  swap(70, 7);
+  assert.equal(context.emulatedTabs.size, 0, 'the override died with the old page, as before');
+  const stored = persisted.length;
+  assert.deepEqual(await run('snap', 'a.test'), { id: 70, swap: [EMULATION_ENDED] }, 'whatever the tab was named by');
+  assert.equal(persisted.length, stored + 1, 'that it was said is stored: a worker back from sleep must not say it again');
+  assert.deepEqual(await run('snap', 'a.test'), { id: 70, swap: undefined }, 'once');
+  // With the old id: both lines, the id first.
+  context.emulatedTabs.add(70);
+  swap(71, 70);
+  assert.deepEqual(await run('shot', 'id:70'), { id: 71, swap: [ID_NOW(71, 70), EMULATION_ENDED] });
+  // Replaced twice before any command: the line is not lost with the id in between.
+  context.emulatedTabs.add(71);
+  swap(72, 71);
+  swap(73, 72);
+  assert.deepEqual(await run('snap', 'a.test'), { id: 73, swap: [EMULATION_ENDED] });
+  // emulate: `emulate <match> focus` does not bring a screen size back, so it is told what is on now (review).
+  context.emulatedTabs.add(73);
+  swap(74, 73);
+  assert.deepEqual(await run('emulate', 'a.test'), { id: 74, swap: [EMULATION_BEFORE] });
+  // The commands that end an emulation, or the tab, take the line with them and say nothing.
+  let id = 74;
+  for (const type of ['unemulate', 'release', 'close']) {
+    context.emulatedTabs.add(id);
+    swap(id + 1, id++);
+    assert.deepEqual(await run(type, 'a.test'), { id, swap: undefined }, type);
+    if (type !== 'close') assert.deepEqual(await run('snap', 'a.test'), { id, swap: undefined }, type + ': nothing left for the next command');
+  }
+  // A tab with no emulation: no line.
+  const plain = swapHarness();
+  plain.swap(70, 7);
+  assert.deepEqual(await plain.run('snap', 'a.test'), { id: 70, swap: undefined });
+  // Another link reads the tab, or is refused on it: the line waits for the link that set the emulation (review).
+  const two = swapHarness({ owners: [[7, 'local']], emulated: [7] });
+  two.swap(70, 7);
+  assert.deepEqual(await two.run('snap', 'a.test', 'cloud'), { id: 70, swap: undefined }, 'a read from the other link');
+  const refused = await two.run('emulate', 'id:7', 'cloud');
+  assert.match(refused.refused, /^⚠ this tab is driven through the local link/);
+  assert.deepEqual(refused.swap, [ID_NOW(70, 7)], 'its refused command: the id line only');
+  assert.deepEqual(await two.run('snap', 'a.test'), { id: 70, swap: [EMULATION_ENDED] });
+});
+
+test('a tab Chrome replaced: the lines ride beside the answer and beside an error, before the command\'s own; a closed tab takes its names with it; a restart keeps them (P60)', async () => {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('const asides = (msg) => {'), source.indexOf('// One command from any link:')), context);
+  const asides = (msg) => JSON.parse(JSON.stringify(vm.runInContext('asides', context)(msg)));
+  assert.deepEqual(asides({}), {});
+  assert.deepEqual(asides({ _aside: 'lent' }), { warn: ['lent'] });
+  assert.deepEqual(asides({ _swap: ['id', 'emulation'], _aside: 'lent' }), { warn: ['id', 'emulation', 'lent'] }, 'a trusted step on a hidden tab keeps its own line (P112)');
+  assert.equal(source.split('...asides(msg)').length - 1, 2, 'the answer and the error both carry them');
+  // The event itself: Chrome's pair goes to remapTabId, or waits for the stored state when it woke the worker.
+  let replaced, closed;
+  const remapped = [];
+  const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
+  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'shotBaselines'].map((name) => [name, new Map()]));
+  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
+  vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
+  vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
+  replaced(90, 9);
+  events.hydrated = false;
+  replaced(91, 90);
+  assert.deepEqual([remapped, JSON.parse(JSON.stringify(events.pendingSwaps))], [[[90, 9]], [[91, 90]]]);
+  // A closed tab: its old ids must not name whatever comes next, and its line is dropped.
+  closed(71);
+  assert.deepEqual([[...state.tabAlias], [...state.emulationLost]], [[[8, 80]], [80]]);
+  // Stored with the rest and read back at boot.
+  const boot = source.slice(source.indexOf('function persist() {'), source.indexOf('async function setEmulation('));
+  for (const line of [
+    'tabAlias: Object.fromEntries(tabAlias),', 'emulationLost: [...emulationLost],', "'tabAlias',", "'emulationLost',",
+    'for (const [k, v] of Object.entries(s?.tabAlias || {})) tabAlias.set(Number(k), v);', 'for (const id of s?.emulationLost || []) emulationLost.add(id);',
+  ]) assert.ok(boot.includes(line), line);
+  // The boot prune, run: a name whose tab is gone goes, and so does one that is a live tab's own id.
+  const pruneAt = boot.indexOf('    for (const [was, now] of tabAlias) if (');
+  const prune = vm.createContext({ tabAlias: new Map([[7, 70], [8, 80], [9, 90]]), emulationLost: new Set([70, 80]), live: new Set([70, 9, 90]) });
+  vm.runInContext(boot.slice(pruneAt, boot.indexOf('\n', boot.indexOf('for (const id of [...emulationLost])'))), prune);
+  assert.deepEqual([[...prune.tabAlias], [...prune.emulationLost]], [[[7, 70]], [70]]);
+  // A swap that woke the worker is replayed before that prune (its name is kept), and one that came during the prune right after it (it was queued and never read: review).
+  const replay = 'for (const [n, o] of pendingSwaps.splice(0)) remapTabId(n, o);';
+  const [first, second, hydratedAt] = [boot.indexOf(replay), boot.lastIndexOf(replay), boot.indexOf('hydrated = true;')];
+  assert.ok(first > 0 && first < pruneAt && pruneAt < hydratedAt && hydratedAt < second && boot.slice(hydratedAt, second).split('\n').length === 2, 'replayed before the prune, and again on the line after hydrated = true');
+});
+
+test('a dead id: tabs for an agent, the popup for a person; the start is the one the docs quote (P60)', async () => {
+  const { context } = ownershipHarness();
+  await assert.rejects(context.findTab({ type: 'snap', urlMatch: 'id:12345', _link: 'local' }), (e) => e.message === 'no tab with id:12345 — the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again (a person can re-copy its id from the toolbar popup)');
+  const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
+  assert.ok(server.includes('`no tab with ${msg.urlMatch} in any connected profile — the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again (a person can re-copy its id from the toolbar popup)`'), 'the same words when several profiles are connected');
+});
+
 // --- Ask gate (D3b): askGate + findTab with the real question window ---------
 function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], refKeys } = {}) {
   const fakes = askFakes();
@@ -2947,6 +3099,7 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], ref
   let n = 0;
   const context = vm.createContext({
     URL, drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
+    tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off',
     persist() {}, setFavicon: async () => {}, recordActivity() {},

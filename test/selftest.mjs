@@ -1224,7 +1224,7 @@ try {
     );
     assert(
       bg.includes('/No tab with id: \\d|The frame was removed/.test(s)'),
-      'wrapErr matches Chrome\'s raw dead-tab error case-SENSITIVELY — an /i version ate findTab\'s curated re-copy remedy (found by single-profile CI; two local profiles route through the server probe and mask it)'
+      'wrapErr matches Chrome\'s raw dead-tab error case-SENSITIVELY — an /i version ate findTab\'s curated "run tabs" remedy (found by single-profile CI; two local profiles route through the server probe and mask it)'
     );
     assert(
       bg.includes('cdpRefs.set(tabId, 0)'),

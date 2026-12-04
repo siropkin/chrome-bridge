@@ -359,6 +359,12 @@ async function stuckTab(err, tabId) {
 // for none (updateWhenIdle).
 let busy = 0;
 
+// The ⚠ lines beside an answer or an error: what a swap changed (swapNotes), then the command's own.
+const asides = (msg) => {
+  const warn = [...(msg._swap || []), msg._aside].filter(Boolean);
+  return warn.length ? { warn } : {};
+};
+
 // One command from any link: strip caller-supplied _fields, tag the link, run
 // it with the pill/favicon bookkeeping, and answer with the reply envelope
 // {ok, result | error, pageErrors?} (the local link sends it as-is with its id;
@@ -394,7 +400,7 @@ async function runCommand(link, msg, ask) {
     // msg._aside: a ⚠ line about the answer that is not part of it (measure on
     // a hidden tab). It rides the envelope's `warn`, next to the server's own
     // lines: the CLI prints those to stderr, the cloud arm under the result.
-    return { ok: true, result, ...(msg._aside ? { warn: [msg._aside] } : {}), ...(pageErrors ? { pageErrors } : {}) };
+    return { ok: true, result, ...asides(msg), ...(pageErrors ? { pageErrors } : {}) };
   } catch (err) {
     failed = true;
     let wrapped = wrapErr(err); // raw Chrome tab-gone noise → named cause + recovery
@@ -426,7 +432,7 @@ async function runCommand(link, msg, ask) {
       pillWrite(msg._tabId, ['✗ ' + done, lines, msg.target || null, false], 'MAIN');
     }
     const pageErrors = off ? null : await pageErrorsFor(msg);
-    return { ok: false, error: wrapped, ...(msg._aside ? { warn: [msg._aside] } : {}), ...(pageErrors ? { pageErrors } : {}) };
+    return { ok: false, error: wrapped, ...asides(msg), ...(pageErrors ? { pageErrors } : {}) };
   } finally {
     busy--;
     // ✅ when a command on a driven tab lands, ✗ when it failed — the strip
@@ -1569,6 +1575,21 @@ const tabOwner = new Map();
 const humanReclaimed = new Map();
 const ownershipSeq = new Map();
 
+// A tab Chrome replaced (tabs.onReplaced gives it a new id): old id -> the id
+// the tab has now. The agent's id:<old> stays a name for the tab (tabMatches)
+// and the answer says the new one (swapNotes). Before 1.36.72 the old id was
+// answered "no tab with id:… re-copy it from the toolbar popup", and an agent
+// that opened the tab itself has no popup. Kept in storage.session with the
+// rest: gone with an extension reload or a browser restart.
+// Not seen live: on Chrome 156 (2026-12-03) a speculation-rules prerender
+// that was activated and chrome.tabs.discard both kept the tab's id, and
+// onReplaced fired for neither. Built on the event as Chrome documents it.
+const tabAlias = new Map();
+const oldIdsOf = (tabId) => [...tabAlias].filter(([, now]) => now === tabId).map(([was]) => was);
+// New ids whose emulation ended with the swap (remapTabId drops it: the
+// debugger session died with the old page). The next answer on the tab says so.
+const emulationLost = new Set();
+
 // Per-tab bridge state lives in chrome.storage.session: it survives the MV3
 // service-worker cycle and dies with the browser — exactly the lifetime these
 // visuals have. Without it an SW restart wiped the maps while the pages kept
@@ -1907,7 +1928,7 @@ const errText = (e) => {
 const wrapErr = (err) => {
   const s = errText(err);
   // Case-SENSITIVE on Chrome's raw shape ("No tab with id: 123."): findTab's
-  // own curated "no tab with id:… — re-copy it from the toolbar popup" must
+  // own curated "no tab with id:… — … run tabs to find the tab again" must
   // survive untouched (the /i version ate it — surfaced in single-profile CI,
   // where commands skip the server's multi-profile probe and hit this path).
   if (/No tab with id: \d|The frame was removed/.test(s)) return 'the tab was closed (or navigated) mid-command — run tabs to re-find it';
@@ -2361,6 +2382,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pillQ.delete(tabId); // the chain self-prunes; this just doesn't wait for it
   humanWaits.delete(tabId);
   humanReclaimed.delete(tabId);
+  for (const was of oldIdsOf(tabId)) tabAlias.delete(was);
+  emulationLost.delete(tabId);
   ownershipSeq.delete(tabId);
   navSeq.delete(tabId);
   dbgSince.delete(tabId);
@@ -2398,7 +2421,14 @@ function remapTabId(newTabId, oldTabId) {
   stopTick(oldTabId); // the ticker would inject into a dead id
   cdpRefs.delete(oldTabId);
   cdpQ.delete(oldTabId); // the dead session's pending chain can only wedge the new id (up to 65s)
-  emulatedTabs.delete(oldTabId); // the override died with the old renderer — the new id is fresh for the next emulate
+  // The override died with the old renderer — the new id is fresh for the next
+  // emulate, and the next answer on the tab says that it ended (swapNotes).
+  // Not seen live: if Chrome tells an awake worker that the debugger detached
+  // (onDetach drops the entry) before it tells it of the swap, nothing is said.
+  if (emulatedTabs.delete(oldTabId) || emulationLost.delete(oldTabId)) emulationLost.add(newTabId);
+  for (const was of oldIdsOf(oldTabId)) tabAlias.set(was, newTabId); // replaced twice: every old id names the tab
+  tabAlias.set(oldTabId, newTabId);
+  tabAlias.delete(newTabId); // a tab's own id is never one of its old ones
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
@@ -2416,6 +2446,7 @@ function remapTabId(newTabId, oldTabId) {
     // id, or the pill stays gone until the next navigation.
     markTab(newTabId).catch(() => {});
   }
+  persist(); // the tab's names and its emulation line: a tab that is not driven has no other persist
 }
 
 // The pill's ⏏: the human can end the bridge's claim on a tab without the
@@ -2786,6 +2817,8 @@ function persist() {
       tabActivity: Object.fromEntries(tabActivity),
       humanReclaimed: Object.fromEntries(humanReclaimed),
       tabOwner: Object.fromEntries(tabOwner),
+      tabAlias: Object.fromEntries(tabAlias),
+      emulationLost: [...emulationLost],
     })
     .catch(() => {});
 }
@@ -2805,7 +2838,7 @@ const ready = (async () => {
     // hang EVERY command to the server's 70s cap with a "may have run" lie —
     // proceed with empty maps (the fresh-profile path) and say so in swlogs.
     const s = await Promise.race([
-      chrome.storage.session.get(['drivenTabs', 'emulatedTabs', 'tabStatus', 'tabActivity', 'tabOwner', 'humanReclaimed', 'swLogs']),
+      chrome.storage.session.get(['drivenTabs', 'emulatedTabs', 'tabAlias', 'emulationLost', 'tabStatus', 'tabActivity', 'tabOwner', 'humanReclaimed', 'swLogs']),
       new Promise((r) => setTimeout(() => r(null), 5000)),
     ]);
     if (s === null) logLine('storage.session read wedged (5s) — starting with empty state');
@@ -2815,6 +2848,8 @@ const ready = (async () => {
     for (const [k, v] of Object.entries(s?.tabStatus || {})) tabStatus.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.humanReclaimed || {})) humanReclaimed.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabOwner || {})) tabOwner.set(Number(k), v);
+    for (const [k, v] of Object.entries(s?.tabAlias || {})) tabAlias.set(Number(k), v);
+    for (const id of s?.emulationLost || []) emulationLost.add(id);
     // The dead worker's log tail rides along — this worker's own lines (the
     // 'background vX loaded' marker) stay newest at the end.
     swLogs.unshift(...(s?.swLogs || []));
@@ -2833,6 +2868,8 @@ const ready = (async () => {
     for (const id of [...tabActivity.keys()]) if (!live.has(id)) tabActivity.delete(id);
     for (const id of [...humanReclaimed.keys()]) if (!live.has(id)) humanReclaimed.delete(id);
     for (const id of [...tabOwner.keys()]) if (!live.has(id) || !drivenTabs.has(id)) tabOwner.delete(id);
+    for (const [was, now] of tabAlias) if (!live.has(now) || live.has(was)) tabAlias.delete(was); // a live tab's own id is never a name for another
+    for (const id of [...emulationLost]) if (!live.has(id)) emulationLost.delete(id);
   } catch {}
   // A ⏳ tabStatus outlived its worker: the finally that clears it died with
   // the SW, and inflight is memory-only — nothing is running in this fresh
@@ -2844,6 +2881,7 @@ const ready = (async () => {
   // rebuilds the rest).
   logLine(`hydrated driven=${drivenTabs.size} emulated=${emulatedTabs.size}`);
   hydrated = true; // persist() is safe from here on — the catch-up below persists
+  for (const [n, o] of pendingSwaps.splice(0)) remapTabId(n, o); // a swap that came during the prune's tabs.query: it was queued and never read
   // SW-death catch-up: a driven tab that navigated while the worker was dead
   // lost its 'complete' event (never replayed) — findTab won't re-mark it
   // (already driven) and pillInject no-ops without the banner, so the bridge
@@ -6671,7 +6709,7 @@ const CROSS_LINK_READS = new Set(['snap', 'shot', 'measure', 'console', 'ask', '
 // yes/no about them — a localhost OAuth code, one character a call (review).
 const tabMatches = (t, m, link) => {
   const id = /^id:(\d+)$/.exec(m || '');
-  if (id) return t.id === Number(id[1]);
+  if (id) return t.id === Number(id[1]) || t.id === tabAlias.get(Number(id[1])); // an old id of a tab Chrome replaced names it too
   if (hiddenFrom(link, t)) return false;
   return (t.url || '').includes(m) || (t.title || '').includes(m);
 };
@@ -6708,6 +6746,34 @@ function assertLinkMayDrive(tabId, msg) {
   );
 }
 
+// What follows "no tab with id:…" (server.mjs has the same sentence for several
+// profiles; the docs quote only its start). `tabs` first: an agent that opened
+// the tab has no popup. Before 1.36.72 it read "tab ids die on browser restart
+// and change on prerender; re-copy it from the toolbar popup": an id Chrome
+// changes goes on working now (tabAlias).
+const DEAD_ID = 'the tab was closed, or the id is from before a Chrome restart; run tabs to find the tab again (a person can re-copy its id from the toolbar popup)';
+
+// What a swap changed for the agent (Chrome replaced the tab: remapTabId),
+// said beside the answer or the error, never inside it (msg._swap rides the
+// envelope's `warn` like msg._aside). The old id goes on working, so the
+// first line comes with every command that still uses it. The emulation line
+// comes once, to the link that owns the tab (only it can have set one: another
+// link's read, or its refused command, must not take the line away). `emulate`
+// is told that only what it sets is on now (emulate <match> focus does not
+// bring a screen size back); unemulate and release need no line.
+function swapNotes(tab, msg) {
+  if (msg.type === 'close') return; // no id to use and nothing to emulate after it
+  const notes = [];
+  const used = Number(/^id:(\d+)$/.exec(msg.urlMatch || '')?.[1]);
+  if (used && used !== tab.id) notes.push(`Chrome replaced this tab and gave it a new id: use id:${tab.id} from now on. id:${used} still names it until the extension is reloaded or updated, or Chrome restarts`);
+  if ([null, msg._link].includes(ownerOf(tab.id)) && emulationLost.delete(tab.id)) {
+    persist();
+    if (msg.type === 'emulate') notes.push('the emulation this tab had before ended when Chrome replaced the tab: only what this command sets is on now');
+    else if (!['unemulate', 'release'].includes(msg.type)) notes.push("this tab's emulation ended when Chrome replaced the tab: run emulate again if you still need it");
+  }
+  if (notes.length) msg._swap = notes;
+}
+
 // The one tab a <match> names, from all tabs — or the error that says why not
 // (none, or several: never choose one from an ambiguous match). findTab and
 // askGate pick with it, so a question is asked about exactly the tab the command
@@ -6722,10 +6788,10 @@ function pickTab(msg, tabs) {
   const matches = tabs.filter((t) => tabMatches(t, msg.urlMatch, msg._link));
   if (!matches.length) {
     if (/^id:\d+$/.test(msg.urlMatch || ''))
-      throw new Error(`no tab with ${msg.urlMatch} — tab ids die on browser restart and change on prerender; re-copy it from the toolbar popup`);
+      throw new Error(`no tab with ${msg.urlMatch} — ${DEAD_ID}`);
     // A bare number is a URL/title substring, but it's usually an id copied
     // from open/tabs output: "the tab may have navigated" sent agents to re-find a live tab.
-    if (/^\d+$/.test(msg.urlMatch || '') && tabs.some((t) => t.id === Number(msg.urlMatch)))
+    if (/^\d+$/.test(msg.urlMatch || '') && tabs.some((t) => tabMatches(t, 'id:' + msg.urlMatch, msg._link))) // an old id of a replaced tab too
       throw new Error(`no tab's URL or title contains "${msg.urlMatch}", but a tab has that id — an id goes as id:${msg.urlMatch}; nothing ran`);
     throw new Error(`no tab matching "${msg.urlMatch}" — the tab may have navigated (the match is a URL/title substring); run tabs to re-find it`);
   }
@@ -6808,6 +6874,7 @@ async function findTab(msg) {
     throw new Error(`while the user was answering Chrome's question, ${now}, so nothing ran: they allowed it for ${msg._askAt.host || 'the tab it was asked about'}. Run the command again; the user is asked again.`);
   }
   msg._tabId = tab.id;
+  swapNotes(tab, msg);
   // Where it was when picked: a cloud command reports that site to the hub's
   // Activity page (cloudSite), and a close or a navigating click leaves none after.
   msg._tabAt = { url: tab.url, pendingUrl: tab.pendingUrl };
@@ -7652,6 +7719,8 @@ async function handle(msg) {
       ...(drivenTabs.has(t.id) ? { driven: true } : {}),
       // Driven through ANOTHER link: theirs to act on, yours only to read.
       ...(drivenTabs.has(t.id) && ownerOf(t.id) !== msg._link ? { link: linkLabel(ownerOf(t.id)) } : {}),
+      // Ids this tab had before Chrome replaced it: id:<old> still names it.
+      ...(oldIdsOf(t.id).length ? { oldIds: oldIdsOf(t.id) } : {}),
     }));
   }
 

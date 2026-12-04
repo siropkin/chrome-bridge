@@ -872,7 +872,7 @@
         // help text says so, and returning [] for a live tab read as "the tab
         // is gone, re-copy/re-open" (the extension's tabMatches has the branch).
         const m = view.match;
-        if (m) result = /^id:\d+$/.test(m) ? result.filter((x) => String(x.id) === m.slice(3)) : result.filter((x) => (x.url || '').includes(m) || (x.title || '').includes(m)); // url can be absent (unresponsive-profile row)
+        if (m) result = /^id:\d+$/.test(m) ? result.filter((x) => [x.id, ...(x.oldIds || [])].map(String).includes(m.slice(3))) : result.filter((x) => (x.url || '').includes(m) || (x.title || '').includes(m)); // url can be absent (unresponsive-profile row)
         break;
       }
       case 'doctor':
