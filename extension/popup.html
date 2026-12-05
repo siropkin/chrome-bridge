@@ -108,6 +108,14 @@
     <div class="msg">Agents on this computer can't see or use this Chrome profile.</div>
     <button id="local-on">Turn on Local AI agents</button>
   </div>
+  <!-- Ask me first (Settings): a question an agent's command left, or the yes
+       until Chrome restarts and the way to take it back -->
+  <div id="ask-card" hidden>
+    <div id="ask-text" class="msg"></div>
+    <button id="ask-allow">Allow until Chrome restarts</button>
+    <button id="ask-later" class="quiet">Not now</button>
+  </div>
+  <div id="ask-allowed" class="hint" hidden>Agents on this computer may work in this profile until Chrome restarts. <button id="ask-stop" class="quiet">Stop allowing</button></div>
   <div id="idle" hidden>
     <button id="copy">Copy tab ID for my agent</button>
     <div class="hint">Paste it in your agent's chat to have it work in this tab.</div>
@@ -122,8 +130,9 @@
 
   <div class="setting">
     <label class="row" for="local-enabled"><span><b>Local AI agents</b><span id="local-status" class="sub">Claude Code, Cursor and other agents on this computer</span></span><input id="local-enabled" class="switch" type="checkbox" checked></label>
-    <!-- hidden while the switch is off: nothing to set up then -->
+    <!-- hidden while the switch is off: nothing to ask or set up then -->
     <div id="local-setup">
+      <label class="row" for="ask-first" style="margin-top:10px"><span><b>Ask me before an agent starts working here</b><span id="ask-status" class="sub"></span></span><input id="ask-first" class="switch" type="checkbox"></label>
       <button id="setup-again" class="secondary" style="margin-top:8px">Copy setup prompt</button>
       <div class="hint">Paste it into your agent (Claude Code, Cursor…). It installs what's needed and connects.</div>
       <div id="setup-again-status" class="feedback" role="status"></div>

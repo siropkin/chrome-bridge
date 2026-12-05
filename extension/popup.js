@@ -4,6 +4,8 @@
 //                           the door to Cloud AI apps for someone whose AI is
 //                           Claude.ai (it can't run a setup prompt)
 //   a cloud code waits    → the code, and the page to confirm it on
+//   an agent asks first   → when it asked, Allow until Chrome restarts, Not now
+//                           (Settings → Ask me before an agent starts working here)
 //   otherwise             → copy this tab's id:<tabId> reference for the agent
 //                           (the exact <match> every cli command understands)
 // When this tab is driven, ⏏ Release this tab sits on the status line — the
@@ -49,10 +51,12 @@ function setStatus(text, kind) {
   $('status-text').textContent = text;
 }
 
-// The tab ID card needs a tab to point at (false once the popup knows it has none).
+// The tab ID card needs a tab to point at (false once the popup knows it has none),
+// and gives way to an agent's question (Ask me first).
 let hasTab = true;
+let askShown = false;
 const showIdle = () => {
-  $('idle').hidden = !hasTab;
+  $('idle').hidden = !hasTab || askShown;
 };
 
 function render() {
@@ -66,6 +70,7 @@ function render() {
   const n = lastKnownState?.count || 0;
   const busy = n > 0;
   renderRelease(n);
+  renderAsk();
   $('idle').hidden = true;
   $('off-card').hidden = true;
   $('update').hidden = true; // renderBanner shows it again when it applies
@@ -149,6 +154,40 @@ function render() {
 function renderRelease(n) {
   $('release-tab').hidden = !(n > 0 && lastKnownState?.active);
 }
+
+// Ask me first (Settings, under Local AI agents). An agent's command that was
+// refused left a question: it waits on the first screen with the time it came.
+// A yes shows until Chrome restarts, with the way to take it back.
+const ASK_LINE = 'Agents on this computer wait until you press Allow in this popup. A yes lasts until Chrome restarts.';
+function renderAsk() {
+  const a = lastKnownState?.local !== false && lastKnownState?.ask?.on ? lastKnownState.ask : null;
+  askShown = !!(a && !a.allowed && a.waiting > 0);
+  $('ask-first').checked = !!a;
+  $('ask-status').textContent = a?.allowed ? 'On: allowed until Chrome restarts' : ASK_LINE;
+  $('ask-card').hidden = !askShown;
+  if (askShown) $('ask-text').textContent = `An agent on this computer asked to work in this profile (at ${new Date(a.waiting).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).`;
+  $('ask-allowed').hidden = !a?.allowed;
+}
+async function askRequest(action) {
+  const ids = ['ask-first', 'ask-allow', 'ask-later', 'ask-stop'];
+  for (const id of ids) $(id).disabled = true;
+  let error = null;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'local-ask', action });
+    if (!response?.ok) throw new Error(response?.error || 'no acknowledgement from the extension');
+  } catch (e) {
+    error = String(e?.message || e);
+  }
+  try {
+    await refreshBridge?.(); // the switch and the card show the worker's truth, a failed save included
+  } catch {}
+  for (const id of ids) $(id).disabled = false;
+  if (error) $(action === 'on' || action === 'off' ? 'ask-status' : 'status').textContent = "Couldn't save: " + error;
+}
+$('ask-first').addEventListener('change', () => askRequest($('ask-first').checked ? 'on' : 'off'));
+$('ask-allow').addEventListener('click', () => askRequest('allow'));
+$('ask-later').addEventListener('click', () => askRequest('not-now'));
+$('ask-stop').addEventListener('click', () => askRequest('stop'));
 
 // Why this profile's local link isn't up although the helper answers, keyed
 // by the worker's localAuth state (or, for no-key, Chrome's reason):

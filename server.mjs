@@ -153,6 +153,9 @@ const seats = new Map(); // profileId -> { socket, v, name, install, boot, pendi
 // "not connected" errors name the real cause instead of sending agents to
 // chrome://extensions. Memory only: after a restart the generic hint covers it.
 const localOff = new Map();
+// A profile whose person switched Ask me first on and hasn't pressed Allow
+// (the extension says so: event local-ask): its row in profiles and health.
+const ASKS_FIRST = "the person asked to be asked first here: every command is refused until they click the chrome-bridge icon in Chrome's toolbar and press Allow";
 function notConnected() {
   const off = [...localOff.keys()];
   return (
@@ -350,7 +353,8 @@ async function route(msg, dispatch) {
       const reply = await ask(seat, msg, 5_000).catch(() => null);
       const tabs = reply?.ok ? reply.result : null;
       if (!tabs) {
-        rows.push({ profile: seatTag(pid), error: 'unresponsive' });
+        // A refusal says why (a profile that asks the person first), as doctor's rows do.
+        rows.push({ profile: seatTag(pid), error: reply && !reply.ok ? String(reply.error) : 'unresponsive' });
         continue;
       }
       for (const t of tabs) {
@@ -685,7 +689,7 @@ const server = http.createServer((req, res) => {
       JSON.stringify({
         ok: true,
         extension: !![...seats.values()].find((s) => s.socket && !s.socket.destroyed),
-        profiles: [...seats.entries()].map(([pid, s]) => ({ id: pid, v: s.v, ...(s.name ? { name: s.name } : {}), ...(s.install ? { install: s.install } : {}) })),
+        profiles: [...seats.entries()].map(([pid, s]) => ({ id: pid, v: s.v, ...(s.name ? { name: s.name } : {}), ...(s.install ? { install: s.install } : {}), ...(s.askFirst ? { askFirst: ASKS_FIRST } : {}) })),
         // Profiles the human switched off for local agents (popup → ⚙ Settings).
         ...(localOff.size ? { localOff: [...localOff.keys()] } : {}),
         // Drift warnings (the CLI prints them to stderr) — the same texts
@@ -1004,6 +1008,13 @@ server.on('upgrade', (req, socket) => {
         activity.push({ seq: ++actSeq, line, cmd: null });
         if (activity.length > 300) activity.shift();
         diagnostics.lifecycle(msg, this.pid);
+        return;
+      }
+      // Ask me first (the popup's ⚙ Settings): until the person presses
+      // Allow there, this profile refuses every command; profiles and health
+      // say so. Sent on every change, and when a seat is taken while it holds.
+      if (msg?.type === 'event' && msg.kind === 'local-ask') {
+        this.askFirst = msg.closed === true;
         return;
       }
       // Lifecycle events feed doctor and the opt-in diagnostic collector.

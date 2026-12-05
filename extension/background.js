@@ -165,6 +165,48 @@ const localReady = chrome.storage.local
   .finally(() => {
     localLoaded = true;
   });
+// Ask me first (popup → ⚙ Settings, under Local AI agents; off unless the
+// person switched it on — setup must never stall on a question): every command
+// from the local link is refused until the person presses Allow in the popup,
+// and the yes lives in storage.session, so it ends when Chrome restarts. No
+// window opens: the toolbar icon wears a ? while a question waits, and the
+// popup's first screen asks it. The server's heartbeat ping and routing probe
+// still answer — they act on no page, the probe's matching tab ids go only to
+// the server's routing, and a refused probe stops routing to every profile.
+// Cloud AI apps keep their own Ask rules.
+const localAsk = { on: false, allowed: false, waiting: 0 }; // waiting: when the question came (ms), 0 = none
+const ASK_FIRST_ERROR = "The person asked to be asked first in this Chrome profile: tell them to click the chrome-bridge icon in Chrome's toolbar and press Allow, then run the command again — nothing ran";
+const ASK_FREE = new Set(['ping', 'probe']);
+const askReady = chrome.storage.local
+  .get('localAsk')
+  .then(async ({ localAsk: on }) => {
+    if (on !== true) return;
+    localAsk.on = true; // closed from here: a command before the session read is refused, never let through
+    const { localAskState: s } = await chrome.storage.session.get('localAskState').catch(() => ({}));
+    localAsk.allowed = s?.allowed === true;
+    localAsk.waiting = !localAsk.allowed && Number.isFinite(s?.waiting) ? s.waiting : 0;
+    actionBadge();
+  })
+  .catch(() => {});
+const askClosed = () => localAsk.on && !localAsk.allowed;
+const askTell = () => linkSend('local', JSON.stringify({ type: 'event', kind: 'local-ask', closed: askClosed() }));
+// After every change: kept until Chrome restarts, shown on the toolbar icon,
+// told to the server (its profiles and health say this profile asks first).
+function askSave() {
+  chrome.storage.session.set({ localAskState: { allowed: localAsk.allowed, waiting: localAsk.waiting } }).catch(() => {});
+  actionBadge();
+  askTell();
+}
+// A local command that may not run yet: the question goes up (once) and the
+// agent gets the sentence to relay. Null when it may run.
+function askFirstRefusal(msg) {
+  if (!askClosed() || ASK_FREE.has(msg?.type)) return null;
+  if (!localAsk.waiting) {
+    localAsk.waiting = Date.now();
+    askSave();
+  }
+  return ASK_FIRST_ERROR;
+}
 addLink({
   id: 'local',
   label: 'local',
@@ -524,7 +566,10 @@ async function runCommand(link, msg, ask) {
 // local page-side work survives a server blip).
 function linkUp(link, s) {
   link.backoff = link.retry[0];
-  if (link.id === 'local') for (const l of pendingJournal.splice(0)) s.send(l);
+  if (link.id === 'local') {
+    for (const l of pendingJournal.splice(0)) s.send(l);
+    if (askClosed()) askTell(); // a new seat knows nothing of it
+  }
   link.wasOffline = false; // disarms the offline-paint grace timer in onclose
   if (link.offlinePainted) {
     link.offlinePainted = false;
@@ -606,10 +651,12 @@ async function connect(link) {
       logLine('seat taken — another live connection holds this profile id (SW reconnect race, or a cloned Chrome profile dir); standing down, the keepalive re-probes');
       return;
     }
-    // Switched off while this socket was still open: run nothing more.
-    if (link.enabled && !link.enabled()) {
+    // Switched off while this socket was still open, or Ask me first and no
+    // Allow yet: run nothing.
+    const refused = link.enabled && !link.enabled() ? LOCAL_OFF_ERROR : link.id === 'local' && askFirstRefusal(msg);
+    if (refused) {
       try {
-        s.send(JSON.stringify({ id: msg.id, ok: false, error: LOCAL_OFF_ERROR }));
+        s.send(JSON.stringify({ id: msg.id, ok: false, error: refused }));
       } catch {}
       return;
     }
@@ -678,23 +725,25 @@ const cloudReady = chrome.storage.local
   .get('cloud')
   .then(({ cloud }) => {
     if (cloud && typeof cloud === 'object') cloudCfg = { ...cloudCfg, ...cloud };
-    cloudBadge(); // a pairing that outlived the worker keeps its badge; none clears a stale one
+    actionBadge(); // a pairing that outlived the worker keeps its badge; none clears a stale one
   })
   .catch(() => {});
 function saveCloud(patch) {
   cloudCfg = { ...cloudCfg, ...patch };
-  if ('pairing' in patch) cloudBadge();
+  if ('pairing' in patch) actionBadge();
   return chrome.storage.local.set({ cloud: cloudCfg }).catch(() => {});
 }
 // While a pairing waits, the toolbar icon shows the code's first 4 characters:
 // the hub's confirm page says to compare them, and the popup (which shows the
 // whole code) closes the moment that page opens (Ivan, live: "where i see that
-// number?"). Global badge: per-tab driven markers (•) still win on their tabs.
-function cloudBadge() {
+// number?"). Else a ? while an agent on this computer waits for the person's
+// Allow (Ask me first). Global badge: per-tab driven markers (•) still win on their tabs.
+function actionBadge() {
   const code = cloudCfg.pairing?.code;
-  chrome.action?.setBadgeText({ text: code ? String(code).slice(0, 4) : '' })?.catch(() => {});
-  if (code) chrome.action?.setBadgeBackgroundColor({ color: '#7c3aed' })?.catch(() => {});
-  chrome.action?.setTitle({ title: code ? `chrome-bridge — Cloud Bridge code ${code}` : 'chrome-bridge' })?.catch(() => {});
+  const text = code ? String(code).slice(0, 4) : localAsk.waiting ? '?' : '';
+  chrome.action?.setBadgeText({ text })?.catch(() => {});
+  if (text) chrome.action?.setBadgeBackgroundColor({ color: '#7c3aed' })?.catch(() => {});
+  chrome.action?.setTitle({ title: code ? `chrome-bridge — Cloud Bridge code ${code}` : localAsk.waiting ? 'chrome-bridge — an agent on this computer asks to work in this profile' : 'chrome-bridge' })?.catch(() => {});
 }
 function cloudArmUrl(hub) {
   const u = new URL('/arm', hub);
@@ -1532,7 +1581,7 @@ async function cloudPollPairing() {
 // server seats no id-less dial) and say so. Only when the timer WON: logging from the timer itself fired on every healthy
 // boot too, 5s after the id had loaded — a false wedge in every swlogs.
 Promise.race([
-  Promise.all([idReady, installReady, cloudReady, localReady]),
+  Promise.all([idReady, installReady, cloudReady, localReady, askReady]),
   new Promise((r) => setTimeout(() => r('wedged'), 5000)),
 ]).then((won) => {
   if (won === 'wedged') {
@@ -2496,7 +2545,7 @@ function remapTabId(newTabId, oldTabId) {
 // is idempotent on a non-driven tab, so no entry guard needed; it also clears
 // device emulation (release = the tab is the human's again, ALL of it).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (['diagnostics', 'bridge-state', 'release-active', 'local-toggle', 'cloud-state', 'cloud-pair', 'cloud-unpair'].includes(msg?.type) &&
+  if (['diagnostics', 'bridge-state', 'release-active', 'local-toggle', 'local-ask', 'cloud-state', 'cloud-pair', 'cloud-unpair'].includes(msg?.type) &&
       (sender?.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html') || sender.tab)) {
     sendResponse({ ok: false, error: msg.type === 'diagnostics' ? 'Logging settings are restricted to the popup.' : 'Tab controls are restricted to the popup.' });
     return;
@@ -2513,7 +2562,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg?.type === 'local-toggle') {
-    Promise.all([ready, localReady])
+    Promise.all([ready, localReady, askReady])
       .then(async () => {
         const local = links.get('local');
         localOn = !!msg.enabled;
@@ -2548,6 +2597,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { ok: true, local: false, released };
       })
       .then(sendResponse, (error) => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+  // Ask me first: the Settings switch (on/off: a fresh question either way),
+  // and the first screen's answers — allow (until Chrome restarts), not-now
+  // (the card goes; the next command asks again), stop (take the yes back).
+  if (msg?.type === 'local-ask') {
+    Promise.all([localReady, askReady])
+      .then(async () => {
+        const { action } = msg;
+        if (action === 'on' || action === 'off') {
+          await chrome.storage.local.set({ localAsk: action === 'on' }); // saved first: a failed save changes nothing
+          Object.assign(localAsk, { on: action === 'on', allowed: false, waiting: 0 });
+        } else if (action === 'allow') Object.assign(localAsk, { allowed: localAsk.on, waiting: 0 });
+        else if (action === 'not-now') localAsk.waiting = 0;
+        else if (action === 'stop') localAsk.allowed = false;
+        else throw new Error('unknown action ' + JSON.stringify(action));
+        askSave();
+        logLine(`ask me first: ${action} in the popup`);
+        return { ok: true, ask: { ...localAsk } };
+      })
+      .then(sendResponse, (error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
   }
   if (msg?.type === 'diagnostics') {
@@ -2592,8 +2662,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // the human never sees the code name anywhere else.
     // cloud: the Settings → Cloud Bridge state rides along (no second round trip).
     // local: the Local AI agents switch.
+    // ask: Ask me first — on, allowed until Chrome restarts, and when a question came (0: none).
     // localAuth: why the local link isn't up when the server is running (popup's one fix).
-    Promise.all([ready, idReady, cloudReady, localReady]).then(() => ({ count: drivenTabs.size, active: msg.tabId != null && drivenTabs.has(msg.tabId), connected: linkOpen('local'), local: localOn, localAuth: { ...localAuth }, profile: PROFILE_NAME, cloud: cloudState() }))
+    Promise.all([ready, idReady, cloudReady, localReady, askReady]).then(() => ({ count: drivenTabs.size, active: msg.tabId != null && drivenTabs.has(msg.tabId), connected: linkOpen('local'), local: localOn, ask: { ...localAsk }, localAuth: { ...localAuth }, profile: PROFILE_NAME, cloud: cloudState() }))
       .then(sendResponse, (error) => sendResponse({ error: String(error) }));
     return true;
   }
@@ -7463,9 +7534,12 @@ function assertNotReclaimed(tabId, msg) {
 // links) are local's. With only the local link, nothing is ever refused.
 const ownerOf = (tabId) => (drivenTabs.has(tabId) ? tabOwner.get(tabId) || 'local' : null);
 // A local command still in flight when the human switched Local AI agents off
-// must not claim a tab after the switch handed them all back.
+// must not claim a tab after the switch handed them all back; nor one in
+// flight when they switched Ask me first on.
 function assertLinkOn(msg) {
-  if (msg._link === 'local' && !localOn) throw new Error(LOCAL_OFF_ERROR);
+  if (msg._link !== 'local') return;
+  const why = localOn ? askFirstRefusal(msg) : LOCAL_OFF_ERROR;
+  if (why) throw new Error(why);
 }
 const linkLabel = (id) => links.get(id)?.label || id;
 function assertLinkMayDrive(tabId, msg) {
@@ -8727,9 +8801,11 @@ async function handle(msg) {
     // land when the page commits (onUpdated re-applies both after load),
     // and the 8s waitForLoad below keeps the documented cap by itself.
     const tab = await chrome.tabs.create({ url: msg.url, active: false });
-    if (msg._link === 'local' && !localOn) {
-      chrome.tabs.remove(tab.id).catch(() => {}); // switched off mid-open: no unclaimed stray
-      throw new Error(LOCAL_OFF_ERROR);
+    try {
+      assertLinkOn(msg);
+    } catch (e) {
+      chrome.tabs.remove(tab.id).catch(() => {}); // switched off (or to Ask me first) mid-open: no unclaimed stray
+      throw e;
     }
     msg._tabId = tab.id;
     // Listener before the favicon/banner work: those are two executeScript

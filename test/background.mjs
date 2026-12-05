@@ -129,7 +129,7 @@ function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map(
   const sender = { id: 'bridge', url: 'chrome-extension://bridge/popup.html' };
   const context = {
     chrome: { runtime: { id: 'bridge', getURL: (path) => 'chrome-extension://bridge/' + path, onMessage: { addListener: (handler) => { listener = handler; } } }, storage: { local: { set: async (o) => Object.assign(storage, o) } } },
-    localOn: true, localLoaded: true, localReady: Promise.resolve(), links: new Map([['local', localLink]]), connect: (link) => connects.push(link.id),
+    localOn: true, localLoaded: true, localReady: Promise.resolve(), askReady: Promise.resolve(), localAsk: { on: false, allowed: false, waiting: 0 }, links: new Map([['local', localLink]]), connect: (link) => connects.push(link.id),
     ready, idReady: Promise.resolve(), cloudReady: Promise.resolve(), cloudState: () => ({ paired: false }), PROFILE_NAME: 'poplar', drivenTabs, humanReclaimed, localAuth: { state: 'ok' },
     linkOpen: (id) => id === 'local',
     linkSend: (id, data) => { events.push([id, JSON.parse(data)]); return true; },
@@ -221,7 +221,7 @@ test('popup listener rejects unauthorized senders without mutations', async () =
     { id: 'bridge', url: 'https://example.test/' },
     { id: 'bridge', url: 'chrome-extension://bridge/popup.html', tab: { id: 7 } },
   ]) {
-    for (const type of ['diagnostics', 'bridge-state', 'release-active', 'local-toggle']) {
+    for (const type of ['diagnostics', 'bridge-state', 'release-active', 'local-toggle', 'local-ask']) {
       assert.match((await send({ type, tabId: 7, action: 'configure', enabled: true }, sender)).error, /restricted/);
     }
   }
@@ -2420,7 +2420,7 @@ const serverAuth = (url, key = LOCAL_KEY) => {
   const s = nonce();
   return { type: 'auth', s, p: mac(key, 'server', new URL(url).searchParams.get('c'), s) };
 };
-function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
+function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, localAsk, session = {}, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
   const sockets = [];
   const logs = [];
   const timers = [];
@@ -2450,7 +2450,7 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
     recv(obj) { return this.onmessage({ data: typeof obj === 'string' ? obj : JSON.stringify(obj) }); }
   }
   const drivenTabs = new Set(driven);
-  const storage = { cloud, localAgents };
+  const storage = { cloud, localAgents, localAsk };
   const created = [];
   const badge = [];
   const intervals = [];
@@ -2463,7 +2463,10 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
     URL, fetch: fetchImpl, AbortSignal, btoa, TextEncoder,
     chrome: {
       runtime: { ...ask.chrome.runtime, onUpdateAvailable: { addListener: (fn) => { updateAvailable = fn; } }, reload: () => reloads.push(1), getContexts: async () => views, getManifest: () => ({ version: '9.9.9' }), sendNativeMessage: async (host, msg) => (nativeHost ? nativeHost(host, msg) : { k: LOCAL_KEY }) }, alarms: { create() {}, onAlarm: { addListener: (fn) => { alarm = fn; } } },
-      storage: { local: { get: async (k) => (k === 'localAgents' && localRead ? { localAgents: await localRead } : { [k]: storage[k] }), set: async (o) => Object.assign(storage, structuredClone(o)) } },
+      storage: {
+        local: { get: async (k) => (k === 'localAgents' && localRead ? { localAgents: await localRead } : { [k]: storage[k] }), set: async (o) => Object.assign(storage, structuredClone(o)) },
+        session: { get: async (k) => ({ [k]: session[k] }), set: async (o) => Object.assign(session, structuredClone(o)) },
+      },
       tabs: { create: async (o) => created.push(o), get: tabsGet, query: async () => [] },
       windows: ask.chrome.windows,
       action: { setBadgeText: async (o) => badge.push(['text', o.text]), setBadgeBackgroundColor: async () => {}, setTitle: async (o) => badge.push(['title', o.title]) },
@@ -2483,7 +2486,7 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
   vm.runInContext(linksSource + '\nthis.links = links; this.linkOpen = linkOpen; this.cloudState = cloudState; this.cloudPair = cloudPair; this.cloudSignOut = cloudSignOut; this.cloudHeartbeatCheck = cloudHeartbeatCheck; this.connect = connect; this.setLocal = (on) => { localOn = on; }; this.localAuthState = () => localAuth;', context);
   const flush = () => new Promise((r) => setImmediate(r));
   const fire = (ms) => timers.splice(0).filter((t) => t.ms === ms || (timers.push(t), false)).forEach((t) => t.fn());
-  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, created, intervals, badge, ask, updateAvailable: (d) => updateAvailable(d), reloads, views, drivenTabs };
+  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, session, created, intervals, badge, ask, updateAvailable: (d) => updateAvailable(d), reloads, views, drivenTabs };
 }
 
 test('a web-page tab Chrome refuses as "another extension\'s page" is named a stuck tab with its remedy, not sent hunting for an extension (found live, 2026-11-10)', async () => {
@@ -2736,6 +2739,134 @@ test('links: a stored "off" read slower than the boot watchdog hangs up the sock
   assert.equal(h.sockets.length, 1, 'and it stays down');
 });
 
+// --- Ask me first (backlog 2026-12-04: 34): the links, the popup's listener and the claim gate on one worker.
+const ASK_FIRST = "The person asked to be asked first in this Chrome profile: tell them to click the chrome-bridge icon in Chrome's toolbar and press Allow, then run the command again — nothing ran";
+const ASK_TITLE = 'chrome-bridge — an agent on this computer asks to work in this profile';
+function askFirstHarness(opts) {
+  const h = linksHarness(opts);
+  h.context.ready = Promise.resolve();
+  vm.runInContext(listenerSource + '\n' + source.slice(source.indexOf('function assertLinkOn('), source.indexOf('const linkLabel')), h.context);
+  h.popup = (msg) => h.ask.send(msg, { id: 'ext', url: 'chrome-extension://ext/popup.html' }).then((r) => JSON.parse(JSON.stringify(r)));
+  // One local command on the open socket: its reply.
+  h.run = async (msg) => {
+    const s = h.sockets[0];
+    await s.recv({ id: s.sent.length + 100, ...msg });
+    return s.sent.filter((m) => m.id !== undefined).at(-1);
+  };
+  return h;
+}
+
+test('Ask me first: a local command is refused before anything runs and the toolbar icon asks; Allow lets commands through until Chrome restarts; Stop allowing and Not now; the server hears each change', async () => {
+  const h = askFirstHarness({ localAsk: true });
+  await h.flush();
+  const local = h.sockets[0];
+  await local.open();
+  assert.deepEqual(local.sent, [{ type: 'event', kind: 'local-ask', closed: true }], 'a new seat learns it at once (profiles and health say it)');
+  assert.ok(!h.badge.some(([, v]) => v === '?'), 'no question yet: no badge');
+  assert.deepEqual(await h.run({ type: 'click', urlMatch: 'x', target: '@e1' }), { id: 101, ok: false, error: ASK_FIRST });
+  assert.deepEqual(h.handled, [], 'nothing ran');
+  assert.deepEqual(h.badge.slice(-2), [['text', '?'], ['title', ASK_TITLE]]);
+  const { waiting } = h.session.localAskState;
+  assert.ok(waiting > 0 && h.session.localAskState.allowed === false, 'the question is kept for this Chrome session');
+  assert.equal((await h.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST);
+  assert.equal(h.session.localAskState.waiting, waiting, 'one question: the time of the first command');
+  // The server's heartbeat and its routing probe read no page: a refused probe stops routing to every profile.
+  assert.equal((await h.run({ type: 'ping' })).ok, true);
+  assert.equal((await h.run({ type: 'probe', urlMatch: 'x' })).ok, true);
+  assert.deepEqual(h.handled.map((m) => m.type), ['ping', 'probe']);
+  // A command already in flight can't claim a tab either.
+  assert.throws(() => h.context.assertLinkOn({ _link: 'local', type: 'click' }), (e) => e.message === ASK_FIRST);
+  assert.deepEqual((await h.popup({ type: 'bridge-state' })).ask, { on: true, allowed: false, waiting });
+  // Allow: until Chrome restarts (storage.session), the badge goes, the server hears it.
+  assert.deepEqual(await h.popup({ type: 'local-ask', action: 'allow' }), { ok: true, ask: { on: true, allowed: true, waiting: 0 } });
+  assert.deepEqual(h.session.localAskState, { allowed: true, waiting: 0 });
+  assert.deepEqual(h.badge.slice(-2), [['text', ''], ['title', 'chrome-bridge']]);
+  assert.deepEqual(local.sent.filter((m) => m.kind === 'local-ask').at(-1), { type: 'event', kind: 'local-ask', closed: false });
+  assert.deepEqual(await h.run({ type: 'click', urlMatch: 'x', target: '@e1' }), { id: 107, ok: true, result: 'ok' });
+  assert.doesNotThrow(() => h.context.assertLinkOn({ _link: 'local', type: 'click' }));
+  // Stop allowing: asked again.
+  assert.deepEqual((await h.popup({ type: 'local-ask', action: 'stop' })).ask, { on: true, allowed: false, waiting: 0 });
+  assert.equal((await h.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST);
+  assert.equal(h.badge.at(-2)[1], '?');
+  // Not now: the question and its badge go, the gate stays; the next command asks again.
+  assert.deepEqual((await h.popup({ type: 'local-ask', action: 'not-now' })).ask, { on: true, allowed: false, waiting: 0 });
+  assert.deepEqual(h.badge.slice(-2), [['text', ''], ['title', 'chrome-bridge']]);
+  assert.equal((await h.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST);
+  assert.ok(h.session.localAskState.waiting > 0);
+  assert.equal(h.handled.length, 3, 'only ping, probe and the allowed click ran');
+  assert.match((await h.popup({ type: 'local-ask', action: 'yes' })).error, /unknown action "yes"/);
+});
+
+test('Ask me first: the yes ends with Chrome (a cleared storage.session asks again); off — the default — or switched off, no gate; on again asks afresh; the cloud link and other pages are not the popup', async () => {
+  // A service-worker restart keeps the yes; a Chrome restart clears storage.session, and asks again.
+  const kept = askFirstHarness({ localAsk: true, session: { localAskState: { allowed: true, waiting: 0 } } });
+  await kept.flush();
+  await kept.sockets[0].open();
+  assert.equal((await kept.run({ type: 'snap', urlMatch: 'x' })).ok, true);
+  assert.deepEqual(kept.sockets[0].sent.filter((m) => m.kind === 'local-ask'), [], 'allowed: nothing to tell the server');
+  const restarted = askFirstHarness({ localAsk: true });
+  await restarted.flush();
+  await restarted.sockets[0].open();
+  assert.equal((await restarted.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST);
+  assert.deepEqual(restarted.handled, []);
+  // A question that waited before a worker restart keeps its badge and its time.
+  const waited = askFirstHarness({ localAsk: true, session: { localAskState: { allowed: false, waiting: 1234 } } });
+  await waited.flush();
+  assert.deepEqual(waited.badge.filter(([k]) => k === 'text').at(-1), ['text', '?']);
+  assert.equal((await waited.popup({ type: 'bridge-state' })).ask.waiting, 1234);
+  // Off by default: no gate, no badge, nothing told.
+  const def = askFirstHarness();
+  await def.flush();
+  await def.sockets[0].open();
+  assert.equal((await def.run({ type: 'click', urlMatch: 'x', target: '@e1' })).ok, true);
+  assert.deepEqual(def.sockets[0].sent.filter((m) => m.kind === 'local-ask'), []);
+  assert.ok(!def.badge.some(([, v]) => v === '?'));
+  assert.deepEqual((await def.popup({ type: 'bridge-state' })).ask, { on: false, allowed: false, waiting: 0 });
+  // Switched on live: saved, and a fresh question (on from off never carries a yes).
+  assert.deepEqual(await def.popup({ type: 'local-ask', action: 'on' }), { ok: true, ask: { on: true, allowed: false, waiting: 0 } });
+  assert.equal(def.storage.localAsk, true, 'the switch survives a restart');
+  assert.deepEqual(def.sockets[0].sent.filter((m) => m.kind === 'local-ask').at(-1), { type: 'event', kind: 'local-ask', closed: true });
+  assert.equal((await def.run({ type: 'click', urlMatch: 'x', target: '@e1' })).error, ASK_FIRST);
+  // The cloud link has its own Ask rules: a command on another link runs, and its claims pass.
+  def.context.addLink({ id: 'cloud', label: 'cloud', url: 'wss://hub.test/arm', retry: [1000, 30000], dial: async () => 'wss://hub.test/arm' });
+  def.context.connect(def.context.links.get('cloud'));
+  await def.flush();
+  def.sockets[1].open();
+  await def.sockets[1].recv({ id: 9, type: 'click', urlMatch: 'y', target: '@e1' });
+  assert.deepEqual([def.handled.at(-1)._link, def.sockets[1].sent.at(-1).ok], ['cloud', true]);
+  assert.doesNotThrow(() => def.context.assertLinkOn({ _link: 'cloud', type: 'click' }));
+  // Only the popup answers: a page (a content script) or another extension page changes nothing.
+  for (const sender of [{ id: 'ext', url: 'https://evil.test/', tab: { id: 3 } }, { id: 'ext', url: 'chrome-extension://ext/ask.html' }, { id: 'other', url: 'chrome-extension://ext/popup.html' }]) {
+    const r = await def.ask.send({ type: 'local-ask', action: 'allow' }, sender);
+    assert.match(r.error, /restricted to the popup/);
+  }
+  assert.equal((await def.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST, 'still asking');
+  // A save that fails changes nothing, and says so.
+  const set = def.context.chrome.storage.local.set;
+  def.context.chrome.storage.local.set = async () => { throw new Error('quota'); };
+  assert.deepEqual(await def.popup({ type: 'local-ask', action: 'off' }), { ok: false, error: 'quota' });
+  assert.equal((await def.run({ type: 'snap', urlMatch: 'x' })).error, ASK_FIRST);
+  def.context.chrome.storage.local.set = set;
+  // Switched off: the gate goes, and with it the question's badge.
+  assert.deepEqual(await def.popup({ type: 'local-ask', action: 'off' }), { ok: true, ask: { on: false, allowed: false, waiting: 0 } });
+  assert.equal(def.storage.localAsk, false);
+  assert.deepEqual(def.badge.slice(-2), [['text', ''], ['title', 'chrome-bridge']]);
+  assert.deepEqual(def.sockets[0].sent.filter((m) => m.kind === 'local-ask').at(-1), { type: 'event', kind: 'local-ask', closed: false });
+  assert.equal((await def.run({ type: 'snap', urlMatch: 'x' })).ok, true);
+  // allow with the switch off is no yes for later.
+  assert.equal((await def.popup({ type: 'local-ask', action: 'allow' })).ask.allowed, false);
+});
+
+test('Ask me first: a pairing code on the toolbar icon wins over the question\'s ?, which comes back when the pairing ends', async () => {
+  const h = askFirstHarness({ localAsk: true, cloud: { pairing: { code: 'ABCD-EFGH', expires: Date.now() + 600_000 } } });
+  await h.flush();
+  await h.sockets[0].open();
+  await h.run({ type: 'snap', urlMatch: 'x' });
+  assert.deepEqual(h.badge.slice(-2), [['text', 'ABCD'], ['title', 'chrome-bridge — Cloud Bridge code ABCD-EFGH']]);
+  h.context.saveCloud({ pairing: null });
+  assert.deepEqual(h.badge.slice(-2), [['text', '?'], ['title', ASK_TITLE]]);
+});
+
 test('links: a store update Chrome downloaded installs at the first alarm with nothing to lose — no command running, no driven tab, none of the extension\'s pages open (P34: a connected worker never goes idle, so it waited for a Chrome restart)', async () => {
   let finish;
   const h = linksHarness({ handle: () => new Promise((r) => { finish = r; }) });
@@ -2974,7 +3105,7 @@ function ownershipHarness({ driven = [], owners = [], reclaimed = [] } = {}) {
     drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
-    localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off',
+    localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
     persist() {}, setFavicon: async () => {}, recordActivity: (tabId) => recorded.push(tabId),
     markTab: async (tabId) => { context.drivenTabs.add(tabId); marked.push(tabId); },
     chrome: { tabs: { query: async () => tabs } },
@@ -3216,7 +3347,7 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], ref
     URL, drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
-    localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off',
+    localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
     persist() {}, setFavicon: async () => {}, recordActivity() {},
     markTab: async (tabId) => { context.drivenTabs.add(tabId); marked.push(tabId); },
     // refKeys: what the page answers for a question's refs (askRefKeys runs there); none: Chrome refuses the script.

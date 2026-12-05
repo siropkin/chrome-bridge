@@ -1200,3 +1200,86 @@ test('popup: switching Local AI agents off sends it; a failed switch reverts and
   assert.equal(element('local-status').textContent, "Couldn't switch: storage unavailable");
   assert.equal(element('local-enabled').disabled, false);
 });
+
+// Ask me first (backlog 2026-12-04: 34): the worker as the popup sees it, applying the popup's messages as background.js does.
+function askWorker(ask, { fail } = {}) {
+  const sent = [];
+  const reply = async (m) => {
+    sent.push(JSON.parse(JSON.stringify(m)));
+    if (m.type === 'local-ask') {
+      if (fail) return { ok: false, error: fail };
+      if (m.action === 'on' || m.action === 'off') ask = { on: m.action === 'on', allowed: false, waiting: 0 };
+      else if (m.action === 'allow') ask = { ...ask, allowed: ask.on, waiting: 0 };
+      else if (m.action === 'not-now') ask = { ...ask, waiting: 0 };
+      else if (m.action === 'stop') ask = { ...ask, allowed: false };
+      return { ok: true, ask };
+    }
+    return m.type === 'bridge-state' ? { count: 0, active: false, connected: true, local: true, ask, profile: 'poplar' } : {};
+  };
+  return { sent, reply, asks: () => sent.filter((m) => m.type === 'local-ask').map((m) => m.action) };
+}
+
+test('popup Ask me first: the Settings switch under Local AI agents sends on and off; off by default, nothing on the first screen', async () => {
+  const w = askWorker({ on: false, allowed: false, waiting: 0 });
+  const { element, settle } = popupHarness(w.reply, { tab: { id: 7 } });
+  await settle();
+  assert.equal(element('ask-first').checked, false, 'off by default');
+  assert.equal(element('ask-status').textContent, 'Agents on this computer wait until you press Allow in this popup. A yes lasts until Chrome restarts.');
+  assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden, element('idle').hidden], [true, true, false]);
+  element('ask-first').checked = true;
+  await element('ask-first').handlers.change();
+  assert.deepEqual(w.asks(), ['on']);
+  assert.equal(element('ask-first').checked, true);
+  assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden], [true, true], 'on, and no agent asked yet: nothing to answer');
+  element('ask-first').checked = false;
+  await element('ask-first').handlers.change();
+  assert.deepEqual(w.asks(), ['on', 'off']);
+  assert.equal(element('ask-first').checked, false);
+  // A save that failed: the switch shows the worker's truth, and says why.
+  const failed = askWorker({ on: false, allowed: false, waiting: 0 }, { fail: 'quota' });
+  const f = popupHarness(failed.reply, { tab: { id: 7 } });
+  await f.settle();
+  f.element('ask-first').checked = true;
+  await f.element('ask-first').handlers.change();
+  assert.equal(f.element('ask-first').checked, false);
+  assert.equal(f.element('ask-status').textContent, "Couldn't save: quota");
+  assert.equal(f.element('ask-first').disabled, false);
+  // Local AI agents off: there is nothing to ask about.
+  const off = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: false, local: false, ask: { on: true, allowed: false, waiting: 5 }, profile: 'poplar' } : {}), { tab: { id: 7 } });
+  await off.settle();
+  assert.deepEqual([off.element('ask-card').hidden, off.element('ask-allowed').hidden], [true, true]);
+});
+
+test('popup Ask me first: a waiting question is the first screen\'s card with its time; Allow, then the yes shows with Stop allowing; Not now clears it', async () => {
+  const at = new Date(2026, 11, 5, 10, 42).getTime();
+  const time = new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const w = askWorker({ on: true, allowed: false, waiting: at });
+  const { element, settle } = popupHarness(w.reply, { tab: { id: 7 } });
+  await settle();
+  assert.equal(element('ask-card').hidden, false);
+  assert.equal(element('ask-text').textContent, `An agent on this computer asked to work in this profile (at ${time}).`);
+  assert.match(time, /10:42/);
+  assert.equal(element('idle').hidden, true, 'the question is the one card');
+  assert.equal(element('ask-allowed').hidden, true);
+  await element('ask-allow').handlers.click();
+  assert.deepEqual(w.asks(), ['allow']);
+  assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden, element('idle').hidden], [true, false, false]);
+  assert.equal(element('ask-status').textContent, 'On: allowed until Chrome restarts');
+  await element('ask-stop').handlers.click();
+  assert.deepEqual(w.asks(), ['allow', 'stop']);
+  assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden], [true, true]);
+  assert.equal(element('ask-first').checked, true, 'still asking first');
+  const later = askWorker({ on: true, allowed: false, waiting: at });
+  const l = popupHarness(later.reply, { tab: { id: 7 } });
+  await l.settle();
+  await l.element('ask-later').handlers.click();
+  assert.deepEqual(later.asks(), ['not-now']);
+  assert.deepEqual([l.element('ask-card').hidden, l.element('ask-allowed').hidden, l.element('idle').hidden], [true, true, false]);
+  // Every element the popup uses for it exists in the page, the switch inside the part Local AI agents off hides.
+  const html = fs.readFileSync(new URL('../extension/popup.html', import.meta.url), 'utf8');
+  for (const id of ['ask-card', 'ask-text', 'ask-allow', 'ask-later', 'ask-allowed', 'ask-stop', 'ask-first', 'ask-status']) assert.match(html, new RegExp(`id="${id}"`), id);
+  const setup = html.slice(html.indexOf('<div id="local-setup">'), html.indexOf('<button id="setup-again"'));
+  assert.match(setup, /<input id="ask-first" class="switch" type="checkbox">/);
+  assert.ok(setup.includes('<b>Ask me before an agent starts working here</b>'));
+  assert.ok(html.includes('<button id="ask-allow">Allow until Chrome restarts</button>') && html.includes('<button id="ask-later" class="quiet">Not now</button>'));
+});

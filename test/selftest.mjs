@@ -3241,6 +3241,36 @@ try {
     ext4back.socket.destroy();
     await new Promise((r) => setTimeout(r, 100));
 
+    // Ask me first (backlog 2026-12-04: 34): the person switched it on and
+    // hasn't pressed Allow. The extension refuses every command but the
+    // heartbeat and the routing probe, and says so (event local-ask):
+    // profiles and health carry one line on that profile's row, a merged tabs
+    // row carries the refusal (not "unresponsive"), and Allow clears the line.
+    const ASK_REFUSAL = /const ASK_FIRST_ERROR = "([^"]+)";/.exec(fs.readFileSync(join(ROOT, 'extension', 'background.js'), 'utf8'))[1];
+    const ASKS_FIRST = "the person asked to be asked first here: every command is refused until they click the chrome-bridge icon in Chrome's toolbar and press Allow";
+    const extAsk = await wsClient(PORT, 'asking-test', 'elm-test');
+    extAsk.onMessage((msg) => {
+      if (msg.type === 'ping') return extAsk.send({ id: msg.id, ok: true, result: 'pong' });
+      if (msg.type === 'probe') return extAsk.send({ id: msg.id, ok: true, result: [{ id: 21, url: 'https://asking.example/', lastAccessed: 1 }].filter((t) => t.url.includes(msg.urlMatch)) });
+      return extAsk.send({ id: msg.id, ok: false, error: ASK_REFUSAL });
+    });
+    extAsk.send({ type: 'event', kind: 'local-ask', closed: true });
+    await new Promise((r) => setTimeout(r, 100));
+    const askRow = (out) => JSON.parse(out).find?.((p) => p.id === 'asking-test');
+    const askProfiles = await cli('profiles');
+    assert(askRow(askProfiles.stdout)?.askFirst === ASKS_FIRST, 'ask-first: profiles says the profile asks the person first, in one line', askProfiles.stdout);
+    const askHealth = JSON.parse((await cli('health')).stdout);
+    assert(askHealth.profiles.find((p) => p.id === 'asking-test')?.askFirst === ASKS_FIRST && askHealth.profiles.filter((p) => p.askFirst).length === 1, 'ask-first: health carries it on that row only', JSON.stringify(askHealth.profiles));
+    const askTabs = await cli('tabs');
+    assert(askTabs.status === 0 && askTabs.stdout.includes(JSON.stringify({ profile: 'elm-test', error: ASK_REFUSAL })), 'ask-first: the merged tabs row carries the refusal, not "unresponsive"', askTabs.stdout);
+    const askSnap = await cli('snap', 'asking.example');
+    assert(askSnap.status !== 0 && askSnap.stderr.includes(ASK_REFUSAL), 'ask-first: the probe still routes to the profile, and the command gets the sentence to relay', askSnap.stdout + askSnap.stderr);
+    extAsk.send({ type: 'event', kind: 'local-ask', closed: false });
+    await new Promise((r) => setTimeout(r, 100));
+    assert(!('askFirst' in (askRow((await cli('profiles')).stdout) || { askFirst: 1 })), 'ask-first: Allow (or the switch off) clears the line');
+    extAsk.socket.destroy();
+    await new Promise((r) => setTimeout(r, 100));
+
     // a probe that fails (ok:false) must fail routing loudly — reading it as
     // "no tabs here" silently bypassed the ambiguity refusal and reported
     // real tabs as nonexistent
@@ -3351,7 +3381,8 @@ try {
     await new Promise((r) => setTimeout(r, 1200));
     w.kill('SIGTERM');
     await new Promise((r) => w.once('close', r));
-    assert(out.includes('— watching (Ctrl-C to exit) —') && out.includes('example.com'), 'cli watch prints the feed header + recorded lines', out.slice(0, 300));
+    // Any recorded line (time, then the command): which commands are among the last 15 depends on every section above.
+    assert(out.includes('— watching (Ctrl-C to exit) —') && /^\d\d:\d\d:\d\d \S/m.test(out), 'cli watch prints the feed header + recorded lines', out.slice(0, 300));
   }
 
   // extension disconnect → health flips (both fake profiles gone; ext2 leaves
