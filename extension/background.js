@@ -6257,14 +6257,18 @@ const scrollUntilSrc = (what, until) => `(async () => {
   let box = page ? mainScroller() : mustQuery(what);
   let name = page ? scrollerName(box) : what;
   const t0 = Date.now();
-  let rounds = 0, still = 0, nb;
+  // rounds counts the scrolls of the scroller in use; a scroller left for
+  // another one (the window, at the first look of a background tab: it did
+  // not grow) is said apart, so each count is of what it names (review).
+  let rounds = 0, still = 0, nb, before = '';
+  const scrolls = (r) => r + ' scroll' + (r === 1 ? '' : 's');
   // A page sees its list's end come into view only on a drawn frame: where
   // few are drawn (a background tab on Linux, 1 to 4 a second) the end left
   // the view and came back between two of them, and nothing loaded. Each wait
   // ends at the next frame, or at its time when no frame comes.
   const frame = (ms) => new Promise((r) => { setTimeout(r, ms); if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => r()); });
   while (!text().includes(until)) {
-    if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + rounds + ' scrolls of ' + name + ' in 20 s, and it was still growing — run the same command again to go on');
+    if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + scrolls(rounds) + ' of ' + name + ' in 20 s' + (still || !rounds ? '' : ', and it was still growing') + before + ' — run the same command again to go on');
     const h0 = box.scrollHeight, y0 = box.scrollTop, view = box.clientHeight || innerHeight;
     box.scrollTo({ top: y0 + Math.round(view * 0.85), behavior: 'instant' });
     rounds++;
@@ -6275,14 +6279,14 @@ const scrollUntilSrc = (what, until) => `(async () => {
       tick();
     });
     if (grew) { still = 0; await frame(1000); }
-    else if (page && (nb = mainScroller()) !== box) { box = nb; name = scrollerName(box); still = 0; }
+    else if (page && (nb = mainScroller()) !== box) { before += '; before it, ' + name + ' did not grow in ' + scrolls(rounds); box = nb; name = scrollerName(box); rounds = 0; still = 0; }
     else if (++still < 2) { box.scrollTo({ top: Math.max(0, box.scrollTop - view), behavior: 'instant' }); await frame(1000); }
-    else throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
+    else throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + scrolls(rounds) + ' (its end, or the page loads no more)' + before + ' — check the text against snap <match> --text');
   }
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walk.nextNode(); n; n = walk.nextNode())
     if (n.nodeValue.includes(until) && !n.parentElement?.closest('#bridge-banner')) { n.parentElement?.scrollIntoView({ behavior: 'instant', block: 'center' }); break; }
-  return 'scrolled ' + name + ' ' + rounds + ' time' + (rounds === 1 ? '' : 's') + ' until "' + until + '" showed, and brought it into view';
+  return 'scrolled ' + name + ' ' + rounds + ' time' + (rounds === 1 ? '' : 's') + ' until "' + until + '" showed, and brought it into view' + before;
 })()`;
 
 // A hidden tab's page holds back what loads as it is scrolled (backlog 14:

@@ -5876,6 +5876,32 @@ test('scroll down --until: when the window does not grow, the scroller is picked
   assert.match(await page.go, /^scrolled <div#list> \d+ times until "Item 437" showed/);
 });
 
+test('scroll down --until after the scroller is picked again: each count is of the scroller it names, and the one left behind is said apart (review: the window\'s scrolls were counted as the list\'s)', async () => {
+  const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
+  vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);
+  const run = (total) => {
+    // As above: the window never moves, and the list holds `total` rows of 30 px once the page first draws. Each read of the clock is 10 ms.
+    let rows = 0, top = 0, clock = 0;
+    const win = { clientHeight: 300, scrollHeight: 300, scrollTop: 0, scrollTo() { rows = total; } };
+    const list = { clientHeight: 300, get scrollHeight() { return rows * 30; }, get scrollTop() { return top; }, scrollTo({ top: t }) { top = Math.max(0, Math.min(t, rows * 30 - 300)); } };
+    const drawn = () => { const a = []; for (let i = Math.floor(top / 30); i < Math.min(rows, Math.ceil((top + 300) / 30)); i++) a.push('Item ' + i); return a.join('\n'); };
+    const page = vm.createContext({
+      innerHeight: 300, setTimeout: (fn) => setImmediate(fn), Date: { now: () => (clock += 10) }, NodeFilter: { SHOW_TEXT: 4 },
+      mainScroller: () => (rows ? list : win), scrollerName: (b) => (b === list ? '<div#list>' : 'window'),
+      document: { getElementById: () => null, get body() { return { innerText: drawn() + '\n' }; }, createTreeWalker: () => ({ nextNode: () => null }) },
+    });
+    vm.runInContext('globalThis.go = ' + worker.scrollUntilSrc('down', 'Item 437'), page);
+    return page.go;
+  };
+  // 51 screens of 255 px bring row 437 into a 300 px view; the window had one scroll before.
+  assert.equal(await run(600), 'scrolled <div#list> 51 times until "Item 437" showed, and brought it into view; before it, window did not grow in 1 scroll');
+  // 100 rows: the list's end at scroll 11, one more look a screen up, its end again at 13.
+  await assert.rejects(run(100), (e) => {
+    assert.equal(e.message, '"Item 437" is not on the page: <div#list> stopped growing after 13 scrolls (its end, or the page loads no more); before it, window did not grow in 1 scroll — check the text against snap <match> --text');
+    return true;
+  });
+});
+
 test('scroll --until waits for drawn frames: a list that loads when its end comes into view, on a page that draws only when asked, gets to the row (backlog 14, CI on Linux: #list stopped growing after 6 scrolls)', async () => {
   const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
   vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);

@@ -720,6 +720,13 @@ s_focus() {
   assert_grep "scroll --until loads a lazy list to the row asked for, in one command (on Linux: in $runs)" "$L" '^scrolled #list [0-9]* times until "Item 437" showed'
   [ "$("${CLI[@]}" eval "$LZ" 'document.visibilityState' --profile "$P1" 2>/dev/null)" = hidden ] && ok "and the tab is hidden again after it" || bad "the tab is hidden again after scroll --until"
   "${CLI[@]}" close "$LZ" --profile "$P1" >/dev/null 2>&1
+  # review of scroll --until (K6): the window first, then the list box the page puts in its place; each count names its
+  # scroller. One run: on Linux it may end at 20 s (as above), and that answer says the window's scrolls apart too.
+  local LL="lazylate.html?x=focus"
+  "${CLI[@]}" open "$FX/$LL" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" scroll "$LL" down --until 'Item 437' --profile "$P1" >"$L" 2>&1
+  assert_grep "scroll down --until that goes from the window to the page's list box counts the box's scrolls and says the window's apart" "$L" '(^scrolled <div#list> [0-9]+ times until "Item 437" showed, and brought it into view|after [0-9]+ scrolls? of <div#list> in 20 s.*); before it, window did not grow in [0-9]+ scrolls?'
+  "${CLI[@]}" close "$LL" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- boxes (P56)
