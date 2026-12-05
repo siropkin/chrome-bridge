@@ -592,9 +592,13 @@ try {
   fs.writeFileSync(join(dlDir, 'old.txt'), 'a');
   fs.utimesSync(join(dlDir, 'old.txt'), new Date(Date.now() - 3600e3), new Date(Date.now() - 3600e3));
   fs.writeFileSync(join(dlDir, 'report.csv.crdownload'), 'b');
+  const olderAt = new Date(Date.now() - 3 * 3600e3);
+  fs.writeFileSync(join(dlDir, 'older.txt'), 'c');
+  fs.utimesSync(join(dlDir, 'older.txt'), olderAt, olderAt);
   const dl = await cliRaw(['downloads'], null, { BRIDGE_DOWNLOADS: dlDir });
   const dlLines = dl.stdout.trim().split('\n');
-  assert(dl.status === 0 && dlLines.length === 2 && dlLines[0].startsWith(join(dlDir, 'report.csv.crdownload') + ' · ') && dlLines[0].endsWith('still downloading: run downloads again') && dlLines[1].startsWith(join(dlDir, 'old.txt')), 'cli downloads lists the newest file first, full paths, and says one is still coming', dl.stdout + dl.stderr);
+  assert(dl.status === 0 && dlLines.length === 3 && dlLines[0].startsWith(join(dlDir, 'report.csv.crdownload') + ' · ') && dlLines[0].endsWith('still downloading: run downloads again') && dlLines[1].startsWith(join(dlDir, 'old.txt')), 'cli downloads lists the newest file first, full paths, and says one is still coming', dl.stdout + dl.stderr);
+  assert(dlLines[2] === join(dlDir, 'older.txt') + ' · 1 KB · ' + olderAt.toLocaleString('sv-SE').slice(0, 16), 'cli downloads gives an older file this computer\'s time (it was UTC, unlabeled)', dl.stdout);
   const dlNone = await cliRaw(['downloads'], null, { BRIDGE_DOWNLOADS: join(dlDir, 'nope') });
   assert(dlNone.status !== 0 && dlNone.stderr.includes('BRIDGE_DOWNLOADS=<folder>'), 'cli downloads names the way when the folder cannot be read', dlNone.stdout + dlNone.stderr);
   fs.rmSync(dlDir, { recursive: true, force: true });

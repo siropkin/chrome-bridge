@@ -1278,7 +1278,7 @@ async function runCommand(cmdName, args) {
         .sort((a, b) => b.st.mtimeMs - a.st.mtimeMs)
         .slice(0, 5);
       if (!rows.length) { print(`no files in ${dir}`); break; }
-      const ago = (ms) => (ms < 90e3 ? `${Math.round(ms / 1e3)} s ago` : ms < 90 * 60e3 ? `${Math.round(ms / 60e3)} min ago` : new Date(now - ms).toISOString().slice(0, 16).replace('T', ' '));
+      const ago = (ms) => (ms < 90e3 ? `${Math.round(ms / 1e3)} s ago` : ms < 90 * 60e3 ? `${Math.round(ms / 60e3)} min ago` : new Date(now - ms).toLocaleString('sv-SE').slice(0, 16)); // this computer's time (ISO showed UTC, unlabeled)
       print(rows.map(({ p, st }) => `${p} · ${Math.max(1, Math.round(st.size / 1024))} KB · ${ago(now - st.mtimeMs)}${p.endsWith('.crdownload') ? ' · still downloading: run downloads again' : ''}`).join('\n'));
       break;
     }
