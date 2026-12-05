@@ -3159,6 +3159,27 @@ try {
       const r = await cli(...argv);
       assert(r.status === 0 && r.stdout.includes('"urlMatch":"sample.org"'), `multi-seat: --profile in one word is read (${JSON.stringify(argv.slice(1))})`, r.stdout + r.stderr);
     }
+    // Text is never the flag (review): nothing after a bare '--' is read as
+    // --profile, and a word with other text before its --profile is that text
+    // (the "<match> --profile x" form is read only where a <match> goes).
+    // example.com is in alpha only: a --profile beta taken from the text
+    // would have cut the text and sent the step to beta, which has no such tab.
+    for (const [argv, field] of [
+      [['type', 'example.com', '@e1', '--', '--profile', 'beta'], '"value":"--profile beta"'],
+      [['fill', 'example.com', '@e1', '--', '--profile=beta'], '"value":"--profile=beta"'],
+      [['paste', 'example.com', '@e1', '--', 'hi --profile beta'], '"value":"hi --profile beta"'],
+      [['type', 'example.com', '@e1', 'use --profile beta'], '"value":"use --profile beta"'],
+      [['note', 'example.com', 'use --profile beta'], '"text":"use --profile beta"'],
+    ]) {
+      const r = await cli(...argv);
+      assert(r.status === 0 && r.stdout.includes(field) && r.stdout.includes('"urlMatch":"example.com"'), `multi-seat: --profile inside text stays text (${JSON.stringify(argv)})`, r.stdout + r.stderr);
+    }
+    // Before the '--' the flag is read as ever, and so is a word that is only the flag (P="--profile beta"):
+    // dupe.example is in both profiles, so only a flag that was read lets the step through.
+    for (const argv of [['type', 'dupe.example', '@e1', '--profile', 'beta', '--', '--profile x'], ['type', 'dupe.example', '@e1', '--profile beta', '--', 'x']]) {
+      const r = await cli(...argv);
+      assert(r.status === 0 && !r.stderr.includes('matches tabs in 2 profiles'), `multi-seat: --profile before -- routes the step (${JSON.stringify(argv)})`, r.stdout + r.stderr);
+    }
 
     const badProfile = await cli('--profile', 'nope', 'snap', 'example.com');
     assert(badProfile.status !== 0 && badProfile.stderr.includes("no connected profile matching 'nope'"), 'multi-seat: unknown --profile fails loudly', badProfile.stdout + badProfile.stderr);

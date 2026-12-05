@@ -103,7 +103,10 @@ const emit = ({ text, warnings }) => {
 let PROFILE = null;
 function extractProfile() {
   const a = process.argv;
-  for (let i = 2; i < a.length; i++) {
+  // Up to a bare '--' only: what follows it is the text of fill, type or
+  // paste, never a flag (review: "-- --profile x" was taken as the flag).
+  const end = a.includes('--') ? a.indexOf('--') : a.length;
+  for (let i = 2; i < end; i++) {
     if (a[i] === '--profile') {
       if (!a[i + 1] || a[i + 1].startsWith('--')) fail(`--profile needs an id or name (see: node ${SELF} profiles)`);
       PROFILE = a[i + 1];
@@ -114,7 +117,10 @@ function extractProfile() {
     // T="id:7 --profile work" arrived as "--profile work" / "id:7 --profile
     // work", refused as an unknown flag or no such tab (backlog 12: 10 of 40
     // measured runs, one loop 50 times). Read the flag out of such a word.
-    const m = /^(?:(\S+)\s+)?--profile(?:=|\s+)(\S+)\s*$/.exec(a[i]);
+    // "<match> --profile x" only where a <match> goes, right after the
+    // command word: anywhere else a word with other text before its
+    // --profile is text ("use --profile beta" as a note was cut to "use").
+    const m = (i === 3 ? /^(?:(\S+)\s+)?--profile(?:=|\s+)(\S+)\s*$/ : /^()--profile(?:=|\s+)(\S+)\s*$/).exec(a[i]);
     if (m) {
       PROFILE = m[2];
       a.splice(i, 1, ...(m[1] ? [m[1]] : []));
