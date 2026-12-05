@@ -9060,7 +9060,21 @@ async function handle(msg) {
     // Listener before update: a fast page can hit 'complete' before
     // tabs.update resolves, and a missed event would mean a wasted 8s wait.
     const loaded = waitForLoad(tab.id, 8000, false, !!msg.history);
-    if (msg.history) {
+    if (msg.history && cloudLink(msg._link)) {
+      // A cloud link: the entry it goes to is looked at before going, as nav
+      // <url>'s address is (refuseOffLimits), and gone to by its id — Chrome's
+      // own Back can skip past it to another (review: the page was only
+      // caught after the tab went there). The one way to read a tab's
+      // history with its addresses is the debugger.
+      await withDbg(tab.id, async () => {
+        const { currentIndex, entries } = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.getNavigationHistory');
+        const to = entries[currentIndex + (msg.history === 'back' ? -1 : 1)];
+        if (!to) throw new Error(`this tab has no page to go ${msg.history} to — nothing changed`);
+        const where = offLimitsUrl(to.url);
+        if (where) throw offLimitsError(`the page ${msg.history === 'back' ? 'before' : 'after'} this one in the tab's history is on ${where}, which`, undefined, where);
+        await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.navigateToHistoryEntry', { entryId: to.id });
+      });
+    } else if (msg.history) {
       // The tab's own history, as the person's Back button: a page kept in
       // Chrome's back/forward cache comes back as it was left.
       await (msg.history === 'back' ? chrome.tabs.goBack(tab.id) : chrome.tabs.goForward(tab.id)).catch(async (e) => {

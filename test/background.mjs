@@ -5541,7 +5541,7 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
     findTab: async () => ({ id: 7, url: history.at(-1) }),
     waitForLoad: async () => true,
     markTab: async () => {},
-    offLimitsLanding: async () => off,
+    offLimitsLanding: async () => off, cloudLink: () => false,
     runEval: async (_id, code) => { calls.push(['page', /history\.back\(\)/.test(code) ? 'back' : 'forward']); return pageCan; },
     chrome: {
       tabs: {
@@ -5569,6 +5569,51 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
   const cloud = { ...(await context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' })) };
   assert.equal(cloud.url, undefined);
   assert.equal(cloud.note, 'went to 10.0.0.1 — on this computer');
+});
+
+test('cloud nav --back/--forward: the history entry it goes to is looked at before going and gone to by its id; an off-limits one is refused with nothing changed, as nav <url> is (Part 3 review: it was caught only after the tab went there)', async () => {
+  const start = source.indexOf("  if (msg.type === 'navigate') {\n    const tab = await findTab(msg);");
+  const block = source.slice(start, source.indexOf("  if (msg.type === 'close') {", start));
+  const off = offLimitsContext();
+  const calls = [];
+  let entries = [];
+  let currentIndex = 0;
+  const context = vm.createContext({
+    URL, cloudLink: (l) => l !== 'local', offLimitsUrl: off.offLimitsUrl, offLimitsError: off.offLimitsError,
+    findTab: async () => ({ id: 7, url: entries[currentIndex].url }),
+    waitForLoad: async () => true, markTab: async () => {}, offLimitsLanding: async () => null,
+    withDbg: async (tabId, fn) => { calls.push(['attach', tabId]); try { return await fn(); } finally { calls.push(['detach', tabId]); } },
+    runEval: async () => assert.fail('no page script'),
+    chrome: {
+      debugger: { sendCommand: async (_t, method, params) => {
+        calls.push([method, params?.entryId]);
+        if (method === 'Page.getNavigationHistory') return { currentIndex, entries };
+        if (method === 'Page.navigateToHistoryEntry') currentIndex = entries.findIndex((e) => e.id === params.entryId);
+      } },
+      tabs: {
+        goBack: async () => calls.push(['goBack']), goForward: async () => calls.push(['goForward']), update: async () => calls.push(['update']),
+        get: async () => ({ id: 7, url: entries[currentIndex].url, title: 'Page ' + currentIndex }),
+      },
+    },
+  });
+  vm.runInContext('async function nav(msg) {\n' + block + '\n}', context);
+  const nav = (history, link = 'cloud') => context.nav({ type: 'navigate', urlMatch: 'a.test', history, _link: link });
+  entries = [{ id: 11, url: 'http://192.168.1.1/admin' }, { id: 12, url: 'https://a.test/1' }, { id: 13, url: 'https://secure.chase.com/' }];
+  currentIndex = 1;
+  await assert.rejects(nav('back'), (e) => e.offLimits && e.message === "the page before this one in the tab's history is on 192.168.1.1, which is on this computer or its local network — Cloud AI apps reach public web pages only (not localhost, private or link-local addresses, *.local, or file:, data: and view-source: pages); nothing ran. Ask the user to do this with an AI agent on their computer, or to open it themselves");
+  await assert.rejects(nav('forward'), /^Error: the page after this one in the tab's history is on secure\.chase\.com, which is a website the user blocked for Cloud AI apps/);
+  assert.deepEqual(calls.filter(([m]) => m !== 'attach' && m !== 'detach'), [['Page.getNavigationHistory', undefined], ['Page.getNavigationHistory', undefined]], 'nothing moved the tab');
+  assert.equal(calls.filter(([m]) => m === 'attach').length, calls.filter(([m]) => m === 'detach').length, 'the debugger share is given back');
+  // A public entry: gone to by its id, not by Chrome's Back (which can skip past it).
+  entries[0].url = 'https://a.test/0';
+  calls.length = 0;
+  assert.deepEqual({ ...(await nav('back')) }, { id: 7, loaded: true, url: 'https://a.test/0', title: 'Page 0' });
+  assert.deepEqual(calls, [['attach', 7], ['Page.getNavigationHistory', undefined], ['Page.navigateToHistoryEntry', 11], ['detach', 7]]);
+  await assert.rejects(nav('back'), /^Error: this tab has no page to go back to — nothing changed$/);
+  // A local agent goes through Chrome's own Back as before, with no debugger.
+  calls.length = 0;
+  await nav('forward', 'local');
+  assert.deepEqual(calls, [['goForward']]);
 });
 
 test('click --right --trusted: a right mouse button goes out between a guard and its read, and the answer says whether the page took it or Chrome\'s own menu was kept closed (backlog 26)', async () => {
