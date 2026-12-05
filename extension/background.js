@@ -6926,7 +6926,18 @@ function actionWatch(on, settle, W) {
         w.dialogs.push({ type: k, message: String(a[0] ?? '').slice(0, 200), answer: r === undefined ? null : r, ms: Math.round(performance.now() - t) });
         return r;
       });
-    const sent = (p) => { w.reqs++; w.pending++; Promise.resolve(p).catch(() => {}).finally(() => { w.pending--; }); };
+    // A request is the step's when it starts within about 100 ms of an input
+    // event (a handler's own fetch starts in it or right after): a page's
+    // polling, telemetry and beacons in those seconds turned a dead control's
+    // "retry with --trusted" into "don't run this step again" (review L11).
+    // ponytail: a page-wide click listener's own fetch still counts.
+    let at = -Infinity;
+    const mark = () => { at = performance.now(); };
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keypress', 'keyup', 'input', 'change', 'submit', 'pointerover', 'mouseover', 'dragstart', 'drop', 'dragend']) {
+      addEventListener(t, mark, true);
+      w.undo.push(() => removeEventListener(t, mark, true));
+    }
+    const sent = (p) => { if (performance.now() - at > 100) return; w.reqs++; w.pending++; Promise.resolve(p).catch(() => {}).finally(() => { w.pending--; }); };
     wrap(window, 'fetch', (was) => function (...a) { const p = was.apply(this, a); sent(p); return p; });
     if (window.XMLHttpRequest) wrap(XMLHttpRequest.prototype, 'send', (was) => function (...a) { sent(new Promise((r) => this.addEventListener('loadend', r, { once: true }))); return was.apply(this, a); });
     if (navigator.clipboard) for (const k of ['writeText', 'write']) wrap(navigator.clipboard, k, (was) => function (...a) { const p = was.apply(this, a); p.then(() => w.copy.push('ok'), (e) => w.copy.push(e?.name || 'refused')); return p; });

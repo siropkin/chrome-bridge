@@ -5276,9 +5276,10 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   const confirm = () => false;
   const fetch = () => Promise.resolve('r');
   const execCommand = () => false;
-  let onClick = null;
+  const on = {};
+  const onClick = (e) => (on.click || []).forEach((fn) => fn(e));
   const frames = [{ name: 'contentFrame' }];
-  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {}, querySelectorAll: () => frames }, addEventListener(t, fn) { if (t === 'click') onClick = fn; }, removeEventListener() {} });
+  Object.assign(page, { confirm, alert() {}, prompt: () => null, fetch, navigator: {}, document: { execCommand, documentElement: {}, querySelectorAll: () => frames }, addEventListener(t, fn) { (on[t] ||= []).push(fn); }, removeEventListener(t, fn) { on[t] = (on[t] || []).filter((f) => f !== fn); } });
   page.MutationObserver = class { observe() {} disconnect() {} };
   page.window = page;
   // A page that set the old fixed name first: it no longer makes the install a no-op, nor chooses what is read (review M2).
@@ -5299,6 +5300,27 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   assert.equal(page.fetch, fetch);
   assert.equal(page.document.execCommand, execCommand);
   assert.equal(page.W1, undefined);
+  assert.deepEqual(Object.values(on).flat(), [], 'its listeners go with it');
+});
+
+test('action watch: only a request that starts within about 100 ms of an input event counts as the step\'s — a page\'s polling and telemetry in the same seconds do not (review L11: a dead control got "the page sent 1 request … don\'t run this step again" instead of --trusted)', () => {
+  let now = 0;
+  const on = {};
+  const fire = (t) => (on[t] || []).forEach((fn) => fn({ composedPath: () => [], defaultPrevented: false, isTrusted: false }));
+  const page = { performance: { now: () => now }, setTimeout, clearTimeout, Promise, String, Object, navigator: {}, fetch: () => Promise.resolve('r'), document: { execCommand() {}, documentElement: {}, querySelectorAll: () => [] }, addEventListener(t, fn) { (on[t] ||= []).push(fn); }, removeEventListener() {} };
+  page.MutationObserver = class { observe() {} disconnect() {} };
+  page.window = page;
+  const actionWatch = vm.runInNewContext(source.slice(source.indexOf('function actionWatch('), source.indexOf('const bounded = ')) + '; actionWatch', page);
+  actionWatch(true, 0, 'W2');
+  page.fetch('/poll'); // the page's own polling, before the step's event
+  now = 1000;
+  fire('pointerdown'); fire('mousedown'); fire('pointerup'); fire('mouseup'); fire('click');
+  page.fetch('/api/save'); // the handler's own
+  now = 1060;
+  page.fetch('/api/save-after-await');
+  now = 1300;
+  page.fetch('/telemetry'); // a beacon of its own timer
+  assert.equal(actionWatch(false, 0, 'W2').reqs, 2);
 });
 
 function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {

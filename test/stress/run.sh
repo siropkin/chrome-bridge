@@ -1407,6 +1407,12 @@ s_refs() {
   # read as a plain success either (Gmail search ignored it silently).
   "${CLI[@]}" press "x=refs" Enter 'p' >"$OUT/refs-noop-press.log" 2>&1
   assert_grep "ignored press says so and names --trusted" "$OUT/refs-noop-press.log" 'no observable page effect.*--trusted'
+  # Review L11: a request the page starts by itself 200 ms after a click (its
+  # telemetry) is not one the click sent: the dead <p> still names --trusted,
+  # not "the page sent 1 request … don't run this step again".
+  "${CLI[@]}" eval "x=refs" "document.addEventListener('click', () => setTimeout(() => fetch('telemetry.json?x=refs').catch(() => {}), 200)); 'armed'" >/dev/null 2>&1
+  "${CLI[@]}" click "x=refs" 'p' >"$OUT/refs-telemetry.log" 2>&1
+  assert_grep "a page's own request 200 ms after a dead click is not the click's" "$OUT/refs-telemetry.log" 'no observable page effect.*--trusted'
   "${CLI[@]}" close "x=refs" >/dev/null 2>&1
   # P83: snap --href gives a link whole. It cut every address at 60
   # characters, also under the one flag that asks for them, and no flag gave
