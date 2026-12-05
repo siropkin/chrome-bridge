@@ -1429,6 +1429,13 @@ s_refs() {
   # read as a plain success either (Gmail search ignored it silently).
   "${CLI[@]}" press "x=refs" Enter 'p' >"$OUT/refs-noop-press.log" 2>&1
   assert_grep "ignored press says so and names --trusted" "$OUT/refs-noop-press.log" 'no observable page effect.*--trusted'
+  # Comparison steps-bridge-1: a --diff click whose only effect is plain text (a
+  # wizard's "Step 2 of 3"; no control or heading changes, so the diff is empty)
+  # said "uncertain … act again", and acting again skips a step.
+  "${CLI[@]}" eval "x=refs" "const t = document.createElement('div'); t.id = 'steptext'; t.textContent = 'Step 1 of 3'; const b = document.createElement('button'); b.id = 'stepper'; b.textContent = 'Next step'; b.onclick = () => { t.textContent = 'Step 2 of 3'; }; document.body.append(t, b); 'armed'" >/dev/null 2>&1
+  "${CLI[@]}" click "x=refs" '#stepper' --diff >"$OUT/refs-plaintext.log" 2>&1
+  assert_grep "a --diff click whose only effect is plain text says succeeded and names snap --text, not act again" "$OUT/refs-plaintext.log" '^succeeded · clicked #stepper — the page changed, though not in the elements snap lists.*snap <match> --text'
+  [ "$("${CLI[@]}" eval "x=refs" "document.getElementById('steptext').textContent" 2>/dev/null)" = "Step 2 of 3" ] && ok "and the page went one step on" || bad "the plain-text step page did not go one step on"
   # Review L11: a request the page starts by itself 200 ms after a click (its
   # telemetry) is not one the click sent: the dead <p> still names --trusted,
   # not "the page sent 1 request … don't run this step again". Since the

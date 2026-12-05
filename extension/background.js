@@ -6897,7 +6897,8 @@ async function runEval(tabId, code, world) {
 // settle, then diff-snap, appended to the action result. playwright-mcp and
 // BrowserMCP return a post-action snapshot with every action for the same
 // reason; a diff costs fewer tokens than the full snap it replaces.
-async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
+// sawChange: the page-side watch of a synthetic click, press or hover saw the page change (its line carries no "no observable page effect").
+async function observeDiff(tabId, actionResult, url0, doc0, wall0, sawChange = false) {
   try {
     const url = () => chrome.tabs.get(tabId).then((t) => t.url).catch(() => null);
     const acted = () => actionResult.replace(/ — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/, '');
@@ -6990,6 +6991,11 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
     } else if (now.block) {
       status = 'blocked';
       why = wall.block;
+    } else if (same && sawChange) {
+      // The watch saw the page change outside the elements a snap lists (a step's text, a colour): "act again" here
+      // repeated a step that worked (comparison steps-bridge-1: "Step 2 of 3" is plain text, and --diff said uncertain).
+      status = 'succeeded';
+      why = 'the page changed, though not in the elements snap lists (a text or a look): snap <match> --text or shot <match> shows it' + (old ? ' — ' + old : '');
     } else if (same) {
       status = 'uncertain';
       // The click's own line already said the page sent a request and not to
@@ -7106,6 +7112,9 @@ function actionWatch(on, settle, W) {
 }
 const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
 const NO_EFFECT = / — no observable page effect: the app may ignore synthetic (\w+) — retry with --trusted/;
+// A synthetic click, press or hover by selector watches the page: its line without "no observable page effect" is a
+// change the watch saw (observeDiff's sawChange). A point (--at) is not watched, and a frame from another website can't be.
+const watchSaw = (msg, r) => !msg.at && ['click', 'press', 'hover'].includes(msg.type) && typeof r === 'string' && !NO_EFFECT.test(r) && !/holds a page from another website/.test(r);
 async function watched(tabId, msg, run) {
   const key = '__bridgeWatch' + crypto.randomUUID().replace(/-/g, '');
   const on = await bounded(injectMain(tabId, actionWatch, [true, 0, key]).then(() => true, () => false), 300);
@@ -7296,7 +7305,7 @@ async function actAndVerify(tabId, msg, run0) {
     check();
     const result = await run(check);
     if (msg._dialogWaits) return result;
-    return await observeDiff(tabId, result, url0, doc0, wall0);
+    return await observeDiff(tabId, result, url0, doc0, wall0, msg._sawChange);
   });
 }
 
@@ -9549,7 +9558,7 @@ async function handle(msg) {
       return (msg.type === 'click' ? `clicked ${msg.at ? `at (${msg.at.join(', ')})` : msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
     const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above: confirm a save fired with net before nav/close)') : r);
-    return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then(once, landed));
+    return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then((r) => ((msg._sawChange = watchSaw(msg, r)), r)).then(once, landed));
   }
 
   if (msg.type === 'paste') {

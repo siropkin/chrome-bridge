@@ -821,7 +821,7 @@ test('queued action checks again after baseline and never retroactively cancels 
 // The verdict of a --diff action: what the wall scan read before the action
 // (wall0) against what it reads after it. url: where the tab is afterwards;
 // newDoc: whether that is another document (a load) or the same one (pushState, #hash).
-function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go', url = 'https://example.test/', newDoc = false }) {
+function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go', url = 'https://example.test/', newDoc = false, saw = false }) {
   const context = vm.createContext({
     chrome: { tabs: { get: async () => ({ url }) } },
     runEval: async (_tabId, src) => { if (src === 'WALL' && after instanceof Error) throw after; return src === 'WALL' ? after : src === 'SNAP' ? diff : null; },
@@ -830,7 +830,7 @@ function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked 
     setTimeout,
   });
   vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')) + sourceLine('const NO_EFFECT = ') + sourceLine('const DIALOG_NEXT = '), context);
-  return context.observeDiff(7, acted, 'https://example.test/', 'doc', before);
+  return context.observeDiff(7, acted, 'https://example.test/', 'doc', before, saw);
 }
 const sourceLine = (start) => '\n' + source.slice(source.indexOf(start), source.indexOf('\n', source.indexOf(start)));
 // A page script held behind the page's own question, as notBehindQuestion throws it, and notActed, from the worker.
@@ -873,6 +873,12 @@ test('only a wall the action brought decides a verdict: one that was on the page
   // the click's line already says a request went out and not to repeat the step: no "act again" after it (backlog 5, measured job longlist)
   const sent = 'clicked #go — the page sent 1 request and has not changed yet: wait for its result (wait <match> --text "…"), and don\'t run this step again';
   assert.equal(await verdictOf({ acted: sent, before: {}, after: {}, diff: same }), `uncertain · ${sent} — nothing in the snap changed yet`);
+  // the click's own watch saw the page change where a snap lists nothing (a step's plain text): no "act again", which
+  // repeated a step that worked (comparison steps-bridge-1: "Step 1 of 3" → "Step 2 of 3", and --diff said uncertain)
+  const changed = 'the page changed, though not in the elements snap lists (a text or a look): snap <match> --text or shot <match> shows it';
+  assert.equal(await verdictOf({ before: {}, after: {}, diff: same, saw: true }), `succeeded · clicked #go — ${changed}`);
+  assert.equal(await verdictOf({ before: badge, after: badge, diff: same, saw: true }), `succeeded · clicked #go — ${changed} — ${CAPTCHA_NOTE}`);
+  assert.equal(await verdictOf({ before: {}, after: badge, diff: same, saw: true }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off', 'a wall the step brought still decides');
   assert.equal(await verdictOf({ before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
   // a wall the action brought decides, with or without a diff (the diff rides along when there is one)
   assert.equal(await verdictOf({ before: {}, after: badge }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
@@ -914,9 +920,25 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
     bounded: (p) => p, notActed: (e) => { throw e; }, QUESTION_LOOK_MS: 3000,
   });
   vm.runInContext(queueSource, context);
-  const args = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { order.push('act'); return 'clicked'; });
+  const msg = { diff: true, deadlineAt: Date.now() + 285_000 };
+  const args = await context.actAndVerify(7, msg, async () => { order.push('act'); msg._sawChange = true; return 'clicked'; });
   assert.deepEqual(order, ['WALL', 'SNAP', 'act'], 'the baseline is read last: what the page does by itself after it shows as the action\'s diff');
-  assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
+  // null: the stub chrome has no scripting to read a document id with; true: what the action's watch saw, set as it acted
+  assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }, true]);
+});
+
+test('a synthetic click, press or hover by selector whose line has no "no observable page effect" saw the page change; a point, a frame from another website and the other commands say nothing (comparison steps-bridge-1)', () => {
+  const context = vm.createContext({});
+  vm.runInContext(sourceLine('const NO_EFFECT = ') + sourceLine('const watchSaw = '), context);
+  const saw = (msg, r) => vm.runInContext('watchSaw', context)(msg, r);
+  assert.equal(saw({ type: 'click' }, 'clicked @e2'), true);
+  assert.equal(saw({ type: 'press', key: 'Enter' }, 'pressed Enter on <input>'), true);
+  assert.equal(saw({ type: 'hover' }, 'hovered #menu'), true);
+  assert.equal(saw({ type: 'click' }, 'clicked @e2 — no observable page effect: the app may ignore synthetic clicks — retry with --trusted'), false);
+  assert.equal(saw({ type: 'click', at: [10, 20] }, 'clicked at (10, 20) on <canvas>'), false, 'a point is not watched');
+  assert.equal(saw({ type: 'click' }, 'clicked iframe — <iframe> holds a page from another website: a synthetic click stays on this page'), false);
+  for (const type of ['fill', 'type', 'select', 'clear']) assert.equal(saw({ type }, 'filled #a'), false, type);
+  assert.equal(saw({ type: 'click' }, undefined), false);
 });
 
 test('a --diff action whose page holds a question before it acts says nothing was done, never that it then runs, and does not wait 70 s on the document id (review)', async () => {
