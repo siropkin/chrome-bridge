@@ -1011,15 +1011,19 @@ s_misc() {
   assert_grep "emulate offline names the way back" "$OUT/08-offline.log" 'emulate <match> online puts the tab back'
   [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = down ] && ok "emulate offline: the page's request fails" || bad "emulate offline: the page's request did not fail"
   "${CLI[@]}" emulate "$M" online >/dev/null 2>&1
-  [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails"
+  local up; up=$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>"$OUT/08-online.err")
+  [ "$up" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails (${up:-no answer: $(grep -v '^⚠ extension' "$OUT/08-online.err")})"
   [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "online keeps dark" || bad "online ended dark too"
   "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
   # nav --back/--forward (backlog 21): the tab's own history, and the answer names the page
-  "${CLI[@]}" nav "$M" "$FX/static.html?x=hist" >/dev/null 2>&1
-  "${CLI[@]}" nav "$M" --back >"$OUT/08-hist.log" 2>&1
+  # by id: at x=hist the tab no longer matches $M, and every step after this one found no tab
+  local HID; HID="id:$("${CLI[@]}" tabs "$M" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
+  "${CLI[@]}" nav "$HID" "$FX/static.html?x=hist" >/dev/null 2>&1
+  "${CLI[@]}" nav "$HID" --back >"$OUT/08-hist.log" 2>&1
   assert_grep "nav --back names the page it came to" "$OUT/08-hist.log" '"url":"[^"]*x=marks"'
-  "${CLI[@]}" nav "$M" --forward >>"$OUT/08-hist.log" 2>&1
+  "${CLI[@]}" nav "$HID" --forward >>"$OUT/08-hist.log" 2>&1
   assert_grep "nav --forward comes back" "$OUT/08-hist.log" '"url":"[^"]*x=hist"'
+  "${CLI[@]}" nav "$HID" "$FX/$M" >/dev/null 2>&1
   # shot to a .pdf (backlog 23): Chrome's print of the tab
   "${CLI[@]}" shot "$M" "$OUT/08-page.pdf" >"$OUT/08-pdf.log" 2>&1
   [ "$(head -c 5 "$OUT/08-page.pdf" 2>/dev/null)" = "%PDF-" ] && ok "shot to a .pdf saves a PDF" || bad "shot to a .pdf: no PDF ($(cat "$OUT/08-pdf.log"))"
@@ -1502,7 +1506,7 @@ s_type() {
   assert_grep "formless-input fill carries the autosave hint" "$OUT/type-clear.log" 'no <form> around this field'
   # backlog 15: the full hint once per tab, a few words after
   "${CLI[@]}" fill "x=type" '#plain' 'probe2' --profile "$P1" >"$OUT/type-clear-2.log" 2>&1
-  assert_grep "second formless fill on the tab: the short hint" "$OUT/type-clear-2.log" 'no <form> (as above)$'
+  assert_grep "second formless fill on the tab: the short hint" "$OUT/type-clear-2.log" 'no <form> (as above: confirm a save fired with net before nav/close)$'
   "${CLI[@]}" fill "x=type" '#rewrite' 'probe' --profile "$P1" >>"$OUT/type-clear.log" 2>&1
   assert_grep "rich-editor fill carries the autosave hint" "$OUT/type-clear.log" 'rich-editor field'
   "${CLI[@]}" close "x=type" --profile "$P1" >/dev/null 2>&1
