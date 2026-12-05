@@ -661,6 +661,13 @@ s_focus() {
   rc=$("${CLI[@]}" eval "$RC" 'window.__rc.join(" ")' --profile "$P1" 2>/dev/null)
   [ "$rc" = "menu:false menu:true none:true" ] && ok "the page got each right click untouched, the real ones as real" || bad "right clicks as the page got them: ${rc:-nothing} (want: menu:false menu:true none:true)"
   "${CLI[@]}" close "$RC" --profile "$P1" >/dev/null 2>&1
+  # review of b126374: a page that cancels every right click and changes nothing keeps the no-effect hint
+  # (a page whose menu opens on it answers a plain "clicked #file (right)": the first check above)
+  local RB="rightclick.html?x=block"
+  "${CLI[@]}" open "$FX/$RB" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$RB" '#plain' --right --profile "$P1" >"$L" 2>&1
+  assert_grep "click --right on a page that cancels every right click and opens nothing keeps the no-effect hint" "$L" '^clicked #plain \(right\) — no observable page effect: the app may ignore synthetic clicks — retry with --trusted'
+  "${CLI[@]}" close "$RB" --profile "$P1" >/dev/null 2>&1
   # backlog 22 and its follow-up (K5): on a hidden tab the page's own listener hears dark or light mode start, and end
   local SC="scheme.html?x=focus" os other heard
   "${CLI[@]}" open "$FX/$SC" --profile "$P1" >/dev/null 2>&1

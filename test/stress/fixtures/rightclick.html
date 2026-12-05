@@ -16,6 +16,8 @@
     window.__rc = [];
     document.getElementById('file').addEventListener('contextmenu', (e) => { e.preventDefault(); window.__rc.push('menu:' + e.isTrusted); document.getElementById('menu').hidden = false; });
     document.addEventListener('contextmenu', (e) => { if (!e.defaultPrevented) window.__rc.push('none:' + e.isTrusted); });
+    // ?x=block: a page that cancels every right click and opens nothing (review of b126374).
+    if (location.search.includes('block')) document.addEventListener('contextmenu', (e) => e.preventDefault());
   </script>
 </body>
 </html>
