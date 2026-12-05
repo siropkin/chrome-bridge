@@ -5113,6 +5113,9 @@ test('a debugger refused while a script still runs is no stuck tab: focus leaves
   assert.ok(moved.out.startsWith(moved.DEBUGGER_REFUSED + ' — the bridge moved focus out of that frame'), moved.out);
   assert.match(moved.out, /run the step again/);
   assert.equal(moved.calls[0].world, 'MAIN');
+  const other = await run({ inject: async () => [{ result: 'other' }] });
+  assert.match(other.out, /— the field is in a frame from another website, where the bridge has only real input, and Chrome refuses it while that menu shows .* wait <match> --human hands it over$/, 'no advice to use fill there: it cannot look into that frame (seen by hand)');
+  assert.doesNotMatch(other.out, /use fill/);
   const stays = await run({ inject: async () => [{ result: false }] });
   assert.match(stays.out, /it lasts while that menu is open: .*no reload needed/);
   const stuck = await run({ inject: async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension'); } });

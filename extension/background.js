@@ -367,16 +367,22 @@ async function stuckTab(err, tabId) {
       func: () => {
         const a = document.activeElement;
         if (!a || !/^i?frame$/i.test(a.tagName)) return false;
+        let other = true;
+        try { other = !a.contentDocument; } catch {}
         const b = document.body;
         const had = b.hasAttribute('tabindex');
         if (!had) b.tabIndex = -1;
         b.focus({ preventScroll: true });
         if (!had) b.removeAttribute('tabindex');
-        return true;
+        return other ? 'other' : true;
       },
     }))
-    .then((r) => !!r?.[0]?.result, () => null);
+    .then((r) => r?.[0]?.result || false, () => null);
   if (moved === null) return STUCK_TAB; // no script runs either: the tab itself is stuck
+  // Another website's frame (seen by hand in a profile with a password
+  // manager): the menu comes back with the focus, and fill or type without
+  // --trusted cannot look into that frame.
+  if (moved === 'other') return DEBUGGER_REFUSED + " — the field is in a frame from another website, where the bridge has only real input, and Chrome refuses it while that menu shows (it opens again each time the field gets the focus). The bridge moved focus out of the frame, so the tab works again. A person can type there: wait <match> --human hands it over";
   return DEBUGGER_REFUSED + (moved ? ' — the bridge moved focus out of that frame, which ends the refusal: run the step again (the page keeps what was typed). To type into a field inside the frame, use fill or type without --trusted: they need no debugger' : ' — it lasts while that menu is open: click somewhere else on the page, or wait for the menu to close, then run the step again (no reload needed)');
 }
 
