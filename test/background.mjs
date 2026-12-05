@@ -5307,6 +5307,29 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
   }
 });
 
+test('cloud: a click that opened a tab on an address off-limits to Cloud AI apps names no address and gives the tab to nobody; a public one is the link\'s as before (review L6: tabs withheld the address, the ⚠ line gave it)', async () => {
+  const off = offLimitsContext();
+  const run = async (pendingUrl, link = 'cloud') => {
+    const w = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: pendingUrl, trusted: true } }, { tabs: { 11: { id: 11, windowId: 1, active: false } } });
+    Object.assign(w.context, { cloudLink: (l) => l !== 'local', offLimitsUrl: off.offLimitsUrl, tabOffLimits: vm.runInContext('tabOffLimits', off), whyHidden: vm.runInContext('whyHidden', off) });
+    const msg = { type: 'click', target: '#link', trusted: true, _link: link };
+    await w.context.watched(7, msg, async () => { w.tabs.listener({ id: 11, openerTabId: 7, windowId: 1, pendingUrl }); return 'clicked #link (trusted)'; });
+    return { msg, owner: w.context.tabOwner.get(11), events: JSON.parse(JSON.stringify(w.events)) };
+  };
+  for (const [url, why] of [['http://192.168.1.1/admin?token=abc', 'on this computer or its local network, so Cloud AI apps'], ['https://secure.chase.com/accounts', 'a website the user blocked for Cloud AI apps, so they']]) {
+    const { msg, owner, events } = await run(url);
+    assert.deepEqual([...msg._notes], [`this opened a new tab on an address off-limits to Cloud AI apps (${why} can't read or use it): id:11, in the background, left to the person and not marked as yours`]);
+    assert.equal(owner, undefined, 'not the cloud link\'s tab');
+    assert.deepEqual(events.filter(([e]) => e === 'mark'), [], 'not marked');
+  }
+  const pub = await run('https://example.com/verify');
+  assert.match(pub.msg._notes[0], /^this opened a new tab: id:11 https:\/\/example\.com\/verify — in the background/);
+  assert.equal(pub.owner, 'cloud');
+  const local = await run('http://192.168.1.1/admin', 'local');
+  assert.match(local.msg._notes[0], /^this opened a new tab: id:11 http:\/\/192\.168\.1\.1\/admin — /, 'a local agent keeps its reach');
+  assert.equal(local.owner, 'local');
+});
+
 test('a debugger refused while a script still runs is no stuck tab: focus leaves the frame and the answer says so (backlog 6: "reload it" threw away what was typed)', async () => {
   const run = async ({ url = 'http://127.0.0.1:9336/frames.html', inject }) => {
     const calls = [];

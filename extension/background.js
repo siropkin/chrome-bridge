@@ -7015,9 +7015,17 @@ async function newTabs(tabId, msg, result, link, created, front) {
   for (const t of tabs) {
     const was = created.actives?.get(t.windowId) ?? (t.windowId === front?.windowId ? front.id : null); // the tab in front of the window it opened in
     if (was != null && t.id !== was && (await chrome.tabs.get(t.id).catch(() => null))?.active) await chrome.tabs.update(was, { active: true }).catch(() => {});
+    const url = t.pendingUrl || t.url || (await chrome.tabs.get(t.id).catch(() => null))?.pendingUrl || '';
+    // A tab a cloud link may not use (a real click opened it on a LAN or
+    // blocked address): neither its address, which tabs withholds too, nor
+    // the tab itself go to the link (review L6). It stays the person's.
+    const where = cloudLink(msg._link) && (offLimitsUrl(url) || tabOffLimits(t));
+    if (where) {
+      (msg._notes ||= []).push(`this opened a new tab on an address off-limits to Cloud AI apps (${whyHidden(where)} can't read or use it): id:${t.id}, in the background, left to the person and not marked as yours`);
+      continue;
+    }
     tabOwner.set(t.id, msg._link);
     markTab(t.id).catch(() => {});
-    const url = t.pendingUrl || t.url || (await chrome.tabs.get(t.id).catch(() => null))?.pendingUrl || '';
     (msg._notes ||= []).push(`${t.opened ? 'the link opens a new tab, which Chrome blocks for a synthetic click, so the bridge opened it' : 'this opened a new tab'}: id:${t.id} ${url} — in the background (the tab that was in front still is), marked as yours: close id:${t.id} when done`);
   }
   if (tabs.some((t) => t.opened) && typeof result === 'string') result = result.replace(NO_EFFECT, '');
