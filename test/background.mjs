@@ -2155,6 +2155,24 @@ test('console\'s first call shows the warnings and logs the tap kept before it, 
   assert.equal(vm.runInContext(consoleSrc(false), page).split('\n').at(-1), 'warn later', 'the note comes with the first call only');
 });
 
+test('the console tap writes a logged object as about 300 characters at most, without running its getters or toJSON, and reads a big array no further than that (review L4: JSON.stringify of every logged object on every driven page)', () => {
+  const page = vm.createContext({ console: { error() {}, warn() {}, info() {}, log() {} }, addEventListener: () => {} });
+  page.window = page;
+  vm.runInContext(errorTapSource, page);
+  page.pageErrorTap(false);
+  const ran = [];
+  vm.runInContext('globalThis.state = { user: { name: "Ann", tags: ["a", 1, null, undefined] }, get total() { ran.push("getter"); return 1; }, toJSON() { ran.push("toJSON"); return {}; } }; state.self = state;', Object.assign(page, { ran }));
+  let reads = 0;
+  page.big = new Proxy(Array.from({ length: 100000 }, (_, i) => i), { get(t, k) { reads++; return t[k]; }, getOwnPropertyDescriptor(t, k) { reads++; return Reflect.getOwnPropertyDescriptor(t, k); } });
+  vm.runInContext('console.log("state", state); console.log(big); console.info(new Date(0), "x".repeat(400))', page);
+  const [state, big, date] = vm.runInContext('__bridgeErrs.all', page);
+  assert.equal(state, 'log state {"user":{"name":"Ann","tags":["a",1,null,undefined]},"total":(getter),"toJSON":function,"self":[Circular]}');
+  assert.deepEqual(ran, [], 'no getter and no toJSON of the page ran');
+  assert.ok(big.length <= 300 && big.startsWith('log [0,1,2,'), big);
+  assert.ok(reads < 200, `a 100,000-item array is read only as far as the text goes (${reads} reads)`);
+  assert.ok(date.startsWith('info "1970-01-01T00:00:00.000Z" xxx') && date.length === 300, 'a date as JSON gave it, and the line still ends at 300');
+});
+
 const waitJsSrc = vm.runInNewContext(source.slice(source.indexOf('const waitJsSrc ='), source.indexOf('// Post-action settle')) + '; waitJsSrc');
 
 function waitPage() {

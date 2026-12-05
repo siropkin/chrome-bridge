@@ -4856,13 +4856,48 @@ function pageErrorTap(drain) {
     // first call — it printed only the errors from before it, and an agent
     // told the person "there were no warnings" (backlog 1, 2026-12-04).
     s = window.__bridgeErrs = { n: 0, seen: 0, ring: [], all: [] };
+    // An argument as JSON-like text that stops after about 300 characters and
+    // reads own data properties only: no getter or toJSON of the page runs.
+    // JSON.stringify of every logged object, on every driven page, cost a
+    // whole walk of big state objects and ran the page's own code (review L4).
+    // ponytail: Object.keys still lists all of an object's own keys (a Proxy's
+    // ownKeys trap runs); an array is read by index, as far as the text goes.
     const fmt = (a) => {
+      if (typeof a === 'string') return a;
+      if (a instanceof Error) return String(a);
+      let out = '';
+      const seen = [];
+      const walk = (v) => {
+        if (typeof v === 'string') return void (out += JSON.stringify(v.slice(0, 300)));
+        if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return void (out += String(v));
+        if (typeof v === 'function') return void (out += 'function');
+        if (seen.includes(v)) return void (out += '[Circular]');
+        if (v instanceof Date) return void (out += Number.isNaN(Date.prototype.getTime.call(v)) ? 'Invalid Date' : JSON.stringify(Date.prototype.toISOString.call(v)));
+        if (typeof Node === 'function' && v instanceof Node) return void (out += '<' + String(v.nodeName).toLowerCase() + '>');
+        seen.push(v);
+        const arr = Array.isArray(v);
+        const keys = arr ? null : Object.keys(v);
+        const n = arr ? Object.getOwnPropertyDescriptor(v, 'length').value : keys.length;
+        out += arr ? '[' : '{';
+        for (let i = 0; i < n && out.length < 300; i++) {
+          const k = arr ? String(i) : keys[i];
+          const d = Object.getOwnPropertyDescriptor(v, k);
+          out += (i ? ',' : '') + (arr ? '' : JSON.stringify(k) + ':');
+          if (!d) out += 'null';
+          else if ('value' in d) walk(d.value);
+          else out += '(getter)';
+        }
+        out += out.length < 300 ? (arr ? ']' : '}') : '…';
+        seen.pop();
+      };
       try {
-        return typeof a === 'string' ? a : a instanceof Error ? String(a) : JSON.stringify(a);
+        walk(a);
       } catch {
-        return String(a);
+        return '(' + typeof a + ')';
       }
+      return out;
     };
+    s.fmt = fmt; // console's own hook (consoleSrc) writes its lines with it too
     const line = (kind, args) => (kind + ' ' + args.map(fmt).join(' ')).replace(/\s+/g, ' ').slice(0, 300);
     const keep = (l) => {
       s.all.push(l);
@@ -4922,7 +4957,8 @@ const consoleSrc = (clear) => `(() => {
     const buf = (window.__bridgeLog = []);
     const e = window.__bridgeErrs;
     if (e && Array.isArray(e.all || e.ring)) for (const l of e.all || e.ring) buf.push(String(l));
-    const fmt = (a) => { try { return typeof a === 'string' ? a : JSON.stringify(a); } catch { return String(a); } };
+    // The error tap's bounded writer (pageErrorTap): no getter or toJSON of the page runs.
+    const fmt = (a) => { const t = window.__bridgeErrs; return t && typeof t.fmt === 'function' ? t.fmt(a) : typeof a === 'string' ? a : '(' + typeof a + ')'; };
     const push = (kind, args) => { buf.push(kind + ' ' + Array.from(args).map(fmt).join(' ').slice(0, 300)); if (buf.length > 300) buf.shift(); };
     for (const k of ['error', 'warn', 'info', 'log']) {
       const orig = console[k];
