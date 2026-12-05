@@ -1408,7 +1408,9 @@ try {
     // acts can never ride that pass: each cross-link read is a readOnly
     // browser command in the registry and never MUTATING.
     const crossReads = [...bg.slice(bg.indexOf('const CROSS_LINK_READS'), bg.indexOf(']);', bg.indexOf('const CROSS_LINK_READS'))).matchAll(/'(\w+)'/g)].map((m) => m[1]);
-    const crossNotRead = crossReads.filter((t) => { const e = registry.find((r) => r.name === t); return !e || !e.readOnly || e.scope !== 'browser' || mutating.includes(t); });
+    // perf is the one that is not readOnly: its --load reloads the page, and only that is refused from another link.
+    const perfLoadRefused = bg.includes("(CROSS_LINK_READS.has(msg.type) && !(msg.type === 'perf' && msg.load))");
+    const crossNotRead = crossReads.filter((t) => { const e = registry.find((r) => r.name === t); return !e || (!e.readOnly && !(t === 'perf' && perfLoadRefused)) || e.scope !== 'browser' || mutating.includes(t); });
     assert(crossReads.length >= 5 && crossNotRead.length === 0, 'drift: CROSS_LINK_READS (another link\'s tab) holds only readOnly browser commands, never MUTATING', `not a pure read: ${crossNotRead}`);
     // Caller JavaScript reaches the page on exactly two paths — eval's code and
     // wait --js. Both must carry pageCode (policy treats them alike) and never

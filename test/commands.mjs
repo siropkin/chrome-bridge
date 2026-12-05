@@ -417,6 +417,13 @@ test('MCP tools: readOnlyHint only on tools that cannot change the page; every t
   assert.deepEqual(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name), ['chrome_tabs', 'chrome_snap', 'chrome_text', 'chrome_shot', 'chrome_measure', 'chrome_wait', 'chrome_release']);
 });
 
+test('perf is not readOnly: perf --load reloads the page, so no AI app may skip its prompt for it, and the settings page says it can reload (Part 3 review; the owner\'s decision, 2026-12-05)', () => {
+  const perf = C.lookup('perf');
+  assert.equal(perf.readOnly, false);
+  assert.equal(perf.title, 'Check how hard a page works your computer (can reload it)');
+  assert.ok(!C.TOOLS.some((t) => t.command === 'perf' && t.annotations.readOnlyHint), 'no typed tool for it claims readOnlyHint');
+});
+
 test('MCP tools: typed arguments build argv that the real grammar parses', async () => {
   const io = { resolveFile: async (f) => ({ token: f }) };
   const cases = [

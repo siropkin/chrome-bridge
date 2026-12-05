@@ -69,7 +69,7 @@
     shot: 'Take screenshots',
     net: 'Record what a page sends and receives',
     fetch: 'Send requests from a page, signed in as you',
-    perf: 'Check how hard a page works your computer',
+    perf: 'Check how hard a page works your computer (can reload it)',
     measure: 'Measure sizes and positions on a page',
     console: "Read a page's hidden log and error messages",
     grid: 'Draw guide lines over a page',
@@ -124,7 +124,7 @@
     entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
     entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]', { readOnly: true, diskBound: '--har' }),
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
-    entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]', RO),
+    entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]'), // not readOnly: --load reloads the page (the owner's decision, 2026-12-05)
     entry('measure', 'Observe', B, 'measure <match> <css|@ref>', RO),
     entry('console', 'Observe', B, 'console <match> [--clear] [--ask [question]]', RO),
     entry('grid', 'Observe', B, 'grid <match>'),

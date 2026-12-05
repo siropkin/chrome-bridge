@@ -7522,7 +7522,8 @@ function askRefusal(q, answer) {
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
 const MUTATING = new Set(['click', 'fill', 'clear', 'select', 'paste', 'type', 'press', 'upload', 'eval', 'hover', 'scroll', 'grid', 'emulate', 'resize', 'drag', 'dialog', 'fetch']);
 // What a link may run on a tab ANOTHER link drives: pure reads (selftest:
-// readOnly in the commands.js registry, never MUTATING). Everything else —
+// readOnly in the commands.js registry, never MUTATING; perf is not readOnly
+// for its --load, which assertLinkMayDrive refuses here). Everything else —
 // actions, nav/close, page code, waits, note, mark/release — belongs to the
 // owner.
 const CROSS_LINK_READS = new Set(['snap', 'shot', 'measure', 'console', 'ask', 'perf', 'net']);

@@ -3167,6 +3167,7 @@ test('ownership: another link may only read a driven tab — every other command
   for (const type of ['snap', 'shot', 'measure', 'console', 'ask', 'perf', 'net']) {
     assert.equal((await context.findTab({ type, urlMatch: 'a.test', _link: 'local' })).id, 7, type);
   }
+  await assert.rejects(context.findTab({ type: 'perf', load: true, urlMatch: 'a.test', _link: 'local' }), /driven through the cloud link/, 'perf --load reloads the page: not a read');
   assert.equal(context.tabOwner.get(7), 'cloud', 'a read never moves ownership');
   assert.deepEqual(marked, [], 'a read on a driven tab never re-marks it');
   // The owner drives as before.
@@ -3702,7 +3703,7 @@ test('cloud hello: the registry lists every browser command in people\'s words, 
   const label = Object.fromEntries(registry.map((e) => [e.name, e.title]));
   assert.deepEqual(
     ['console', 'perf', 'grid', 'net', 'eval', 'doctor', 'mark'].map((n) => label[n]),
-    ["Read a page's hidden log and error messages", 'Check how hard a page works your computer', 'Draw guide lines over a page', 'Record what a page sends and receives', 'Run a program the AI wrote inside a page', 'Check tabs for AI marks left behind', 'Use a tab again after you took it back'],
+    ["Read a page's hidden log and error messages", 'Check how hard a page works your computer (can reload it)', 'Draw guide lines over a page', 'Record what a page sends and receives', 'Run a program the AI wrote inside a page', 'Check tabs for AI marks left behind', 'Use a tab again after you took it back'],
   );
   assert.equal(label.fetch, 'Send requests from a page, signed in as you');
   for (const e of registry) assert.ok(!/\b(console|CPU|network|grid|markers?)\b/i.test(e.title), `${e.name}: no developer's word (${e.title})`);
