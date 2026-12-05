@@ -390,10 +390,12 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     (call it again for a second question; it lapses after
                                     60 s), and on a hidden tab
                                     focus emulation stays on until then, or Chrome answers
-                                    "no" by itself. A question that opens with no answer
-                                    given ends that step early ("waits for an answer"):
-                                    answer it then. One that wedged a tab before any of
-                                    this: nav <match> <url> drops it
+                                    "no" by itself. During a debugger session (an
+                                    emulation, a net capture, a --trusted step, a kept
+                                    answer) a question that opens with no answer given
+                                    ends that step early ("waits for an answer"): answer
+                                    it then. One that wedged a tab before any of this:
+                                    nav <match> <url> drops it
   fill <match> <@ref|css> <value> [--diff]   set input value (React-safe; on a native <select>
                                     matches option value or label — error lists the options on a miss);
                                     a value starting with '--' goes after a bare '--' separator:
