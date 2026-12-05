@@ -106,7 +106,7 @@ New errors come to you without asking: every command on a driven tab prints `⚠
 
 ## A job longer than one command
 
-One command gets 70 seconds (a `wait` at most 60; only `wait --human` and a long `type` get more). Past that the answer is `extension timeout after dispatch …`. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
+One command gets 70 seconds (a `wait` at most 60; only `wait --human` and a long `type` get more). Past that the answer is `extension timeout after dispatch …`. A script that holds the page without a break (a synchronous loop) ends sooner, after about 8 s, with `the page has run no script for …` (the same words as a page behind a pop-up question): give it `await`s. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
 
 ```bash
 node <repo>/cli.mjs eval <match> - <<'JS'
