@@ -5116,6 +5116,12 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
   assert.deepEqual(JSON.parse(JSON.stringify(real.events)), [['update', 5, { active: true }], ['mark', 11]], 'the tab that was in front (5) is in front again; nothing else is opened');
   assert.match(msg2._notes[0], /^this opened a new tab: id:11 http:\/\/x\.test\/verify — in the background/);
   assert.equal(real.tabs.listener, null, 'the listener goes with the step');
+  // A real click on a target=_blank link: Chrome gives the tab no opener; it is claimed by the address the page said it opened (seen by hand).
+  const noOpener = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'http://x.test/verify', trusted: true } }, { tabs: { 13: { id: 13, windowId: 1, active: true } } });
+  const msg4 = { type: 'click', target: '#link', trusted: true, _link: 'local' };
+  await noOpener.context.watched(7, msg4, async () => { noOpener.tabs.listener({ id: 14, windowId: 1, pendingUrl: 'http://other.test/' }); noOpener.tabs.listener({ id: 13, windowId: 1, pendingUrl: 'http://x.test/verify' }); return 'clicked #link (trusted)'; });
+  assert.deepEqual(JSON.parse(JSON.stringify(noOpener.events)), [['update', 5, { active: true }], ['mark', 13]], 'the tab at the link\'s address goes behind; the person\'s own new tab (14) is not touched');
+  assert.match(msg4._notes[0], /^this opened a new tab: id:13 http:\/\/x\.test\/verify/);
   // The page's watch gave no answer (it missed its time on a real click): the tab it opened is still put behind (seen by hand).
   for (const miss of ['on', 'seen']) {
     const quiet = watchedWorker(null, { tabs: { 12: { id: 12, windowId: 1, active: true } } });

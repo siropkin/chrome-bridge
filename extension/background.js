@@ -6789,7 +6789,10 @@ async function watched(tabId, msg, run) {
   const opens = msg.type === 'click' || msg.type === 'press';
   const created = [];
   let front = null;
-  const onCreated = (t) => { if (t.openerTabId === tabId) created.push(t); };
+  // A real click on a target=_blank link opens its tab with no opener (the
+  // default since such links open without one; seen by hand): kept apart,
+  // and claimed in newTabs only by the address the page said it opened.
+  const onCreated = (t) => { if (t.openerTabId === tabId) created.push(t); else if (t.windowId === front?.windowId) (created.unclaimed ||= []).push(t); };
   if (opens) {
     const t = await chrome.tabs.get(tabId).catch(() => null);
     front = t && { windowId: t.windowId, index: t.index, id: (await chrome.tabs.query({ active: true, windowId: t.windowId }).catch(() => []))[0]?.id };
@@ -6871,8 +6874,9 @@ function withSnap(tabId, fn) {
 async function newTabs(tabId, msg, result, link, created, front) {
   if (link && !/^https?:\/\//i.test(String(link.href))) link = null; // the page reported it: a web address only
   // A site whose pop-ups the person allowed opens it for a synthetic click too: wait for that one first.
-  if (link && !created.length) for (let i = 0; i < (link.trusted ? 14 : 6) && !created.length; i++) await new Promise((r) => setTimeout(r, 50));
-  const tabs = [...created];
+  const byLink = () => (created.unclaimed || []).filter((t) => (t.pendingUrl || t.url) === link.href);
+  if (link && !created.length) for (let i = 0; i < (link.trusted ? 14 : 6) && !created.length && !byLink().length; i++) await new Promise((r) => setTimeout(r, 50));
+  const tabs = created.length || !link ? [...created] : byLink();
   if (link && !tabs.length && !link.trusted) {
     if (cloudLink(msg._link) && offLimitsUrl(link.href)) {
       (msg._notes ||= []).push('the link opens a new tab, which Chrome blocks for a synthetic click, and its address is off-limits to Cloud AI apps, so it was not opened');
