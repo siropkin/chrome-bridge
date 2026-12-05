@@ -6789,13 +6789,16 @@ async function watched(tabId, msg, run) {
   const opens = msg.type === 'click' || msg.type === 'press';
   const created = [];
   let front = null;
-  // A real click on a target=_blank link opens its tab with no opener (the
-  // default since such links open without one; seen by hand): kept apart,
-  // and claimed in newTabs only by the address the page said it opened.
-  const onCreated = (t) => { if (t.openerTabId === tabId) created.push(t); else if (t.windowId === front?.windowId) (created.unclaimed ||= []).push(t); };
+  // A real click on a target=_blank link opens its tab with no opener, and
+  // its onCreated did not reach the step (seen by hand, logged): the tabs
+  // before the step are kept, and newTabs finds a new one by its address.
+  const onCreated = (t) => { if (t.openerTabId === tabId) created.push(t); };
   if (opens) {
     const t = await chrome.tabs.get(tabId).catch(() => null);
-    front = t && { windowId: t.windowId, index: t.index, id: (await chrome.tabs.query({ active: true, windowId: t.windowId }).catch(() => []))[0]?.id };
+    const all = await chrome.tabs.query({}).catch(() => []);
+    created.before = new Set(all.map((x) => x.id));
+    created.actives = new Map(all.filter((x) => x.active).map((x) => [x.windowId, x.id]));
+    front = t && { windowId: t.windowId, index: t.index, id: created.actives.get(t.windowId) };
     chrome.tabs.onCreated.addListener(onCreated);
   }
   const step = { read: false };
@@ -6828,10 +6831,11 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   // the step is taken as the step's (a real click's target=_blank tab has no
   // opener). ponytail: a tab the person opened there in those same moments
   // would be taken too; the page's word (newTab) is the exact path.
+  const sameWindow = async () => (await freshTabs(created)).filter((t) => t.windowId === front.windowId);
   const tabsOnly = async () => {
     if (!front) return result;
-    if (!created.length && !created.unclaimed?.length) await new Promise((r) => setTimeout(r, 150));
-    const tabs = created.length ? created : created.unclaimed || [];
+    if (!created.length) await new Promise((r) => setTimeout(r, 150));
+    const tabs = created.length ? created : await sameWindow();
     return tabs.length ? await newTabs(tabId, msg, result, null, tabs, front) : result;
   };
   if (!on) logLine(`watch ${tabId}: the page's watch did not start within 300 ms`);
@@ -6841,7 +6845,7 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   // capture) 3 s was too short, and the old "retry" came back (seen by hand).
   // A tab the step opened took the front: the page's renderer went to the
   // background, and 300 ms was too short for it to answer (seen by hand).
-  const opened = created.length || created.unclaimed?.length;
+  const opened = created.length || (front && (await freshTabs(created)).length);
   const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 5000 : opened ? 2000 : 300);
   if (!seen && opened) logLine(`watch ${tabId}: no answer from the page after a step that opened ${opened} tab(s), ${created.length} by this tab`);
   if (!seen) return await tabsOnly();
@@ -6855,7 +6859,7 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   }
   if (seen.copy.length && !seen.copy.includes('ok')) (msg._notes ||= []).push(`the page tried to copy to the clipboard and Chrome refused it (${seen.copy[0]}): ${msg.trusted ? 'it needs the page in front and focused' : 'a synthetic click is not a person\'s gesture — run this step with --trusted'}`);
   // The page named no link (a real click it did not see as one): an opener-less tab of the step is still the step's.
-  if (!seen.newTab && !created.length && created.unclaimed?.length) created.push(...created.unclaimed);
+  if (!seen.newTab && !created.length && front) created.push(...(await sameWindow()));
   if (front && (seen.newTab || created.length)) logLine(`watch ${tabId}: link ${seen.newTab ? 'named' : 'not named'}, ${created.length} new tab(s)`);
   if (seen.newTab || created.length) result = await newTabs(tabId, msg, result, seen.newTab, created, front);
   if (noEffect && seen.reqs) {
@@ -6884,12 +6888,14 @@ function withSnap(tabId, fn) {
 // that Chrome kept from opening (a synthetic click is not a person's gesture)
 // is opened in the background instead (backlog 4: the agent read "clicked"
 // and no tab came).
+// Tabs that were not there before the step (created.before), at one address or any.
+const freshTabs = async (created, href) => (created.before ? (await chrome.tabs.query({}).catch(() => [])).filter((t) => !created.before.has(t.id) && (!href || (t.pendingUrl || t.url) === href)) : []);
 async function newTabs(tabId, msg, result, link, created, front) {
   if (link && !/^https?:\/\//i.test(String(link.href))) link = null; // the page reported it: a web address only
   // A site whose pop-ups the person allowed opens it for a synthetic click too: wait for that one first.
-  const byLink = () => (created.unclaimed || []).filter((t) => (t.pendingUrl || t.url) === link.href);
-  if (link && !created.length) for (let i = 0; i < (link.trusted ? 14 : 6) && !created.length && !byLink().length; i++) await new Promise((r) => setTimeout(r, 50));
-  const tabs = created.length || !link ? [...created] : byLink();
+  let byLink = [];
+  if (link && !created.length) for (let i = 0; i < (link.trusted ? 14 : 6) && !created.length && !(byLink = await freshTabs(created, link.href)).length; i++) await new Promise((r) => setTimeout(r, 50));
+  const tabs = created.length || !link ? [...created] : byLink;
   if (link && !tabs.length && !link.trusted) {
     if (cloudLink(msg._link) && offLimitsUrl(link.href)) {
       (msg._notes ||= []).push('the link opens a new tab, which Chrome blocks for a synthetic click, and its address is off-limits to Cloud AI apps, so it was not opened');
@@ -6899,7 +6905,8 @@ async function newTabs(tabId, msg, result, link, created, front) {
     if (t) tabs.push({ ...t, opened: true });
   }
   for (const t of tabs) {
-    if (front?.id != null && t.windowId === front.windowId && t.id !== front.id && (await chrome.tabs.get(t.id).catch(() => null))?.active) await chrome.tabs.update(front.id, { active: true }).catch(() => {});
+    const was = created.actives?.get(t.windowId) ?? (t.windowId === front?.windowId ? front.id : null); // the tab in front of the window it opened in
+    if (was != null && t.id !== was && (await chrome.tabs.get(t.id).catch(() => null))?.active) await chrome.tabs.update(was, { active: true }).catch(() => {});
     tabOwner.set(t.id, msg._link);
     markTab(t.id).catch(() => {});
     const url = t.pendingUrl || t.url || (await chrome.tabs.get(t.id).catch(() => null))?.pendingUrl || '';

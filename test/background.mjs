@@ -5027,7 +5027,7 @@ function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
     tabOwner: new Map(), markTab: async (id) => { events.push(['mark', id]); }, cloudLink: () => false, offLimitsUrl: () => null, logLine: () => {},
     chrome: { tabs: {
       get: async (id) => tabs[id] || { id, windowId: 1, index: 3, active: false },
-      query: async () => [{ id: 5 }],
+      query: async (q = {}) => (q.active ? [{ id: 5, windowId: 1, active: true }] : [{ id: 5, windowId: 1, active: true }, ...(tabs.all || [])]),
       onCreated: { addListener: (fn) => { tabs.listener = fn; }, removeListener: () => { tabs.listener = null; } },
       create: async (o) => { events.push(['create', o]); return { id: 9, windowId: 1, pendingUrl: o.url }; },
       update: async (id, o) => { events.push(['update', id, o]); },
@@ -5038,7 +5038,7 @@ function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
     endDialogAhead: async (id) => { events.push(['endAhead', id]); },
     injectMain: async (_tabId, func, args) => { calls.push(args || []); if (!args) return [{ result: hidden ? 'hidden' : 'visible' }]; return [{ result: args[0] ? null : seen }]; },
   });
-  vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('async function newTabs('), source.indexOf('async function actAndVerify(')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
+  vm.runInContext(source.slice(source.indexOf('const bounded = '), source.indexOf('const snapQ = new Map();')) + source.slice(source.indexOf('// Tabs that were not there before the step'), source.indexOf('async function actAndVerify(')) + source.slice(source.indexOf('const quoteQ = '), source.indexOf('chrome.debugger.onEvent.addListener((src, method, params) => {\n  const tabId')) + source.slice(source.indexOf('const DIALOG_NEXT = '), source.indexOf('async function cmdDialog(')), context);
   return { context, calls, events, tabs };
 }
 
@@ -5119,7 +5119,8 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
   // A real click on a target=_blank link: Chrome gives the tab no opener; it is claimed by the address the page said it opened (seen by hand).
   const noOpener = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'http://x.test/verify', trusted: true } }, { tabs: { 13: { id: 13, windowId: 1, active: true } } });
   const msg4 = { type: 'click', target: '#link', trusted: true, _link: 'local' };
-  await noOpener.context.watched(7, msg4, async () => { noOpener.tabs.listener({ id: 14, windowId: 1, pendingUrl: 'http://other.test/' }); noOpener.tabs.listener({ id: 13, windowId: 1, pendingUrl: 'http://x.test/verify' }); return 'clicked #link (trusted)'; });
+  // No onCreated reaches the step for it (seen by hand, logged): the tab is only in Chrome's list.
+  await noOpener.context.watched(7, msg4, async () => { noOpener.tabs.all = [{ id: 14, windowId: 1, pendingUrl: 'http://other.test/' }, { id: 13, windowId: 1, pendingUrl: 'http://x.test/verify' }]; return 'clicked #link (trusted)'; });
   assert.deepEqual(JSON.parse(JSON.stringify(noOpener.events)), [['update', 5, { active: true }], ['mark', 13]], 'the tab at the link\'s address goes behind; the person\'s own new tab (14) is not touched');
   assert.match(msg4._notes[0], /^this opened a new tab: id:13 http:\/\/x\.test\/verify/);
   // The page's watch gave no answer (it missed its time on a real click): the tab it opened is still put behind (seen by hand).
@@ -5128,7 +5129,7 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
     const read = quiet.context.injectMain;
     quiet.context.injectMain = async (tabId, func, args) => { if (args && (miss === 'on' ? args[0] : !args[0])) throw new Error('no answer'); return read(tabId, func, args); };
     const msg3 = { type: 'click', target: '#link', trusted: true, _link: 'local' };
-    await quiet.context.watched(7, msg3, async () => { quiet.tabs.listener({ id: 12, ...(miss === 'on' ? {} : { openerTabId: 7 }), windowId: 1, pendingUrl: 'http://x.test/verify' }); return 'clicked #link (trusted)'; });
+    await quiet.context.watched(7, msg3, async () => { const t = { id: 12, windowId: 1, pendingUrl: 'http://x.test/verify' }; if (miss === 'on') quiet.tabs.all = [t]; else quiet.tabs.listener({ ...t, openerTabId: 7 }); return 'clicked #link (trusted)'; });
     assert.deepEqual(JSON.parse(JSON.stringify(quiet.events)).slice(0, 2), [['update', 5, { active: true }], ['mark', 12]], `no answer at ${miss}: the tab that was in front is in front again`);
     assert.match(msg3._notes[0], /^this opened a new tab: id:12 /);
   }
