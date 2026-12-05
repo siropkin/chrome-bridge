@@ -6159,20 +6159,26 @@ const scrollUntilSrc = (what, until) => `(async () => {
   let name = page ? scrollerName(box) : what;
   const t0 = Date.now();
   let rounds = 0, still = 0, nb;
+  // A page sees its list's end come into view only on a drawn frame: where
+  // few are drawn (a background tab on Linux, 1 to 4 a second) the end left
+  // the view and came back between two of them, and nothing loaded. Each wait
+  // ends at the next frame, or at its time when no frame comes.
+  const frame = (ms) => new Promise((r) => { setTimeout(r, ms); if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => r()); });
   while (!text().includes(until)) {
     if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + rounds + ' scrolls of ' + name + ' in 20 s, and it was still growing — run the same command again to go on');
     const h0 = box.scrollHeight, y0 = box.scrollTop, view = box.clientHeight || innerHeight;
     box.scrollTo({ top: y0 + Math.round(view * 0.85), behavior: 'instant' });
     rounds++;
-    if (box.scrollTop > y0 + 1 && box.scrollTop + view < box.scrollHeight - 2) { await new Promise((r) => setTimeout(r, 100)); continue; }
+    if (box.scrollTop > y0 + 1 && box.scrollTop + view < box.scrollHeight - 2) { await frame(100); continue; }
     const grew = await new Promise((done) => {
       const t1 = Date.now();
-      const tick = () => (box.scrollHeight > h0 || text().includes(until) ? done(true) : Date.now() - t1 > 1500 ? done(false) : setTimeout(tick, 100));
+      const tick = () => (box.scrollHeight > h0 || text().includes(until) ? done(true) : Date.now() - t1 > 1500 ? done(false) : frame(100).then(tick));
       tick();
     });
-    if (grew) still = 0;
+    if (grew) { still = 0; await frame(1000); }
     else if (page && (nb = mainScroller()) !== box) { box = nb; name = scrollerName(box); still = 0; }
-    else if (++still >= 2) throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
+    else if (++still < 2) { box.scrollTo({ top: Math.max(0, box.scrollTop - view), behavior: 'instant' }); await frame(1000); }
+    else throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
   }
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = walk.nextNode(); n; n = walk.nextNode())

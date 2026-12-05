@@ -5555,6 +5555,23 @@ test('scroll down --until: when the window does not grow, the scroller is picked
   assert.match(await page.go, /^scrolled <div#list> \d+ times until "Item 437" showed/);
 });
 
+test('scroll --until waits for drawn frames: a list that loads when its end comes into view, on a page that draws only when asked, gets to the row (backlog 14, CI on Linux: #list stopped growing after 6 scrolls)', async () => {
+  const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
+  vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);
+  // 30 px rows in a 300 px box. As an IntersectionObserver does, the page loads 30 more only at a drawn frame
+  // where the end is in view and was not at the frame before; frames come only from requestAnimationFrame.
+  let rows = 30, top = 0, wasIn = false;
+  const box = { clientHeight: 300, get scrollHeight() { return rows * 30; }, get scrollTop() { return top; }, scrollTo({ top: t }) { top = Math.max(0, Math.min(t, rows * 30 - 300)); } };
+  const draw = () => { const inView = top + 300 >= rows * 30 - 2; if (inView && !wasIn) setImmediate(() => { rows += 30; }); wasIn = inView; };
+  const page = vm.createContext({
+    innerHeight: 300, setTimeout: (fn) => setImmediate(fn), requestAnimationFrame: (fn) => setImmediate(() => { draw(); fn(); }), Date, NodeFilter: { SHOW_TEXT: 4 },
+    mustQuery: () => box, scrollerName: () => '#list',
+    document: { getElementById: () => null, get body() { return { innerText: Array.from({ length: rows }, (_, i) => 'Item ' + (i + 1)).join('\n') }; }, createTreeWalker: () => ({ nextNode: () => null }) },
+  });
+  const said = await vm.runInContext(worker.scrollUntilSrc('#list', 'Item 437'), page);
+  assert.match(said, /^scrolled #list \d+ times until "Item 437" showed/);
+});
+
 test('click --at x,y --trusted: the real click goes to that point, after the off-limits frame check, and the answer names what is there (backlog 20)', async () => {
   const h = cdpActionHarness({ pause: 'never' });
   const sent = [];
