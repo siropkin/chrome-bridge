@@ -3288,9 +3288,18 @@ function askBody(c, tabId, requestId, r) {
 // What a request sent, as text: CDP's Request.postData is a STRING (the HAR
 // read .text of it, and every POST came out empty — backlog 7); a large or
 // binary one comes only as postDataEntries, or not at all (hasPostData).
+// The bytes are UTF-8 text: atob alone gave one character per byte, and every
+// Cyrillic letter, accent and emoji came out garbled (review L7). The entries
+// are joined as bytes first: one character can sit across two of them.
+const bytesOf = (b64) => { try { return Uint8Array.from(atob(b64 || ''), (c) => c.charCodeAt(0)); } catch { return new Uint8Array(0); } };
+const utf8 = (...parts) => {
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => (all.set(p, at), at + p.length), 0);
+  return new TextDecoder().decode(all);
+};
 const sentText = (req) =>
   req?.postData != null ? String(req.postData) :
-  req?.postDataEntries?.length ? req.postDataEntries.map((e) => { try { return atob(e.bytes || ''); } catch { return ''; } }).join('') :
+  req?.postDataEntries?.length ? utf8(...req.postDataEntries.map((e) => bytesOf(e.bytes))) :
   null;
 const headerOf = (hdrs, name) => Object.entries(hdrs || {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
@@ -3340,7 +3349,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
       for (const [id, r] of c)
         if (!publicOnly && r.req?.hasPostData && sentText(r.req) == null && (har || (bodyFilter && r.url.includes(bodyFilter)))) {
           const p = await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Network.getRequestPostData', { requestId: id }), c.dead]).catch(() => null);
-          if (p?.postData != null) r.req = { ...r.req, postData: p.postData };
+          if (p?.postData != null) r.req = { ...r.req, postData: p.base64Encoded ? utf8(bytesOf(p.postData)) : p.postData };
         }
       // Await body fetches while still attached — they fail after detach.
       // (Skipped after a detach: those callbacks may never fire.)

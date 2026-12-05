@@ -546,17 +546,17 @@ test('cloud policy (D3): arm/policy sets the rules, the blocked websites and the
   assert.equal(context.blockedSite('www.chase.com'), null, 'a malformed list blocks nothing (the hub sends the whole policy every time)');
 });
 
-function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] } = {}) {
+function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], postData = {} } = {}) {
   const netSource = source.slice(source.indexOf('// --- Network capture (CDP)'), source.indexOf('// --- Page-side scripts'));
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   let listener;
   const bodies = [];
   const sent = [];
   const context = vm.createContext({
-    URL, setTimeout, emulatedNet: new Map(),
+    URL, setTimeout, emulatedNet: new Map(), atob, TextDecoder,
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
-      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
+      debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return postData[params.requestId] || { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
       tabs: { get: async () => ({ id: 7, url: tabUrl }) },
       runtime: { getManifest: () => ({ version: 'test' }) },
     },
@@ -5528,6 +5528,19 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   const cloud = JSON.parse(JSON.stringify((await netHarness().capture(true, play, 'api')).har.log.entries[0]));
   assert.deepEqual([cloud.request.cookies, cloud.response.cookies, cloud.request.postData], [[], [], undefined], 'no cookies and no sent body ride a cloud HAR');
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
+});
+
+test('net: what a page sent is read as UTF-8, from postDataEntries split mid-character and from a getRequestPostData answer that comes as base64 (review L7: Cyrillic, emoji and accents came out garbled)', async () => {
+  const text = '{"name":"Иван 😀 café"}';
+  const bytes = Buffer.from(text);
+  const play = (_request, send) => {
+    send('Network.requestWillBeSent', { requestId: 'e1', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/a', method: 'POST', headers: {}, hasPostData: true, postDataEntries: [{ bytes: bytes.subarray(0, 12).toString('base64') }, { bytes: bytes.subarray(12).toString('base64') }] }, initiator: { type: 'other' } });
+    send('Network.requestWillBeSent', { requestId: 'b1', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/b', method: 'POST', headers: {}, hasPostData: true }, initiator: { type: 'other' } });
+  };
+  const out = await netHarness({ postData: { b1: { postData: bytes.toString('base64'), base64Encoded: true } } }).capture(false, play, 'api');
+  const [a, b] = JSON.parse(JSON.stringify(out.har.log.entries));
+  assert.deepEqual([a.request.postData.text, b.request.postData.text], [text, text]);
+  assert.equal(out.lines.match(/↳ sent: .*/g).join('\n'), `↳ sent: ${text}\n↳ sent: ${text}`);
 });
 
 test('a selector that names a web component and then a field inside its open shadow root finds the field, through nested roots too; a miss on such a page names the @ref (backlog 10: "element not found" for a field snap listed)', () => {
