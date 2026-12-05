@@ -665,20 +665,25 @@ s_focus() {
   rc=$("${CLI[@]}" eval "$RC" 'window.__rc.join(" ")' --profile "$P1" 2>/dev/null)
   [ "$rc" = "menu:false menu:true none:true" ] && ok "the page got each right click untouched, the real ones as real" || bad "right clicks as the page got them: ${rc:-nothing} (want: menu:false menu:true none:true)"
   "${CLI[@]}" close "$RC" --profile "$P1" >/dev/null 2>&1
-  # backlog 28 and 20: a field in a closed component, and a point of a canvas
-  local CL="closed.html?x=focus"
+  # backlog 20: a point of a canvas
+  local CL="canvas.html?x=focus"
   "${CLI[@]}" open "$FX/$CL" --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" snap "$CL" --profile "$P1" >"$L" 2>&1
-  assert_grep "snap lists the field inside a closed component" "$L" 'textbox "Hint" @e[0-9]+'
-  hint=$(grep -oE 'textbox "Hint" @e[0-9]+' "$L" | grep -oE '@e[0-9]+'); save=$(grep -oE 'button "Save hint" @e[0-9]+' "$L" | grep -oE '@e[0-9]+')
-  "${CLI[@]}" fill "$CL" "${hint:-@e0}" tulip --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" click "$CL" "${save:-@e0}" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" measure "$CL" '#pad' --profile "$P1" >"$L" 2>/dev/null
   px=$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=(m[0]||m).rect||m[0]||m;console.log(Math.round(r.x+51)+","+Math.round(r.y+21))' "$L" 2>/dev/null)
   "${CLI[@]}" click "$CL" --at "${px:-0,0}" --trusted --profile "$P1" >"$L" 2>&1
   assert_grep "click --at names what is at the point" "$L" '^clicked at \([0-9.]+, [0-9.]+\) on <canvas#pad> \(trusted\)'
   got=$("${CLI[@]}" eval "$CL" 'window.__got.join(" ")' --profile "$P1" 2>/dev/null)
-  [ "$got" = "saved:tulip pad:50,20:true" ] && ok "a closed component's field was filled and saved, and the canvas got a real click at its point" || bad "closed component and canvas: the page got ${got:-nothing} (want: saved:tulip pad:50,20:true)"
+  [ "$got" = "pad:50,20:true" ] && ok "the canvas got a real click at its point" || bad "canvas: the page got ${got:-nothing} (want: pad:50,20:true)"
+  # backlog 28: a closed component's field: a real click at its point, then real keys at the component
+  "${CLI[@]}" emulate "$CL" focus --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" measure "$CL" hint-card --profile "$P1" >"$L" 2>/dev/null
+  px=$(node -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const r=m[0]||m;console.log(Math.round(r.x+30)+","+Math.round(r.y+r.h/2))' "$L" 2>/dev/null)
+  "${CLI[@]}" click "$CL" --at "${px:-0,0}" --trusted --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" type "$CL" hint-card tulip --trusted --profile "$P1" >"$L" 2>&1
+  assert_grep "type --trusted at a closed component says where the keys went" "$L" '^typed 5 chars into <hint-card> with the focus in its closed shadow root'
+  got=$("${CLI[@]}" eval "$CL" 'window.__hint()' --profile "$P1" 2>/dev/null)
+  [ "$got" = "tulip" ] && ok "the field in the closed component holds what was typed" || bad "closed component: its field holds '${got}' (want: tulip)"
+  "${CLI[@]}" unemulate "$CL" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" close "$CL" --profile "$P1" >/dev/null 2>&1
   # backlog 14: a list that loads as it is scrolled, in a hidden tab. A plain
   # scroll there says once that the page may hold loading back; scroll --until

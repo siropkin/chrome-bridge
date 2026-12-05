@@ -2,21 +2,21 @@
 <html>
 <head>
 <meta charset="utf-8">
-<title>stress closed component</title>
+<title>stress canvas and closed component</title>
 </head>
 <body>
-  <h1>Closed component and a canvas</h1>
-  <hint-card></hint-card>
+  <h1>A canvas and a closed component</h1>
+  <hint-card style="display:block;width:200px"></hint-card>
   <canvas id="pad" width="200" height="100" style="border:1px solid #888"></canvas>
   <script>
-    // backlog 28: a field in a closed shadow root; backlog 20: a canvas that
-    // takes clicks by their point. window.__got records what reached them.
+    // backlog 20: a canvas that takes clicks by their point. window.__got records them.
     window.__got = [];
+    // backlog 28: a field in a closed shadow root, reached by real input only. window.__hint() reads it.
     customElements.define('hint-card', class extends HTMLElement {
       connectedCallback() {
         const root = this.attachShadow({ mode: 'closed' });
-        root.innerHTML = '<label>Hint <input id="hint"></label><button id="save">Save hint</button>';
-        root.getElementById('save').onclick = () => window.__got.push('saved:' + root.getElementById('hint').value);
+        root.innerHTML = '<input id="hint" style="width:190px;font:16px sans-serif">';
+        window.__hint = () => root.getElementById('hint').value;
       }
     });
     document.getElementById('pad').addEventListener('click', (e) => window.__got.push('pad:' + Math.round(e.offsetX) + ',' + Math.round(e.offsetY) + ':' + e.isTrusted));

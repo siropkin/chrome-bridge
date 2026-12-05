@@ -1119,6 +1119,10 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   // backlog 19: another website's frame holds the focus — the keys go to its focused field.
   assert.equal(focused({ tagName: 'IFRAME', contentDocument: null }), '<iframe> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)');
   assert.throws(() => focused({ tagName: 'IFRAME', contentDocument: { activeElement: null } }), /no text field focused/, 'a frame of the same site is looked into, as before');
+  // backlog 28: the focus in a closed component's root shows as its host; real keys go to the field there.
+  const host = { tagName: 'HINT-CARD', localName: 'hint-card', shadowRoot: null };
+  assert.equal(vm.runInContext(vm.runInContext('trustedFocusSrc', context)('', ''), vm.createContext({ shadowOf: (e) => e.shadowRoot || null, document: { activeElement: host } })), '<hint-card> with the focus in its closed shadow root (the keys go to the field focused in it: snap cannot read it, so check with shot)');
+  assert.throws(() => focused({ tagName: 'MY-FIELD', localName: 'my-field', shadowRoot: { activeElement: null } }), /no text field focused/, 'an open root with no focus is still no field');
   // Aimed at that frame by its @ref: no focus() on the frame that already holds it (the field in it would lose the caret).
   let focusCalls = 0;
   const frame = { tagName: 'IFRAME', contentDocument: null, scrollIntoView: () => {}, focus: () => focusCalls++ };
@@ -5480,19 +5484,6 @@ test('scroll --until goes a screen at a time and looks after each step, so a lis
   });
   const said = await vm.runInContext(worker.scrollUntilSrc('#list', 'Item 437'), page);
   assert.match(said, /^scrolled #list \d+ times until "Item 437" showed/);
-});
-
-test('a closed web component is looked into: snap and selectors reach its fields through chrome.dom, the page\'s own world gets the open ones only (backlog 28)', () => {
-  const start = source.indexOf('  const shadowOf = (el) =>');
-  const line = source.slice(start, source.indexOf('\n', start));
-  const closedRoot = { closed: true };
-  const withDom = vm.runInContext(line + '; shadowOf', vm.createContext({ chrome: { dom: { openOrClosedShadowRoot: (el) => (el.localName === 'hint-card' ? closedRoot : null) } } }));
-  assert.equal(withDom({ localName: 'hint-card', shadowRoot: null }), closedRoot);
-  assert.equal(withDom({ localName: 'div', shadowRoot: null }), null, 'only custom elements are asked');
-  const open = { open: true };
-  assert.equal(withDom({ localName: 'name-card', shadowRoot: open }), open);
-  const mainWorld = vm.runInContext(line + '; shadowOf', vm.createContext({}));
-  assert.equal(mainWorld({ localName: 'hint-card', shadowRoot: null }), null);
 });
 
 test('click --at x,y --trusted: the real click goes to that point, after the off-limits frame check, and the answer names what is there (backlog 20)', async () => {

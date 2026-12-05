@@ -3833,12 +3833,11 @@ const STALE_NAV = ' — refs expire on navigation; run snap again';
 const SCOPE_MISS = ' — no element matches (native elements carry implicit roles: [role=dialog] can not match a native <dialog>; try the tag: dialog, or snap unscoped and scope with @ref)';
 const DEEPQ = `
   ${REFKEY_SRC}
-  // A component's shadow root, a closed one too (backlog 28: its field could
-  // not be reached, and a person sees both kinds the same). Page scripts run
-  // as the extension's content script, where Chrome hands closed roots over;
-  // the page's own world (a strict-CSP fallback) gets the open ones only.
-  // Custom elements only: they are what holds a closed root in practice.
-  const shadowOf = (el) => el.shadowRoot || (el.localName?.includes('-') && globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el)) || null;
+  // A component's open shadow root. A closed one stays out of reach: page
+  // scripts run in the page's own world, where Chrome hands no closed root
+  // over (chrome.dom is the content script's only; backlog 28 waits for a
+  // route through the debugger).
+  const shadowOf = (el) => el.shadowRoot || null;
   const deepAll = (sel, root) => {
     let out = [...root.querySelectorAll(sel)];
     for (const el of root.querySelectorAll('*')) {
@@ -5338,6 +5337,9 @@ const trustedFocusSrc = (target, key) => `(() => {
   let otherSite = false;
   try { otherSite = (el.tagName === 'IFRAME' || el.tagName === 'FRAME') && !el.contentDocument; } catch { otherSite = true; }
   if (otherSite) return '<' + el.tagName.toLowerCase() + '> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)';
+  // A closed component (backlog 28): the focus in its root shows as the host
+  // alone, and the page's world cannot look in — a real click put it there.
+  if (el.localName?.includes('-') && !el.shadowRoot && el === document.activeElement) return '<' + el.localName + '> with the focus in its closed shadow root (the keys go to the field focused in it: snap cannot read it, so check with shot)';
   // el.editContext: a code editor's input today (Monaco 0.55 on Chrome is a <div> with an EditContext, no textarea).
   if (needsField && !(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable || el.editContext))
     throw new Error('no text field focused — pass an @ref|css target or click the field first' + (keyIn ? ' (only text-editing keys need a field; Escape/Enter/Tab/arrows dispatch to whatever holds focus)' : ''));
@@ -5793,7 +5795,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         const tabs = chars.filter((c) => c === '\t').length;
         // A single-line field can't hold one: Enter there sends its form, and
         // the rest of the text would be typed into whatever page comes next.
-        if (breaks && (what === '<input>' || what.includes(' from another website')))
+        if (breaks && (what === '<input>' || what.includes('snap cannot read it')))
           throw new Error('the text has a line break, which --trusted sends as the Enter key, and ' + (what === '<input>' ? '<input> is a single-line field' : 'the field in ' + what.split(' (')[0] + ' may be one') + ': Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
         await noFrame();
         let checked = Date.now();
