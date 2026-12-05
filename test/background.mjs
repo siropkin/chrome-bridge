@@ -2505,6 +2505,22 @@ test('a web-page tab Chrome refuses as "another extension\'s page" is named a st
   assert.equal(real.error, raw);
 });
 
+test('cloud: a stuck-tab error from a tab now off-limits runs no script there (stuckTab moves the page\'s focus) and is withheld; on a public tab the focus move still runs (review L9)', async () => {
+  const tabs = new Map([[7, { id: 7, url: 'http://192.168.1.1/admin' }], [8, { id: 8, url: 'https://example.com/app' }]]);
+  const raw = 'Cannot access a chrome-extension:// URL of different extension';
+  const h = linksHarness({ tabsGet: async (id) => tabs.get(id), handle: async (msg) => { msg._tabId = Number(msg.urlMatch); throw new Error(raw); } });
+  const scripts = [];
+  h.context.chrome.scripting = { executeScript: async (i) => { scripts.push(i.target.tabId); return [{ result: true }]; } };
+  const off = await h.context.runCommand({ id: 'cloud' }, { type: 'click', urlMatch: '7', target: '#x' });
+  assert.match(off.error, /^this tab is now on 192\.168\.1\.1, on this computer or its local network, so Cloud AI apps get nothing back from it \(the command failed\)/);
+  assert.deepEqual(scripts, [], 'nothing injected into the off-limits tab');
+  const pub = await h.context.runCommand({ id: 'cloud' }, { type: 'click', urlMatch: '8', target: '#x' });
+  assert.match(pub.error, /— the bridge moved focus out of that frame/);
+  assert.deepEqual(scripts, [8]);
+  const local = await h.context.runCommand({ id: 'local' }, { type: 'click', urlMatch: '7', target: '#x' });
+  assert.match(local.error, /— the bridge moved focus out of that frame/, 'a local agent keeps its reach');
+});
+
 test('cloud tabs/doctor rows: a tab on this computer or its network is listed without its address or title (a localhost OAuth callback code leaked, 2026-11-10)', () => {
   const h = linksHarness();
   const row = (t) => ({ id: 1, url: t.url, title: t.title, active: true });

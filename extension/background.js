@@ -477,10 +477,12 @@ async function runCommand(link, msg, ask) {
   } catch (err) {
     failed = true;
     let wrapped = wrapErr(err); // raw Chrome tab-gone noise → named cause + recovery
-    const stuck = await stuckTab(err, msg._tabId);
-    if (stuck) wrapped = stuck;
     // The gate's own refusal stands; any other error from a tab now off-limits is withheld (it can quote the page).
     const off = err?.offLimits || (await offLimitsNow(msg));
+    // Looked at first: stuckTab runs a script that moves the page's focus, and
+    // a cloud link does not act on such a tab (review L9).
+    const stuck = !off && (await stuckTab(err, msg._tabId));
+    if (stuck) wrapped = stuck;
     if (off && !err?.offLimits) wrapped = withheld(off, 'failed');
     // #37: a command that MARKED the tab (this command, just now) and then
     // hit Chrome's permanent "nothing here is drivable" wall (chrome://,
