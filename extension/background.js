@@ -6139,14 +6139,17 @@ const scrollSrc = (what) => `(() => {
 // 30 rows. Ends when the text shows, when the box stopped growing twice, or
 // after 20 s (run it again to go on). It goes a screen at a time and looks
 // after each step: a list that draws only the rows on screen never shows the
-// rows a jump to its end passes (review).
+// rows a jump to its end passes (review). down|bottom pick the scroller again
+// when theirs did not grow: a background tab's list fills only once the page
+// draws, so at the first look the window was the only thing that scrolled.
 const scrollUntilSrc = (what, until) => `(async () => {
   ${DEEPQ}
   ${MAIN_SCROLLER}
   const what = ${JSON.stringify(what)}, until = ${JSON.stringify(until)};
   const text = () => { const b = document.getElementById('bridge-banner'); const t = document.body?.innerText || ''; return b ? t.replace(b.innerText, '') : t; };
-  const box = what === 'down' || what === 'bottom' ? mainScroller() : mustQuery(what);
-  const name = what === 'down' || what === 'bottom' ? scrollerName(box) : what;
+  const page = what === 'down' || what === 'bottom';
+  let box = page ? mainScroller() : mustQuery(what);
+  let name = page ? scrollerName(box) : what;
   const t0 = Date.now();
   let rounds = 0, still = 0;
   while (!text().includes(until)) {
@@ -6161,6 +6164,7 @@ const scrollUntilSrc = (what, until) => `(async () => {
       tick();
     });
     if (grew) still = 0;
+    else if (page && mainScroller() !== box) { box = mainScroller(); name = scrollerName(box); still = 0; }
     else if (++still >= 2) throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
   }
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);

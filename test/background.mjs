@@ -5532,6 +5532,23 @@ test('scroll --until goes a screen at a time and looks after each step, so a lis
   assert.match(said, /^scrolled #list \d+ times until "Item 437" showed/);
 });
 
+test('scroll down --until: when the window does not grow, the scroller is picked again — a background tab\'s list was empty at the first look, and the window stopped growing (backlog 14, measured job longlist)', async () => {
+  const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
+  vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);
+  // The window never moves; the list is empty until the page first draws, then holds 600 rows of 30 px.
+  let rows = 0, top = 0;
+  const win = { clientHeight: 300, scrollHeight: 300, scrollTop: 0, scrollTo() { rows = 600; } };
+  const list = { clientHeight: 300, get scrollHeight() { return rows * 30; }, get scrollTop() { return top; }, scrollTo({ top: t }) { top = Math.max(0, Math.min(t, rows * 30 - 300)); } };
+  const drawn = () => { const a = []; for (let i = Math.floor(top / 30); i < Math.min(rows, Math.ceil((top + 300) / 30)); i++) a.push('Item ' + i); return a.join('\n'); };
+  const page = vm.createContext({
+    innerHeight: 300, setTimeout: (fn) => setImmediate(fn), Date, NodeFilter: { SHOW_TEXT: 4 },
+    mainScroller: () => (rows ? list : win), scrollerName: (b) => (b === list ? '<div#list>' : 'window'),
+    document: { getElementById: () => null, get body() { return { innerText: drawn() + '\n' }; }, createTreeWalker: () => ({ nextNode: () => null }) },
+  });
+  vm.runInContext('globalThis.go = ' + worker.scrollUntilSrc('down', 'Item 437'), page);
+  assert.match(await page.go, /^scrolled <div#list> \d+ times until "Item 437" showed/);
+});
+
 test('click --at x,y --trusted: the real click goes to that point, after the off-limits frame check, and the answer names what is there (backlog 20)', async () => {
   const h = cdpActionHarness({ pause: 'never' });
   const sent = [];
