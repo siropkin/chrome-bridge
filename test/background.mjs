@@ -120,7 +120,7 @@ test('boot: a debugger a dead worker left attached is detached at the end of hyd
 
 const listenerSource = source.slice(source.indexOf('chrome.runtime.onMessage.addListener('), source.indexOf('// --- CDP debugger refcount'));
 
-function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map() } = {}) {
+function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map(), more = {} } = {}) {
   let listener;
   const drivenTabs = new Set([7, 8]);
   const humanReclaimed = new Map();
@@ -144,6 +144,8 @@ function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map(
       drivenTabs.delete(tabId);
     },
     persist() {},
+    errMsg: (e) => String(e?.message ?? e).replace(/^(Error:\s*)+/, ''),
+    ...more,
   };
   vm.runInNewContext(listenerSource, context);
   const send = async (message, origin = sender) => {
@@ -6675,4 +6677,441 @@ test('record review: captions keep no secret — an address without its query or
   const out = await h.record('stop');
   assert.deepEqual(JSON.parse(JSON.stringify(out.steps)), ['1 start', '2 nav https://a.test/reset?…', '3 nav https://a.test/plain', '4 eval ***', '5 wait --js ***', '6 fetch /api/x?… --header "Authorization: ***"', '7 stop']);
   assert.doesNotMatch(JSON.stringify([out.steps, h.canvases]), /s3cret|frag/);
+});
+
+// --- pick <match> (P116): the person points at an element ----------------------
+const pickSource = source.slice(source.indexOf('// --- pick <match>: the person points'), source.indexOf('// --- record <match> start|stop'));
+const PICK_OVER = 'this pick is over (it was cancelled, replaced or timed out) — start it again';
+const PICK_GOT = { ref: 'e3', role: 'button', name: 'Save', css: '#save', shadow: false };
+
+// The worker's pick section with Chrome stubbed: what it injects, what it
+// keeps in storage.session, what it asks the page's own world to mint.
+function pickHarness({ inject = async () => [{ result: true }], mint = async () => PICK_GOT, stored = {} } = {}) {
+  const tabs = { 5: { id: 5, url: 'https://example.com/settings?token=s3cret#pay' }, 6: { id: 6, url: 'https://other.test/' } };
+  const injected = [];
+  const minted = [];
+  const session = { ...stored };
+  let n = 0;
+  const context = vm.createContext({
+    URL, setTimeout, clearTimeout,
+    setInterval: (fn) => setInterval(fn, 5), clearInterval, // the tab check every 5 ms here, not every second
+    crypto: { randomUUID: () => 'n' + ++n },
+    chrome: {
+      storage: { session: { get: async (k) => (k in session ? { [k]: session[k] } : {}), set: async (o) => Object.assign(session, o), remove: async (k) => { delete session[k]; } } },
+      scripting: { executeScript: async (inj) => { injected.push(inj); return inject(inj); } },
+      tabs: { get: async (id) => { if (!tabs[id]) throw new Error(`No tab with id: ${id}.`); return tabs[id]; } },
+    },
+    notBehindQuestion: (_tabId, run) => run,
+    wrapErr: (e) => (/Cannot access contents of/.test(String(e)) ? 'that page is off-limits to extensions (chrome://, Web Store, PDF) — pick another tab' : String(e?.message ?? e)),
+    errMsg: (e) => String(e?.message ?? e).replace(/^(Error:\s*)+/, ''),
+    runEval: async (tabId, src) => { minted.push([tabId, src]); return mint(tabId, src); },
+    findTab: async (msg) => tabs[msg.urlMatch.slice(3)],
+    cloudLink: (link) => !!link && link !== 'local',
+    drivenTabs: new Set([5, 6]),
+    idReady: Promise.resolve(),
+    PROFILE_NAME: 'poplar',
+    DEEPQ: '',
+  });
+  vm.runInContext(pickSource, context);
+  // The page's layer answering: this extension's own script, in a tab's frame.
+  const page = (tabId, nonce, type = 'pick-done', frameId = 0) => context.pickMessage({ type, nonce }, { id: 'bridge', frameId, tab: tabs[tabId] });
+  const ends = () => injected.filter((i) => !i.args).length; // pickEnd's injection is the one with no arguments
+  return { context, tabs, injected, minted, session, page, ends, picks: vm.runInContext('picks', context) };
+}
+
+test('pick (P116): the popup starts pick mode in the tab\'s top frame, in the extension\'s own world; the click comes back as the line to paste — no query or fragment in its address', async () => {
+  const h = pickHarness();
+  assert.equal(json(await h.context.pickFromPopup(5)), json({ ok: true }));
+  const [inj] = h.injected;
+  assert.equal(json([inj.target, inj.world, inj.args[0], inj.args[1].bar]), json([{ tabId: 5, frameIds: [0] }, 'ISOLATED', 'n1', 'Click the element you mean · Esc to cancel']));
+  assert.equal(inj.func, h.context.pickPage, 'a function, not code in a string: no page CSP can refuse it');
+  assert.equal(h.session['pick:5'], 'n1', 'kept for a worker that sleeps while the person looks');
+  // An old layer's nonce, a frame's message, another tab: "over", nothing minted, the pick stands.
+  assert.equal(json(await h.page(5, 'n0')), json({ ok: false, error: PICK_OVER }));
+  assert.equal(json(await h.page(5, 'n1', 'pick-done', 3)), json({ ok: false, error: PICK_OVER }));
+  assert.equal(json(await h.page(6, 'n1')), json({ ok: false, error: PICK_OVER }));
+  assert.equal(json(await h.context.pickMessage({ type: 'pick-done' }, { id: 'bridge', frameId: 0, tab: h.tabs[5] })), json({ ok: false, error: PICK_OVER }), 'no nonce');
+  assert.equal(h.minted.length, 0);
+  assert.equal(h.picks.get(5).nonce, 'n1');
+  assert.equal(json(await h.page(5, 'n1')), json({ ok: true, line: 'id:5 @e3 --profile poplar — button "Save" (example.com/settings; css: #save)' }));
+  assert.equal(h.minted[0][0], 5);
+  assert.ok(h.minted[0][1].includes(JSON.stringify(JSON.stringify('n1'))), "the page's own world looks for this pick's mark");
+  assert.equal(h.picks.has(5), false);
+  assert.equal('pick:5' in h.session, false);
+  assert.equal(json(await h.page(5, 'n1')), json({ ok: false, error: PICK_OVER }), 'one pick, one element');
+  // Esc on a popup's pick: over, nothing minted.
+  await h.context.pickFromPopup(5);
+  assert.equal(json(await h.page(5, 'n2', 'pick-cancel')), json({ ok: true }));
+  assert.equal(json([h.picks.has(5), 'pick:5' in h.session, h.minted.length]), json([false, false, 1]));
+});
+
+test('pick (P116): a popup\'s pick outlives a worker that slept while the person looked (its nonce is in storage.session)', async () => {
+  const h = pickHarness({ stored: { 'pick:5': 'n9' } });
+  assert.equal(json(await h.page(5, 'n8')), json({ ok: false, error: PICK_OVER }));
+  assert.equal(json(await h.page(5, 'n9')), json({ ok: true, line: 'id:5 @e3 --profile poplar — button "Save" (example.com/settings; css: #save)' }));
+  assert.equal('pick:5' in h.session, false);
+});
+
+test('pick (P116): a page with nothing to point at says so in words, and no pick mode is left', async () => {
+  const OFF = "this page is off-limits to extensions (Chrome's own pages, the Web Store, other extensions' pages), so there is nothing to point at here — open a website in this tab";
+  for (const url of ['chrome://settings/', 'chrome-extension://abc/page.html', 'https://chromewebstore.google.com/detail/x', 'https://chrome.google.com/webstore/detail/x', 'about:blank', '']) {
+    const h = pickHarness();
+    h.tabs[5] = { id: 5, url };
+    await assert.rejects(h.context.pickFromPopup(5), (e) => e.message === OFF, url);
+    assert.equal(h.injected.length + h.picks.size, 0, url);
+  }
+  assert.match(OFF, /off-limits to extensions/, "the words #37's unmark knows: an agent's pick on such a tab gives the tab back");
+  await assert.rejects(pickHarness().context.pickFromPopup(undefined), /^Error: there is no tab here to point in$/);
+  const pdf = pickHarness({ inject: async () => [{ result: 'pdf' }] });
+  await assert.rejects(pdf.context.pickFromPopup(5), /^Error: this tab shows a PDF, which has no elements to point at$/);
+  assert.equal(pdf.picks.size, 0);
+  const walled = pickHarness({ inject: async () => { throw new Error('Cannot access contents of url "file:///x". Extension manifest must request permission to access this host.'); } });
+  await assert.rejects(walled.context.pickFromPopup(5), /^Error: that page is off-limits to extensions/);
+  assert.equal(walled.picks.size, 0);
+});
+
+test('pick (P116): the agent\'s pick answers with the ref; Esc, a timeout, a navigation, a closed tab and a ⏏ each say so', async () => {
+  const h = pickHarness();
+  const run = h.context.cmdPick({ type: 'pick', urlMatch: 'id:5', timeout: 60000, _link: 'local' });
+  await settle();
+  assert.equal(h.injected[0].args[1].bar, 'Your agent asks you to click the element you mean · Esc to cancel');
+  assert.equal('pick:5' in h.session, false, "an agent's pick is not kept for a new worker: its answer went with the old one");
+  assert.equal(json(await h.page(5, 'n1')), json({ ok: true }), 'no line to copy: the agent has it');
+  assert.equal(await run, 'picked button "Save" @e3 (css: #save)');
+  assert.equal(h.ends(), 0, 'the page took its own layer off');
+
+  const c = pickHarness();
+  const cancelled = c.context.cmdPick({ urlMatch: 'id:5', timeout: 60000 });
+  await settle();
+  assert.equal(json(await c.page(5, 'n1', 'pick-cancel')), json({ ok: true }));
+  await assert.rejects(cancelled, /^Error: the person cancelled \(Esc\) without pointing at an element — ask them in words, or snap the page and find it yourself$/);
+  assert.equal(c.minted.length, 0);
+
+  const t = pickHarness();
+  await assert.rejects(t.context.cmdPick({ urlMatch: 'id:5', timeout: 20 }), /^Error: timeout after 20ms — the person did not point at an element; ask them again \(pick <match>\), or snap the page and find it yourself$/);
+  assert.equal(json([t.ends(), t.picks.size]), json([1, 0]), 'the layer is taken off the page');
+  assert.equal(json(await t.page(5, 'n1')), json({ ok: false, error: PICK_OVER }), 'a click after the timeout mints nothing');
+
+  for (const [change, said] of [
+    [(x) => { x.tabs[5] = { ...x.tabs[5], url: 'https://example.com/next' }; }, /^Error: the tab went to another page before the person pointed at anything — snap it, then pick <match> again if you still need them to point$/],
+    [(x) => { delete x.tabs[5]; }, /^Error: the tab was closed while waiting for the person to point$/],
+    [(x) => x.context.drivenTabs.delete(5), /^Error: the person took the tab back \(⏏\) before pointing at anything — it is theirs now$/],
+  ]) {
+    const x = pickHarness();
+    const p = x.context.cmdPick({ urlMatch: 'id:5', timeout: 60000 });
+    await settle();
+    change(x);
+    await assert.rejects(p, said);
+    assert.equal(x.picks.size, 0);
+  }
+});
+
+test('pick (P116): one pick mode per tab — a new start replaces the agent\'s, which says so; a failed mint and a pick that lands after the agent stopped waiting each say so', async () => {
+  const h = pickHarness();
+  const first = h.context.cmdPick({ urlMatch: 'id:5', timeout: 60000 });
+  await settle();
+  await h.context.pickFromPopup(5);
+  await assert.rejects(first, /^Error: pick mode started again on this tab \(from the popup or another pick\), so this one ended — the newest one gets the element$/);
+  assert.equal(h.picks.get(5).nonce, 'n2', "the newest stands: the replaced pick's end does not take it down");
+  assert.equal(h.ends(), 0);
+  assert.equal(json(await h.page(5, 'n1')), json({ ok: false, error: PICK_OVER }));
+
+  const gone = pickHarness({ mint: async () => { throw new Error('the element left the page before it could be read'); } });
+  const p = gone.context.cmdPick({ urlMatch: 'id:5', timeout: 60000 });
+  await settle();
+  assert.equal(json(await gone.page(5, 'n1')), json({ ok: false, error: 'the element left the page before it could be read' }));
+  await assert.rejects(p, /^Error: the pick failed: the element left the page before it could be read — run pick <match> again$/);
+
+  const gate = deferred();
+  const late = pickHarness({ mint: () => gate.promise });
+  const q = late.context.cmdPick({ urlMatch: 'id:5', timeout: 30 });
+  await settle();
+  const reply = late.page(5, 'n1');
+  await assert.rejects(q, /^Error: timeout after 30ms/);
+  gate.resolve(PICK_GOT);
+  assert.equal(json(await reply), json({ ok: false, error: 'your agent stopped waiting before the pick arrived' }));
+});
+
+test('pick (P116): the command line\'s only, and nothing holds a tab queue or the debugger while the person looks', async () => {
+  const h = pickHarness();
+  await assert.rejects(h.context.cmdPick({ urlMatch: 'id:5', _link: 'cloud' }), /^Error: pick is for the command line only/);
+  assert.equal(h.injected.length, 0);
+  // The harness defines none of them, so a call would throw; the source says it too.
+  assert.doesNotMatch(pickSource, /withSnap\(|withDbg\(|withCdp\(|attachDbg\(/);
+  assert.ok(source.slice(source.indexOf('async function handle(msg)')).includes("if (msg.type === 'pick') return cmdPick(msg);"));
+  assert.doesNotMatch(source.slice(source.indexOf('const MUTATING'), source.indexOf(']);', source.indexOf('const MUTATING'))), /'pick'/, 'pointing changes no page');
+});
+
+test('pick (P116): the line to paste and the agent\'s answer — the name quoted and cut at 80 characters, no --profile when the profile is unknown, a web component named when there is no css', () => {
+  const { pickLine, pickSaid } = pickHarness().context;
+  const tab = { id: 9, url: 'https://shop.test/cart/edit?session=s3cret#pay' };
+  assert.equal(pickLine(tab, 'poplar', PICK_GOT), 'id:9 @e3 --profile poplar — button "Save" (shop.test/cart/edit; css: #save)');
+  assert.equal(pickLine(tab, '', PICK_GOT), 'id:9 @e3 — button "Save" (shop.test/cart/edit; css: #save)');
+  const long = 'x'.repeat(79) + '😀' + 'and more';
+  assert.equal(pickLine(tab, 'poplar', { ...PICK_GOT, name: long }), `id:9 @e3 --profile poplar — button ${JSON.stringify('x'.repeat(79) + '😀')} (shop.test/cart/edit; css: #save)`, 'cut by character: never half of one');
+  assert.equal(pickLine({ id: 9, url: 'https://shop.test/' }, 'poplar', { ref: 'e4', role: 'textbox', name: 'Say "hi"', css: null, shadow: true }), 'id:9 @e4 --profile poplar — textbox "Say \\"hi\\"" (shop.test/; inside a web component)');
+  assert.equal(pickLine({ id: 9, url: 'https://shop.test/' }, 'poplar', { ref: 'e5', role: 'container', name: '', css: 'main > div', shadow: false }), 'id:9 @e5 --profile poplar — container (shop.test/; css: main > div)');
+  assert.equal(pickSaid(PICK_GOT), 'picked button "Save" @e3 (css: #save)');
+  assert.equal(pickSaid({ ref: 'e4', role: 'textbox', name: 'Email', css: null, shadow: true }), 'picked textbox "Email" @e4 (inside a web component: use the ref)');
+  assert.equal(pickSaid({ ref: 'e5', role: 'container', name: '', css: null, shadow: false }), 'picked container @e5');
+  assert.doesNotMatch(pickLine(tab, 'poplar', PICK_GOT), /s3cret|pay/);
+});
+
+// A page just big enough for the pick's mint script and for snap's walk: a
+// tree with attributes, an open shadow root, and a selector engine for the
+// forms the css builder writes (#id, tag, tag:nth-of-type(n), [attr="v"],
+// joined by > or a space). querySelector stays inside its root, as Chrome's does.
+function pickDom() {
+  const below = (n) => n.children.flatMap((c) => [c, ...below(c)]);
+  const nth = (e) => [...(e.parentElement || e.parentNode).children].filter((s) => s.localName === e.localName).indexOf(e) + 1;
+  const compound = (t) => {
+    const m = /^([a-z][a-z0-9-]*|\*)?(?:#([\w-]+))?(?::nth-of-type\((\d+)\))?(?:\[([\w-]+)="([^"]*)"\])?$/.exec(t);
+    if (!m || !t) throw new SyntaxError(`'${t}' is not a valid selector`);
+    return (e) => (!m[1] || m[1] === '*' || e.localName === m[1]) && (!m[2] || e.id === m[2]) && (!m[3] || nth(e) === Number(m[3])) && (!m[4] || e.getAttribute(m[4]) === m[5]);
+  };
+  const steps = (sel) => {
+    const out = [];
+    let comb = ' ';
+    for (const t of sel.trim().split(/\s+/)) {
+      if (t === '>') comb = '>';
+      else out.push({ comb, test: compound(t) }), (comb = ' ');
+    }
+    return out;
+  };
+  const fits = (e, s, i = s.length - 1) => {
+    if (!s[i].test(e)) return false;
+    if (i === 0) return true;
+    if (s[i].comb === '>') return !!e.parentElement && fits(e.parentElement, s, i - 1);
+    for (let p = e.parentElement; p; p = p.parentElement) if (fits(p, s, i - 1)) return true;
+    return false;
+  };
+  // Snap's own lookups (a modal's selector list) match nothing here: this page has none.
+  const all = (root, sel) => (sel.includes(',') ? [] : below(root).filter((e) => fits(e, steps(sel))));
+  const query = (root) => ({ querySelectorAll: (sel) => all(root, sel), querySelector: (sel) => all(root, sel)[0] || null });
+  const adopt = (parent, children, element) => { for (const c of children) Object.assign(c, { parentElement: element, parentNode: parent }), parent.children.push(c); };
+  const el = (tag, attrs = {}, children = [], text = '') => {
+    const e = {
+      nodeType: 1, localName: tag, tagName: tag.toUpperCase(), attrs: { ...attrs }, children: [], parentElement: null, parentNode: null, shadowRoot: null, isConnected: true,
+      placeholder: attrs.placeholder,
+      get id() { return this.attrs.id || ''; },
+      get innerText() { return text || this.children.map((c) => c.innerText).join(' '); },
+      set innerText(v) { text = v; },
+      get textContent() { return this.innerText; },
+      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      hasAttribute(k) { return k in this.attrs; },
+      getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
+      getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 80, bottom: 20, width: 80, height: 20 }),
+      checkVisibility: () => true,
+      matches: () => false,
+    };
+    Object.assign(e, query(e));
+    adopt(e, children, e);
+    return e;
+  };
+  const save = el('button', { id: 'save' }, [], 'Save changes');
+  const del = [el('button', {}, [], 'Delete'), el('button', {}, [], 'Delete')];
+  const note = el('p', {}, [], 'Some text');
+  const email = el('input', { placeholder: 'Email' });
+  const odd = el('foreignObject', {}, [], 'Drawn'); // no plain tag to write: no css
+  const card = el('profile-card');
+  const root = { nodeType: 11, host: card, children: [], parentNode: null };
+  Object.assign(root, query(root));
+  adopt(root, [el('div', {}, [email, odd])], null);
+  card.shadowRoot = root;
+  const body = el('body', {}, [el('div', { id: 'toolbar' }, [save]), el('ul', {}, del.map((b) => el('li', {}, [b]))), note, card]);
+  const html = el('html', {}, [el('head'), body]);
+  const document = { nodeType: 9, children: [], body, documentElement: html };
+  adopt(document, [html], null);
+  Object.assign(document, query(document), { getElementById: (id) => below(document).find((e) => e.id === id) || null });
+  const context = vm.createContext({ document, getComputedStyle: () => ({ display: 'block', visibility: 'visible' }), URL });
+  context.window = context;
+  vm.runInContext(source.slice(source.indexOf('const REFKEY_SRC = `'), source.indexOf('// --- eval machinery')) + '\n' + pickSource.slice(pickSource.indexOf('const pickMintSrc'), pickSource.indexOf('// A name as both answers show it')) + '\nglobalThis.mintSrc = pickMintSrc; globalThis.snapSrc = SNAP_SRC; globalThis.deepq = DEEPQ;', context);
+  const mint = (el, n = 'n1') => {
+    if (el) el.setAttribute('data-bridge-pick', n);
+    return vm.runInContext(context.mintSrc(n), context);
+  };
+  return {
+    context, save, del, note, email, odd, mint,
+    snap: () => vm.runInContext(context.snapSrc(null, false, false, false, false), context),
+    find: (sel) => vm.runInContext(`(() => { ${context.deepq}; return mustQuery(${JSON.stringify(sel)}); })()`, context),
+  };
+}
+
+test('pick (P116): the page\'s own world mints the picked element\'s ref the way snap does — same table, counter and role+name key; one it already has is kept, a renamed one gets a new number', () => {
+  const page = pickDom();
+  const got = page.mint(page.save);
+  assert.equal(json(got), json({ ref: 'e1', role: 'button', name: 'Save changes', css: '#save', shadow: false }));
+  assert.equal(page.save.getAttribute('data-bridge-pick'), null, 'the mark is gone');
+  assert.equal(json([page.context.__bridgeRefN, page.save.__bridgeRefKey, page.context.__bridgeRefs.e1 === page.save]), json([1, 'button Save changes', true]));
+  // Snap agrees: the same @e1 for the button, and its own numbers go on from the pick's.
+  assert.equal(page.snap(), 'button "Save changes" @e1\nlist "Delete Delete" @e2\n  listitem "Delete" @e3\n    button "Delete" @e4\n  listitem "Delete" @e5\n    button "Delete" @e6\ntextbox "Email" @e7');
+  assert.equal(page.find('@e1'), page.save, 'click resolves it');
+  assert.equal(page.mint(page.save).ref, 'e1', 'picked again: the same ref');
+  assert.equal(page.mint(page.del[1]).ref, 'e6', 'a ref snap gave keeps its number');
+  assert.equal(page.context.__bridgeRefN, 7, 'and the counter does not move');
+  page.save.innerText = 'Saved';
+  assert.equal(json(page.mint(page.save)), json({ ref: 'e8', role: 'button', name: 'Saved', css: '#save', shadow: false }));
+  assert.equal(page.context.__bridgeRefs.e1, undefined, 'the old number stops answering (P71)');
+  const plain = page.mint(page.note);
+  assert.equal(json(plain), json({ ref: 'e9', role: 'container', name: 'Some text', css: 'p', shadow: false }), 'an element with no role is a container, as deepQuery\'s key check reads it');
+  assert.equal(page.find('@e9'), page.note, "the key check passes: the same (role || 'container') + name");
+});
+
+test('pick (P116): the css fallback finds the element with click\'s own lookup — an id, a place among same-tag siblings, a host then the inside of its shadow root; none when it can\'t be written', () => {
+  const page = pickDom();
+  const second = page.mint(page.del[1]);
+  assert.equal(second.css, 'li:nth-of-type(2) > button');
+  assert.equal(page.find(second.css), page.del[1]);
+  assert.equal(page.mint(page.del[0]).css, 'li:nth-of-type(1) > button', 'the shortest tail that finds it first: "button" alone finds Save');
+  const email = page.mint(page.email);
+  assert.equal(json([email.role, email.name, email.css, email.shadow]), json(['textbox', 'Email', 'profile-card input', true]));
+  assert.equal(page.find(email.css), page.email, 'the host, a space, the inside: the form click splits across roots');
+  const odd = page.mint(page.odd);
+  assert.equal(json([odd.css, odd.shadow]), json([null, true]), 'the line then says "inside a web component"');
+  assert.throws(() => page.mint(null, 'n7'), /the element left the page before it could be read/);
+  page.save.setAttribute('data-bridge-pick', 'n8');
+  assert.throws(() => page.mint(page.note, 'n8'), /the page copied the mark onto other elements, so which one was meant is unclear/);
+  assert.equal(json([page.save.getAttribute('data-bridge-pick'), page.note.getAttribute('data-bridge-pick')]), json([null, null]), 'every mark is taken off');
+});
+
+// The layer's own script, run from its text alone as Chrome sends it, in a page
+// with nothing of the worker's: a button under the pointer and the bridge's host.
+function pickPageRun({ contentType = 'text/html', reply = { ok: true, line: 'id:5 @e3 --profile poplar — button "Save" (example.com/; css: #save)' }, writeText = async () => {}, execCopy = false } = {}) {
+  const made = [];
+  const win = {};
+  const sent = [];
+  const timers = [];
+  const node = (name) => {
+    const n = {
+      localName: name, style: {}, children: [], handlers: {}, removed: false, textContent: '',
+      append: (...k) => n.children.push(...k),
+      replaceChildren: (...k) => { n.children = k; },
+      remove: () => { n.removed = true; },
+      addEventListener: (t, f) => (n.handlers[t] ||= []).push(f),
+      attachShadow: (o) => { n.shadowMode = o.mode; return (n.shadow = node('#shadow-root')); },
+      focus() {}, select() {},
+    };
+    made.push(n);
+    return n;
+  };
+  const html = node('html');
+  const button = {
+    id: 'save', tagName: 'BUTTON', localName: 'button', innerText: 'Save', attrs: {}, shadowRoot: null,
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+    closest() { return this; }, getBoundingClientRect: () => ({ left: 10, top: 40, right: 90, bottom: 60, width: 80, height: 20 }),
+  };
+  const host = () => made.find((n) => n.id === 'bridge-pick' && !n.removed);
+  const context = vm.createContext({
+    document: { contentType, documentElement: html, createElement: node, elementsFromPoint: () => [host(), button], execCommand: () => execCopy },
+    navigator: { clipboard: { writeText } },
+    chrome: { runtime: { sendMessage: async (m) => { sent.push({ ...m, mark: button.attrs['data-bridge-pick'] }); return m.type === 'pick-done' ? reply : undefined; } } },
+    setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {}, innerHeight: 800,
+    addEventListener: (t, f) => (win[t] ||= []).push(f),
+    removeEventListener: (t, f) => { win[t] = (win[t] || []).filter((g) => g !== f); },
+  });
+  context.window = context;
+  const words = { ...vm.runInContext('PICK_WORDS', pickHarness().context) };
+  const start = (bar = words.popup) => vm.runInContext(`(${pickHarness().context.pickPage.toString()})`, context)('n1', { ...words, bar });
+  const part = (css) => made.find((n) => n.style.cssText?.includes(css) && !n.removed);
+  const ev = (type, more = {}) => ({ type, isTrusted: true, button: 0, clientX: 50, clientY: 50, cancelable: true, stopped: 0, prevented: 0, stopPropagation() { this.stopped++; }, stopImmediatePropagation() { this.stopped++; }, preventDefault() { this.prevented++; }, ...more });
+  const fire = (n, e) => { for (const f of n?.handlers[e.type] || []) f(e); return e; };
+  const key = (e) => { for (const f of win.keydown || []) f(e); return e; };
+  return { context, made, win, sent, timers, html, button, host, words, start, part, ev, fire, key, layer: () => part('cursor:crosshair'), toast: () => made.find((n) => n.style.cssText?.includes('bottom:24px')) };
+}
+
+test('pick (P116): the layer\'s script stands alone — a closed shadow root over the page; the pointer\'s element is boxed, a page script\'s or a right click picks nothing, the person\'s click marks it and copies the line', async () => {
+  const p = pickPageRun();
+  assert.equal(p.start(), true);
+  const host = p.host();
+  assert.equal(json([host.shadowMode, p.html.children.includes(host), host.style.cssText]), json(['closed', true, 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none']));
+  assert.equal(p.part('linear-gradient').textContent, 'Click the element you mean · Esc to cancel');
+  p.fire(p.layer(), p.ev('pointermove'));
+  assert.equal(json([p.part('border:2px solid').style.display, p.part('max-width:60vw').textContent]), json(['block', 'button "Save"']));
+  const down = p.fire(p.layer(), p.ev('pointerdown'));
+  assert.equal(json([down.stopped, down.prevented]), json([1, 1]), 'the page gets no press, no focus move, no text selection');
+  p.fire(p.layer(), p.ev('click', { isTrusted: false }));
+  p.fire(p.layer(), p.ev('click', { button: 2 }));
+  assert.equal(p.sent.length, 0);
+  let copied = null;
+  const q = pickPageRun({ writeText: async (t) => { copied = t; } });
+  q.start();
+  q.fire(q.layer(), q.ev('click'));
+  await settle();
+  assert.equal(json(q.sent), json([{ type: 'pick-done', nonce: 'n1', mark: 'n1' }]), 'the element carries the mark while the worker reads it');
+  assert.equal(q.button.getAttribute('data-bridge-pick'), null, 'and loses it after');
+  assert.equal(copied, 'id:5 @e3 --profile poplar — button "Save" (example.com/; css: #save)');
+  assert.equal(q.toast().textContent, 'Copied ✓ — paste it to your agent');
+  assert.equal(q.timers.at(-1).ms, 2000);
+  q.timers.at(-1).fn();
+  assert.equal(json([q.host(), q.win.keydown.length, q.win.pointerdown.length, q.win.scroll.length, typeof q.context.__bridgePickEnd]), json([undefined, 0, 0, 0, 'undefined']), 'gone after 2 s, listeners and all');
+});
+
+test('pick (P116): Esc cancels; no clipboard shows the line to copy by hand; an answer of "over" says not picked; the agent\'s pick says sent; a second start ends the first; a PDF has no layer', async () => {
+  const esc = pickPageRun();
+  esc.start(esc.words.agent);
+  assert.equal(esc.part('linear-gradient').textContent, 'Your agent asks you to click the element you mean · Esc to cancel');
+  esc.key(esc.ev('keydown', { key: 'Escape', isTrusted: false }));
+  assert.ok(esc.host(), "a page's own Escape is not the person's");
+  const e = esc.key(esc.ev('keydown', { key: 'Escape' }));
+  assert.equal(json([esc.sent, esc.host(), e.prevented]), json([[{ type: 'pick-cancel', nonce: 'n1' }], undefined, 1]));
+
+  const manual = pickPageRun({ writeText: async () => { throw new Error('Document is not focused.'); } });
+  manual.start();
+  manual.fire(manual.layer(), manual.ev('click'));
+  await settle();
+  const toast = manual.toast();
+  assert.equal(json([toast.children[0], toast.children[1].textContent, toast.style.pointerEvents]), json(['Copy this line and paste it to your agent (Esc closes this):', 'id:5 @e3 --profile poplar — button "Save" (example.com/; css: #save)', 'auto']));
+  assert.equal(manual.timers.length, 0, 'it stays until Esc or a click away');
+  for (const f of manual.win.pointerdown) f({ target: manual.host() });
+  assert.ok(manual.host(), 'a click on the line itself keeps it');
+  for (const f of manual.win.pointerdown) f({ target: manual.button });
+  assert.equal(manual.host(), undefined);
+
+  const over = pickPageRun({ reply: { ok: false, error: PICK_OVER } });
+  over.start();
+  over.fire(over.layer(), over.ev('click'));
+  await settle();
+  assert.equal(over.toast().textContent, 'Not picked: ' + PICK_OVER);
+
+  const agent = pickPageRun({ reply: { ok: true } });
+  agent.start(agent.words.agent);
+  agent.fire(agent.layer(), agent.ev('click'));
+  await settle();
+  assert.equal(agent.toast().textContent, 'Sent ✓ — your agent has it');
+
+  const twice = pickPageRun();
+  twice.start();
+  const first = twice.host();
+  twice.start();
+  assert.equal(json([first.removed, twice.made.filter((n) => n.id === 'bridge-pick' && !n.removed).length]), json([true, 1]));
+
+  const pdf = pickPageRun({ contentType: 'application/pdf' });
+  assert.equal(pdf.start(), 'pdf');
+  assert.equal(pdf.html.children.length, 0);
+});
+
+test('pick (P116): a click on a tab in pick mode says so — the layer is no overlay to close', () => {
+  const layer = { id: 'bridge-pick', tagName: 'DIV', className: '', innerText: '', contains: () => false, closest: () => null };
+  const el = { localName: 'button', id: 'save', contains: () => false, click() {}, getRootNode: () => ({ nodeType: 9 }) };
+  const page = vm.createContext({ pierceFromPoint: () => layer, el, at: el, covX: 1, covY: 2, ShadowRoot: class {}, document: {} });
+  assert.throws(() => vm.runInContext(`(() => {${vm.runInContext('COVERAGE_SRC', loadWorker())}})()`, page), /^Error: pick mode is on in this tab \(the person is choosing an element\) and covers the page — wait for its answer, then act$/);
+});
+
+test('pick (P116): only the popup starts pick mode, and only this extension\'s script in a tab answers it', async () => {
+  const started = [];
+  const answered = [];
+  const more = { pickFromPopup: async (tabId) => (started.push(tabId), { ok: true }), pickMessage: async (msg, sender) => (answered.push([msg.type, sender.tab.id]), { ok: true }) };
+  const { send, raw } = popupListener({ more });
+  assert.equal(json(await send({ type: 'pick-start', tabId: 7 })), json({ ok: true }));
+  for (const origin of [{ id: 'bridge', url: 'https://evil.test/', tab: { id: 7 } }, { id: 'other', url: 'chrome-extension://bridge/popup.html' }, { id: 'bridge', url: 'chrome-extension://bridge/popup.html', tab: { id: 7 } }])
+    assert.equal(json(await send({ type: 'pick-start', tabId: 7 }, origin)), json({ ok: false, error: 'Tab controls are restricted to the popup.' }));
+  assert.equal(json(started), json([7]));
+  assert.equal(json(await send({ type: 'pick-done', nonce: 'n1' }, { id: 'bridge', url: 'https://example.com/', frameId: 0, tab: { id: 5 } })), json({ ok: true }));
+  assert.equal(raw({ type: 'pick-done', nonce: 'n1' }, { id: 'other', frameId: 0, tab: { id: 5 } }), undefined, "another extension's message gets no answer");
+  assert.equal(raw({ type: 'pick-cancel', nonce: 'n1' }, { id: 'bridge', url: 'chrome-extension://bridge/popup.html' }), undefined, 'no tab: not a layer in a page');
+  assert.equal(json(answered), json([['pick-done', 5]]));
+  const refused = popupListener({ more: { pickFromPopup: async () => { throw new Error('this tab shows a PDF, which has no elements to point at'); } } });
+  assert.equal(json(await refused.send({ type: 'pick-start', tabId: 7 })), json({ ok: false, error: 'this tab shows a PDF, which has no elements to point at' }));
 });

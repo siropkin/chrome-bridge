@@ -485,6 +485,14 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     login with wait <match> --text "<signed-in text>";
                                     --pixel-change polls the viewport until pixels move
                                     (canvas changes the tree can't see; attaches CDP)
+  pick <match> [--timeout ms]       ask the person to point: the tab shows "click the
+                                    element you mean", and the command answers with the
+                                    one they click (picked button "Save" @e7 (css: #save))
+                                    — act on that @ref; Esc answers "cancelled" (default
+                                    120s, max 280s). The click never reaches the page.
+                                    The person can also start it from the extension's
+                                    popup (Point at an element for my agent) and paste
+                                    you the line: id:<tab> @eN --profile <p> — …
   eval <match> <js|->               '-' reads JS from stdin; output
                                     caps at 50K chars — return less (slice in-page), or fetch --out;
                                     top-level const/let are scoped to each call — re-running
@@ -1322,6 +1330,18 @@ async function runCommand(cmdName, args) {
           (out.left ? `\n${out.left} more were left out: a clip holds at most 100 pictures (or 16 MB), its first ones and the last` : '') +
           (out.missed.length ? `\nno picture of: ${out.missed.join(' · ')}` : '')
       );
+      break;
+    }
+
+    // The person points at an element (P116): pick mode in the tab, and the
+    // answer is the element's ref. The command line only, like cookies: it
+    // waits for the person at this computer, as long as wait --human may.
+    case 'pick': {
+      const [match, ...rest] = args;
+      if (!match || match.startsWith('--') || !(rest.length === 0 || (rest.length === 2 && rest[0] === '--timeout'))) fail('usage: pick <match> [--timeout ms]');
+      const timeout = rest.length ? Number(rest[1]) : 120000;
+      if (!Number.isInteger(timeout) || timeout < 1 || timeout > 280000) fail('--timeout must be 1..280000 ms (the HTTP client gives up at 5 min — run pick again to wait longer)');
+      print(await cmd({ type: 'pick', urlMatch: match, timeout }));
       break;
     }
 

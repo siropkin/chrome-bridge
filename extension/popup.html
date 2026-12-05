@@ -30,6 +30,7 @@
   button { width: 100%; padding: 9px 0; border: 0; border-radius: 8px; background: linear-gradient(135deg, #7c3aed, #4f46e5, #0e7490); color: #fff; font: 600 13px system-ui, sans-serif; cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
   button.secondary { background: #fff; color: #7c3aed; border: 1px solid #c4b5fd; }
+  #pick { margin-top: 10px; }
   button.danger { background: #b91c1c; }
   button.quiet { width: auto; padding: 4px 0; background: none; color: #7c3aed; font-weight: 600; font-size: 12px; }
   button.quiet:hover { text-decoration: underline; }
@@ -119,6 +120,8 @@
   <div id="idle" hidden>
     <button id="copy">Copy tab ID for my agent</button>
     <div class="hint">Paste it in your agent's chat to have it work in this tab.</div>
+    <button id="pick" class="secondary">Point at an element for my agent</button>
+    <div class="hint">Then click it in the page: the line for your agent goes to your clipboard.</div>
   </div>
   <div id="status" class="feedback" role="status"></div>
 </div>

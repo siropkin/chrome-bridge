@@ -350,6 +350,16 @@ chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
   let ref = tab ? 'id:' + tab.id : '';
   $('copy').title = ref;
   $('copy').addEventListener('click', () => copyTo(ref, 'status', `Copied ${ref} ✓ — paste it to your agent`));
+  // Point at an element (P116): pick mode starts in this tab, and the popup
+  // closes so the person can click in the page. A page Chrome keeps extensions
+  // out of (its own pages, the Web Store, a PDF) gets the worker's sentence here.
+  $('pick').addEventListener('click', async () => {
+    $('pick').disabled = true;
+    const r = await chrome.runtime.sendMessage({ type: 'pick-start', tabId: tab?.id }).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    if (r?.ok) return window.close();
+    $('pick').disabled = false;
+    $('status').textContent = "Can't point here: " + (r?.error || 'no answer from the extension');
+  });
   const refreshState = async () => {
     // The worker answers once its stored state is read. A read that wedges
     // would leave "Checking…" for good, so its answer has a time limit; past

@@ -139,6 +139,7 @@
     entry('downloads', 'Local admin', L, 'downloads', RO),
     entry('cookies', 'Network & data', L, 'cookies <match> [name]', RO),
     entry('record', 'Observe', L, 'record <match> <start|stop file.png>', { readOnly: true, diskBound: 'file.png' }),
+    entry('pick', 'Hand-off', L, 'pick <match> [--timeout ms]', RO),
     entry('extreload', 'Local admin', L, 'extreload'),
     entry('emulate', 'Navigate', B, 'emulate <match> <w> <h> [mobile] [dsf=N]'),
     entry('unemulate', 'Navigate', B, 'unemulate <match>'),

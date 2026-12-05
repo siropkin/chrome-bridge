@@ -2155,6 +2155,7 @@ const ACT_VERBS = {
   fetch: ['fetching', 'fetched'],
   cookies: ['reading cookies', 'read cookies'],
   record: ['starting a clip', 'started a clip'],
+  pick: ['🙋 your turn — click what you mean', 'asked you to point at an element'],
 };
 function activityPhrases(msg) {
   if (msg.type === 'note') {
@@ -2579,7 +2580,7 @@ function remapTabId(newTabId, oldTabId) {
 // is idempotent on a non-driven tab, so no entry guard needed; it also clears
 // device emulation (release = the tab is the human's again, ALL of it).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (['diagnostics', 'bridge-state', 'release-active', 'local-toggle', 'local-ask', 'cloud-state', 'cloud-pair', 'cloud-unpair'].includes(msg?.type) &&
+  if (['diagnostics', 'bridge-state', 'release-active', 'local-toggle', 'local-ask', 'cloud-state', 'cloud-pair', 'cloud-unpair', 'pick-start'].includes(msg?.type) &&
       (sender?.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html') || sender.tab)) {
     sendResponse({ ok: false, error: msg.type === 'diagnostics' ? 'Logging settings are restricted to the popup.' : 'Tab controls are restricted to the popup.' });
     return;
@@ -2719,6 +2720,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return { count: drivenTabs.size };
       })
       .then(sendResponse, (error) => sendResponse({ error: String(error) }));
+    return true;
+  }
+  // Point at an element (P116): the popup starts pick mode (checked above:
+  // only the popup); the page's layer, in this extension's own world, says
+  // what the person did. A web page can't send either.
+  if (msg?.type === 'pick-start') {
+    Promise.resolve()
+      .then(() => pickFromPopup(msg.tabId))
+      .then(sendResponse, (error) => sendResponse({ ok: false, error: errMsg(error) }));
+    return true;
+  }
+  if ((msg?.type === 'pick-done' || msg?.type === 'pick-cancel') && sender?.id === chrome.runtime.id && sender.tab?.id != null) {
+    pickMessage(msg, sender).then(sendResponse, (error) => sendResponse({ ok: false, error: errMsg(error) }));
     return true;
   }
 });
@@ -4221,6 +4235,9 @@ const COVERAGE_SRC = `
       if (root.host === top) { covered = false; break; }
   }
   if (covered) {
+    // The pick layer (P116): the person is choosing an element, and a click
+    // would land on the layer, not here. No overlay to close: say what it is.
+    if (top.id === 'bridge-pick') throw new Error('pick mode is on in this tab (the person is choosing an element) and covers the page — wait for its answer, then act');
     const cls = typeof top.className === 'string' && top.className.trim() ? '.' + top.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
     const txt = (top.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
     // The second half (P62): a sticky bar or a menu an earlier hover left open
@@ -8754,6 +8771,420 @@ async function cmdShot(tab, msg) {
   }
 }
 
+// --- pick <match>: the person points at an element (P116) ---------------------
+// "Not that Save, the one in the dialog": words can't point, a person can. Pick
+// mode lays a clear layer over the page, and the person clicks the element they
+// mean; the click never reaches the page. The element gets a ref minted the way
+// snap mints one, so the agent acts on it as on any ref.
+// Two starts: the popup's button (a person's act: the line goes to the
+// clipboard, to paste in the agent's chat) and the agent's `pick` (the answer
+// goes back to it). While the person looks, nothing holds a tab queue or the
+// debugger: the agent can still act on the tab.
+// One pick mode per tab: a new start replaces the one before (its agent hears
+// so). The person means the newest, and a forgotten layer must never block one.
+const picks = new Map(); // tabId -> { nonce, finish }: finish answers the agent's pick, null for the popup's
+const PICK_WORDS = {
+  popup: 'Click the element you mean · Esc to cancel',
+  agent: 'Your agent asks you to click the element you mean · Esc to cancel',
+  copied: 'Copied ✓ — paste it to your agent',
+  sent: 'Sent ✓ — your agent has it',
+  copy: 'Copy this line and paste it to your agent (Esc closes this):',
+  failed: 'Not picked: ',
+};
+// "off-limits to extensions": the words #37's unmark knows (runCommand).
+const PICK_OFF = "this page is off-limits to extensions (Chrome's own pages, the Web Store, other extensions' pages), so there is nothing to point at here — open a website in this tab";
+const PICK_PDF = 'this tab shows a PDF, which has no elements to point at';
+const PICK_OVER = 'this pick is over (it was cancelled, replaced or timed out) — start it again';
+const PICK_ENDS = {
+  cancel: () => 'the person cancelled (Esc) without pointing at an element — ask them in words, or snap the page and find it yourself',
+  timeout: (ms) => `timeout after ${ms}ms — the person did not point at an element; ask them again (pick <match>), or snap the page and find it yourself`,
+  nav: () => 'the tab went to another page before the person pointed at anything — snap it, then pick <match> again if you still need them to point',
+  gone: () => 'the tab was closed while waiting for the person to point',
+  released: () => 'the person took the tab back (⏏) before pointing at anything — it is theirs now',
+  replaced: () => 'pick mode started again on this tab (from the popup or another pick), so this one ended — the newest one gets the element',
+};
+
+// The popup's pick outlives a worker that slept while the person looked for
+// the element: its nonce is kept in storage.session too. (An agent's pick
+// can't: its answer went with the worker.)
+const pickKey = (tabId) => 'pick:' + tabId;
+function pickForget(tabId) {
+  picks.delete(tabId);
+  chrome.storage.session.remove(pickKey(tabId)).catch(() => {});
+}
+async function pickOf(tabId) {
+  if (picks.has(tabId)) return picks.get(tabId);
+  const nonce = (await chrome.storage.session.get(pickKey(tabId)).catch(() => null))?.[pickKey(tabId)];
+  return typeof nonce === 'string' ? { nonce, finish: null } : null;
+}
+
+// Runs in the page, in the extension's own world: the page can't see the
+// layer (a closed shadow root) or fake its events. Self-contained, as Chrome
+// sends the function's text alone. Styles go through the CSSOM, which no page
+// CSP refuses. Returns 'pdf' for Chrome's PDF viewer.
+function pickPage(nonce, words) {
+  window.__bridgePickEnd?.();
+  if (document.contentType === 'application/pdf') return 'pdf';
+  const make = (name, css) => {
+    const e = document.createElement(name);
+    e.style.cssText = css;
+    return e;
+  };
+  const FONT = 'font:600 14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;';
+  const host = make('div', 'all:initial;position:fixed;inset:0;z-index:2147483647;pointer-events:none');
+  host.id = 'bridge-pick'; // bridge-: the bridge's own node (snap's and click's page paths skip those)
+  const root = host.attachShadow({ mode: 'closed' });
+  const layer = make('div', 'position:fixed;inset:0;pointer-events:auto;cursor:crosshair;background:transparent');
+  const box = make('div', 'position:fixed;display:none;pointer-events:none;box-sizing:border-box;border:2px solid #6d28d9;border-radius:3px;background:rgba(109,40,217,.12)');
+  const tag = make('div', 'position:fixed;display:none;pointer-events:none;max-width:60vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 6px;border-radius:4px;color:#fff;background:#4f46e5;' + FONT.replace('14px', '12px'));
+  const bar = make('div', 'position:fixed;left:50%;top:12px;transform:translateX(-50%);pointer-events:none;white-space:nowrap;padding:8px 16px;border-radius:999px;color:#fff;background:linear-gradient(90deg,#7c3aed,#4f46e5,#0891b2);box-shadow:0 4px 16px rgba(0,0,0,.3);' + FONT);
+  const toast = make('div', 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);display:none;pointer-events:none;max-width:80vw;padding:10px 16px;border-radius:10px;color:#fff;background:#1e1b4b;box-shadow:0 4px 16px rgba(0,0,0,.3);' + FONT);
+  bar.textContent = words.bar;
+  root.append(layer, box, tag, bar, toast);
+  document.documentElement.append(host);
+
+  // What the person means is the control, not the word inside it: a click on
+  // a button's label is the button. Anything else is taken as it is.
+  const HIT = 'a[href],button,input,select,textarea,summary,label,img,iframe,h1,h2,h3,h4,h5,h6,[contenteditable=""],[contenteditable=true],[contenteditable=plaintext-only],' +
+    ['button', 'link', 'checkbox', 'radio', 'switch', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'combobox', 'textbox', 'searchbox', 'slider', 'spinbutton', 'treeitem'].map((r) => '[role=' + r + ']').join(',');
+  const ours = (e) => e === host || String(e.id).startsWith('bridge-'); // the layer, the pill
+  // Below the layer, into open shadow roots. A closed one answers with its
+  // host, and a frame with the frame: what a ref can reach.
+  const under = (x, y) => {
+    let el = document.elementsFromPoint(x, y).find((e) => !ours(e));
+    for (let sr; el && (sr = el.shadowRoot); ) {
+      const inner = sr.elementsFromPoint(x, y).find((e) => !ours(e));
+      if (!inner || inner === el || inner.getRootNode() !== sr) break;
+      el = inner;
+    }
+    return el ? el.closest(HIT) || el : null;
+  };
+  // The tag over the box: the kind and the words, a rough guess (the ref's
+  // own key is made in the page's world). Never a field's value: it can be a password.
+  const ROLE = { A: 'link', BUTTON: 'button', SELECT: 'combobox', TEXTAREA: 'textbox', SUMMARY: 'button', IMG: 'img', IFRAME: 'frame', LABEL: 'label' };
+  const INPUT = { checkbox: 'checkbox', radio: 'radio', range: 'slider', button: 'button', submit: 'button', reset: 'button', search: 'searchbox', file: 'file' };
+  const label = (e) => {
+    const t = e.tagName;
+    const role = e.getAttribute('role') || (t === 'INPUT' ? INPUT[e.type] || 'textbox' : ROLE[t] || (/^H[1-6]$/.test(t) ? 'heading' : e.localName));
+    const name = (e.getAttribute('aria-label') || e.getAttribute('alt') || e.getAttribute('placeholder') || e.innerText || e.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+    return role + (name ? ' "' + (name.length > 40 ? name.slice(0, 39) + '…' : name) + '"' : '');
+  };
+  let last = null;
+  let shown = null;
+  let picking = true;
+  let timer = 0;
+  const show = (x, y) => {
+    last = [x, y];
+    bar.style.top = y < 64 ? 'auto' : '12px'; // out of the way of what is under it
+    bar.style.bottom = y < 64 ? '12px' : 'auto';
+    const el = under(x, y);
+    if (!el) {
+      box.style.display = tag.style.display = 'none';
+      shown = null;
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+    if (el !== shown) tag.textContent = label(el);
+    shown = el;
+    Object.assign(tag.style, { display: 'block', left: Math.max(0, r.left) + 'px', top: (r.top >= 22 ? r.top - 22 : r.bottom + 2) + 'px' });
+  };
+  const end = () => {
+    clearTimeout(timer);
+    removeEventListener('keydown', onKey, true);
+    removeEventListener('pointerdown', onDown, true);
+    removeEventListener('scroll', onScroll, true);
+    host.remove();
+    if (window.__bridgePickEnd === end) delete window.__bridgePickEnd;
+  };
+  const say = (text, ms) => {
+    toast.textContent = text;
+    toast.style.display = 'block';
+    timer = setTimeout(end, ms);
+  };
+  const copy = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {}
+    const t = make('textarea', 'position:fixed;top:0;left:0;opacity:0');
+    t.value = text;
+    root.append(t);
+    t.focus();
+    t.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {}
+    t.remove();
+    return ok;
+  };
+  // The mark is how the page's own world finds the element (this world's
+  // nodes are the same nodes, but its refs live there): one attribute with the
+  // nonce, taken off at once.
+  const pick = async (el) => {
+    picking = false;
+    for (const e of [layer, box, tag, bar]) e.remove();
+    el.setAttribute('data-bridge-pick', nonce);
+    let r;
+    try {
+      r = await chrome.runtime.sendMessage({ type: 'pick-done', nonce });
+    } catch (e) {
+      r = { ok: false, error: String(e?.message || e) };
+    }
+    if (el.getAttribute('data-bridge-pick') === nonce) el.removeAttribute('data-bridge-pick');
+    if (!r?.ok) return say(words.failed + (r?.error || 'chrome-bridge did not answer'), 5000);
+    if (!r.line) return say(words.sent, 2000);
+    if (await copy(r.line)) return say(words.copied, 2000);
+    // No clipboard: the line itself, one click selects all of it.
+    const line = make('div', 'margin-top:6px;padding:6px 8px;border-radius:6px;background:#312e81;font:13px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;cursor:text;user-select:all;-webkit-user-select:all');
+    line.textContent = r.line;
+    toast.replaceChildren(words.copy, line);
+    toast.style.display = 'block';
+    toast.style.pointerEvents = 'auto';
+  };
+  // The page gets none of the pointer's events while the layer is up.
+  const block = (e) => {
+    e.stopPropagation();
+    if (e.cancelable && /down|context/.test(e.type)) e.preventDefault(); // no focus move, no text selection, no menu
+  };
+  for (const k of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointermove', 'mousemove', 'pointerover', 'pointerout', 'mouseover', 'mouseout']) layer.addEventListener(k, block);
+  layer.addEventListener('pointermove', (e) => show(e.clientX, e.clientY));
+  layer.addEventListener('click', (e) => {
+    if (!e.isTrusted || e.button !== 0 || !picking) return;
+    const el = under(e.clientX, e.clientY);
+    if (el) pick(el);
+  });
+  // The wheel still scrolls what is under the pointer (the layer would take
+  // it): the nearest box that can still move that way, else the page.
+  layer.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
+      let dx = e.deltaX * k;
+      let dy = e.deltaY * k;
+      if (e.shiftKey && !dx) [dx, dy] = [dy, 0];
+      const room = (n, d, at, size, view) => (d > 0 ? n[at] + n[view] < n[size] - 1 : d < 0 && n[at] > 0);
+      let target = document.scrollingElement || document.documentElement;
+      for (let n = under(e.clientX, e.clientY); n && n !== document.documentElement && n !== document.body; ) {
+        const s = getComputedStyle(n);
+        if ((/auto|scroll|overlay/.test(s.overflowY) && room(n, dy, 'scrollTop', 'scrollHeight', 'clientHeight')) || (/auto|scroll|overlay/.test(s.overflowX) && room(n, dx, 'scrollLeft', 'scrollWidth', 'clientWidth'))) {
+          target = n;
+          break;
+        }
+        const r = n.getRootNode();
+        n = n.parentElement || (r.nodeType === 11 ? r.host : null);
+      }
+      target.scrollBy(dx, dy);
+    },
+    { passive: false }
+  );
+  const onScroll = () => picking && last && show(...last);
+  const onKey = (e) => {
+    if (!e.isTrusted || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (picking) chrome.runtime.sendMessage({ type: 'pick-cancel', nonce }).catch(() => {});
+    end();
+  };
+  const onDown = (e) => !picking && e.target !== host && end(); // a click away closes the line
+  addEventListener('keydown', onKey, true);
+  addEventListener('pointerdown', onDown, true);
+  addEventListener('scroll', onScroll, true);
+  window.__bridgePickEnd = end;
+  return true;
+}
+
+// Runs in the page's own world, where snap keeps its refs: finds the element
+// the pick marked, takes the mark off, and gives it a ref the way snap does
+// (the same table, counter and role+name key, so a later snap shows the same
+// @eN, and an element that already has one keeps it). The css is the fallback
+// for a ref that is gone; it is checked with the lookup click uses, across
+// open shadow roots too.
+const pickMintSrc = (nonce) => `(() => {
+  ${DEEPQ}
+  const marked = deepAll('[data-bridge-pick=' + ${JSON.stringify(JSON.stringify(String(nonce)))} + ']', document);
+  for (const e of marked) e.removeAttribute('data-bridge-pick');
+  if (marked.length !== 1) throw new Error(marked.length ? 'the page copied the mark onto other elements, so which one was meant is unclear' : 'the element left the page before it could be read');
+  const el = marked[0];
+  const refs = (window.__bridgeRefs = window.__bridgeRefs || {});
+  let n = (window.__bridgeRefN = window.__bridgeRefN || 0);
+  const role = roleOf(el);
+  const name = nameOf(el, role);
+  const key = (role || 'container') + ' ' + name;
+  let ref = el.__bridgeRef;
+  if (ref && (refs[ref] !== el || el.__bridgeRefKey !== key)) {
+    if (refs[ref] === el) delete refs[ref];
+    ref = null;
+  }
+  if (!ref) {
+    ref = 'e' + ++n;
+    window.__bridgeRefN = n;
+    el.__bridgeRef = ref;
+    el.__bridgeRefKey = key;
+  }
+  refs[ref] = el;
+  // One step per element: its id where that is a plain word and the only one
+  // in its root, else its tag, and its place among same-tag siblings when it
+  // has some. The shortest tail that finds it first.
+  const part = (e) => {
+    if (e.id && /^[A-Za-z][\\w-]*$/.test(e.id) && e.getRootNode().querySelectorAll('#' + e.id).length === 1) return '#' + e.id;
+    if (!/^[a-z][a-z0-9-]*$/.test(e.localName)) return null;
+    const same = [...(e.parentElement || e.parentNode).children].filter((s) => s.localName === e.localName);
+    return same.length > 1 ? e.localName + ':nth-of-type(' + (same.indexOf(e) + 1) + ')' : e.localName;
+  };
+  const inRoot = (e) => {
+    const root = e.getRootNode();
+    const steps = [];
+    for (let c = e; c; c = c.parentElement) {
+      const p = part(c);
+      if (!p) return null;
+      steps.unshift(p);
+      const s = steps.join(' > ');
+      if (root.querySelector(s) === e) return s;
+    }
+    return null;
+  };
+  // Inside an open shadow root: the host's selector, a space, then the inside
+  // one (the form click's lookup splits at the space).
+  const cssOf = (e) => {
+    const own = inRoot(e);
+    const root = e.getRootNode();
+    if (!own || root === document) return own;
+    if (root.nodeType !== 11 || !root.host) return null;
+    const outer = cssOf(root.host);
+    return outer && outer + ' ' + own;
+  };
+  let css = null;
+  try {
+    css = cssOf(el);
+    if (css && deepQuery(css) !== el) css = null;
+  } catch {
+    css = null;
+  }
+  return { ref, role: role || 'container', name, css, shadow: el.getRootNode() !== document };
+})()`;
+
+// A name as both answers show it: quoted, at most 80 characters (cut by
+// character, never half of one).
+const pickName = (name) => (name ? ' ' + JSON.stringify([...name].slice(0, 80).join('')) : '');
+// The line the popup copies, for the person to paste in their agent's chat:
+// what a command needs first, then what it is in words. The address loses its
+// query and fragment: they can hold a token, and the line goes into a chat.
+function pickLine(tab, profile, got) {
+  let at = '';
+  try {
+    const u = new URL(tab.url);
+    at = u.host + u.pathname;
+  } catch {}
+  const css = got.css ? '; css: ' + got.css : got.shadow ? '; inside a web component' : '';
+  return `id:${tab.id} @${got.ref}${profile ? ' --profile ' + profile : ''} — ${got.role}${pickName(got.name)} (${at}${css})`;
+}
+// The agent's answer.
+function pickSaid(got) {
+  return `picked ${got.role}${pickName(got.name)} @${got.ref}${got.css ? ` (css: ${got.css})` : got.shadow ? ' (inside a web component: use the ref)' : ''}`;
+}
+
+async function pickStart(tab, finish = null) {
+  let u = null;
+  try {
+    u = new URL(tab.url || '');
+  } catch {}
+  if (!u || !/^(https?|file):$/.test(u.protocol) || u.host === 'chromewebstore.google.com' || (u.host === 'chrome.google.com' && u.pathname.startsWith('/webstore'))) throw new Error(PICK_OFF);
+  const old = picks.get(tab.id);
+  pickForget(tab.id);
+  old?.finish?.({ how: 'replaced' });
+  const nonce = crypto.randomUUID();
+  let r;
+  try {
+    r = await notBehindQuestion(tab.id, chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', func: pickPage, args: [nonce, { ...PICK_WORDS, bar: finish ? PICK_WORDS.agent : PICK_WORDS.popup }] }));
+  } catch (e) {
+    throw e?.held ? e : new Error(wrapErr(e));
+  }
+  if (r?.[0]?.result === 'pdf') throw new Error(PICK_PDF);
+  const me = { nonce, finish };
+  picks.set(tab.id, me);
+  if (!finish) chrome.storage.session.set({ [pickKey(tab.id)]: nonce }).catch(() => {});
+  return me;
+}
+// Takes pick mode off a tab whose pick ended without the person (timeout, a
+// tab released): best effort, the page may be gone.
+function pickEnd(tabId) {
+  chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, world: 'ISOLATED', func: () => window.__bridgePickEnd?.() }).catch(() => {});
+}
+// The popup's button: a person's act, so no Ask me first and no mark on the tab.
+async function pickFromPopup(tabId) {
+  if (!Number.isInteger(tabId)) throw new Error('there is no tab here to point in');
+  await pickStart(await chrome.tabs.get(tabId));
+  return { ok: true };
+}
+// The page's pick-done / pick-cancel. Only the top frame of the tab the pick
+// runs in, with that pick's nonce: an old layer, another tab or a frame gets
+// "over", and nothing is minted.
+async function pickMessage(msg, sender) {
+  const tabId = sender.tab.id;
+  const p = await pickOf(tabId);
+  if (!p || sender.frameId !== 0 || typeof msg.nonce !== 'string' || msg.nonce !== p.nonce) return { ok: false, error: PICK_OVER };
+  pickForget(tabId);
+  if (msg.type === 'pick-cancel') {
+    p.finish?.({ how: 'cancel' });
+    return { ok: true };
+  }
+  let got;
+  try {
+    got = await runEval(tabId, pickMintSrc(msg.nonce));
+  } catch (e) {
+    const error = errMsg(wrapErr(e));
+    p.finish?.({ how: 'error', error });
+    return { ok: false, error };
+  }
+  if (p.finish) return p.finish({ how: 'picked', got }) ? { ok: true } : { ok: false, error: 'your agent stopped waiting before the pick arrived' };
+  await idReady;
+  return { ok: true, line: pickLine(sender.tab, PROFILE_NAME, got) };
+}
+
+// pick <match>: the same pick mode, started by the agent; it waits for the
+// person like wait --human (the server gives it the same 285 s).
+async function cmdPick(msg) {
+  if (cloudLink(msg._link)) throw new Error('pick is for the command line only: it waits for the person at this computer');
+  const tab = await findTab(msg);
+  const timeout = Math.min(Number.isInteger(msg.timeout) && msg.timeout > 0 ? msg.timeout : 120_000, 280_000);
+  let answer;
+  let settled = false;
+  const said = new Promise((r) => (answer = r));
+  // The first end wins; a later one (a pick that lands after the timeout) hears false.
+  const finish = (r) => {
+    if (settled) return false;
+    settled = true;
+    answer(r);
+    return true;
+  };
+  const me = await pickStart(tab, finish);
+  const t = setTimeout(() => finish({ how: 'timeout' }), timeout);
+  const iv = setInterval(async () => {
+    const now = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!now) finish({ how: 'gone' });
+    else if (now.url !== tab.url) finish({ how: 'nav' });
+    else if (!drivenTabs.has(tab.id)) finish({ how: 'released' });
+  }, 1000);
+  let r;
+  try {
+    r = await said;
+  } finally {
+    clearTimeout(t);
+    clearInterval(iv);
+    if (picks.get(tab.id) === me) {
+      pickForget(tab.id);
+      pickEnd(tab.id);
+    }
+  }
+  if (r.how === 'picked') return pickSaid(r.got);
+  if (PICK_ENDS[r.how]) throw new Error(PICK_ENDS[r.how](timeout));
+  throw new Error(`the pick failed: ${r.error} — run pick <match> again`);
+}
+
 // --- record <match> start|stop: a clip of a tab's steps (backlog 33) -----------
 // Round 2's steps job: the agent took a screenshot per step and joined them with
 // ffmpeg, which happened to be installed. `start` takes a picture of the tab now
@@ -9697,6 +10128,7 @@ async function handle(msg) {
   if (msg.type === 'cookies') return cmdCookies(msg);
 
   if (msg.type === 'record') return cmdRecord(msg);
+  if (msg.type === 'pick') return cmdPick(msg);
 
   if (msg.type === 'shot') {
     const tab = await findTab(msg);

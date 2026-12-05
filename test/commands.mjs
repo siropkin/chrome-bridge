@@ -55,6 +55,16 @@ test('registry entries are well-formed and every name or alias resolves once', (
   assert.equal(C.lookup('constructor'), null);
 });
 
+test('pick (P116): the command line\'s own — the shared parser refuses it, no tool names it, it changes no page, and its usage is the CLI\'s', async () => {
+  const e = C.lookup('pick');
+  assert.equal(json([e.scope, e.group, e.readOnly, e.destructive, e.diskBound, e.pageCode, e.title, e.usage]), json(['local-only', 'Hand-off', true, false, false, false, '', 'pick <match> [--timeout ms]']));
+  await assert.rejects(() => parse('pick m'), /^Error: pick is local-only — /);
+  assert.ok(!C.TOOLS.some((t) => t.command === 'pick' || /\bpick </.test(t.description)), 'no Cloud Bridge tool starts it: it waits for the person at this computer');
+  const cli = fs.readFileSync(new URL('../cli.mjs', import.meta.url), 'utf8');
+  assert.ok(cli.includes(`\n  ${e.usage}  `), "the registry's usage is cli.mjs USAGE's synopsis");
+  assert.ok(cli.includes("case 'pick': {"), 'the CLI parses it itself, as it does every local-only command');
+});
+
 test('record (backlog 33): the command line\'s own, like cookies — the shared parser refuses it, no tool names it, it changes no page and writes a file, and its usage is the CLI\'s', async () => {
   const e = C.lookup('record');
   assert.equal(json([e.scope, e.readOnly, e.destructive, e.diskBound, e.pageCode, e.usage]), json(['local-only', true, false, 'file.png', false, 'record <match> <start|stop file.png>']));

@@ -336,7 +336,7 @@ try {
     // scope 'layer': a modal appended past the cut — cli echoes it to stderr too.
     if (msg.type === 'snap' && msg.scope === 'layer')
       return respond('tree line A\n… truncated at 300 nodes\n(modal layer past the cut — shown anyway; drill: snap <match> @ref)\ndialog @e9 modal\n  button "Accept all" @e10');
-    if (['snap', 'press', 'type', 'hover', 'net', 'perf', 'click', 'fill', 'paste', 'navigate', 'scroll', 'ask', 'upload', 'console', 'note', 'measure', 'grid', 'open', 'close', 'mark', 'release', 'activate', 'unemulate', 'wait', 'emulate', 'resize', 'dialog', 'drag', 'clear', 'cookies'].includes(msg.type)) return respond(msg); // echo for flag-parsing checks
+    if (['snap', 'press', 'type', 'hover', 'net', 'perf', 'click', 'fill', 'paste', 'navigate', 'scroll', 'ask', 'upload', 'console', 'note', 'measure', 'grid', 'open', 'close', 'mark', 'release', 'activate', 'unemulate', 'wait', 'emulate', 'resize', 'dialog', 'drag', 'clear', 'cookies', 'pick'].includes(msg.type)) return respond(msg); // echo for flag-parsing checks
     return respond(null);
   });
   await new Promise((r) => setTimeout(r, 100));
@@ -601,6 +601,18 @@ try {
   assert(cookiesOne.status === 0 && cookiesOne.stdout.includes('"type":"cookies"') && cookiesOne.stdout.includes('"name":"sid"'), 'cli cookies <match> <name> asks for that cookie', cookiesOne.stdout + cookiesOne.stderr);
   const cookiesBad = await cli('cookies');
   assert(cookiesBad.status !== 0 && cookiesBad.stderr.includes('usage: cookies <match> [name]'), 'cli cookies needs a <match>', cookiesBad.stdout + cookiesBad.stderr);
+  // pick (P116): the command line's own; it waits for the person like wait --human (default 120s, max 280s: the HTTP client's 5-min wall).
+  const pickDefault = await cli('pick', 'example.com');
+  assert(pickDefault.status === 0 && pickDefault.stdout.includes('"type":"pick"') && pickDefault.stdout.includes('"urlMatch":"example.com"') && pickDefault.stdout.includes('"timeout":120000'), 'cli pick: default 120s', pickDefault.stdout + pickDefault.stderr);
+  const pickLong = await cli('pick', 'example.com', '--timeout', '200000');
+  assert(pickLong.status === 0 && pickLong.stdout.includes('"timeout":200000'), 'cli pick --timeout passes through', pickLong.stdout + pickLong.stderr);
+  const pickCap = await cli('pick', 'example.com', '--timeout', '300000');
+  assert(pickCap.status !== 0 && pickCap.stderr.includes('--timeout must be 1..280000 ms'), 'cli pick caps at 280s (the 5-min HTTP wall)', pickCap.stdout + pickCap.stderr);
+  for (const argv of [['pick'], ['pick', 'example.com', '@e1'], ['pick', 'example.com', '--timeout'], ['pick', '--timeout', '5000']]) {
+    const r = await cli(...argv);
+    assert(r.status !== 0 && r.stderr.includes('usage: pick <match> [--timeout ms]'), `cli ${argv.join(' ')} is a usage error`, r.stdout + r.stderr);
+  }
+  assert(fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8').includes("if ((msg.type === 'wait' && msg.human) || msg.type === 'pick') return await ask(seat, msg, 285_000, dispatch);"), 'server: pick gets the 285 s a wait --human gets (the 70 s cap would end it while the person looks)');
   // record (backlog 33): a file that is no .png, or a wrong form, is refused before anything is sent.
   const clipPath = scratchFile('clip-dir/steps.png');
   const recordGif = await cli('record', 'example.com', 'stop', scratchFile('steps.gif'));

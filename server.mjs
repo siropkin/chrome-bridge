@@ -505,7 +505,8 @@ async function route(msg, dispatch) {
   // `wait --human` blocks for minutes (CAPTCHA/2FA handoff) — the 70s command
   // cap would kill it mid-handoff. 285s, just under the CLI HTTP client's
   // 5-min wall, which is the real ceiling (undici aborts the fetch at 300s).
-  if (msg.type === 'wait' && msg.human) return await ask(seat, msg, 285_000, dispatch);
+  // `pick` waits for the person the same way (they look for the element).
+  if ((msg.type === 'wait' && msg.human) || msg.type === 'pick') return await ask(seat, msg, 285_000, dispatch);
   // `type` pays per-char: the inter-key cadence PLUS the page's own per-event
   // framework work (a heavy block editor spends ~50-100ms per keystroke —
   // #29/#32: a 650-char payload legitimately needs >70s, and a timed-out

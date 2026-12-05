@@ -347,6 +347,7 @@ test('popup setup restarts fetched code and reloads stale extensions', () => {
 function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }, healthDown = false, manifestVersion, clipboard, management, abortSignal = AbortSignal, platform } = {}) {
   const elements = new Map();
   const fetched = [];
+  const closed = []; // window.close() calls: the popup shuts itself (pick mode)
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, { value: '', checked: false, hidden: true, handlers: {}, addEventListener(type, handler) { this.handlers[type] = handler; } });
     return elements.get(id);
@@ -356,6 +357,7 @@ function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }
     URL, // a real popup has it; the Cloud section reads the hub's host with it
     fetch: async (url, init) => { fetched.push([url, init]); if (healthDown) throw new Error('connection refused'); return { json: async () => health }; },
     AbortSignal: abortSignal,
+    window: { close: () => closed.push(true) },
     ...(clipboard ? { navigator: { clipboard, platform } } : {}),
     chrome: { tabs: { query: async () => tab ? [tab] : [] }, runtime: { sendMessage, ...(manifestVersion ? { getManifest: () => ({ version: manifestVersion }) } : {}) }, ...(management ? { management } : {}) },
   });
@@ -365,7 +367,7 @@ function popupHarness(sendMessage, { tab, health = { ok: true, extension: true }
     element('open-settings').handlers.click();
     await settle();
   };
-  return { element, settle, open, fetched };
+  return { element, settle, open, fetched, closed };
 }
 // The worker as the popup sees it: its state, and the server's own word on its folder and versions
 // over the proven link (`about`: an object; 'down' = what the worker answers while that link is
@@ -542,6 +544,35 @@ test('popup shows one card per state: setup when the bridge is down, the tab ID 
   assert.equal(up.element('status').textContent, 'Copied id:7 --profile poplar ✓ — paste it to your agent');
   assert.equal(up.element('profile-name').textContent, 'poplar', 'the header names the profile the way agents do');
   assert.equal(up.element('profile').hidden, false);
+});
+
+test('popup Point at an element (P116): the button starts pick mode in this tab and the popup closes; a tab Chrome keeps extensions out of gets the worker\'s sentence, and the popup stays', async () => {
+  const sent = [];
+  const worker = (answer) => async (m) => {
+    if (m.type === 'pick-start') {
+      sent.push(m);
+      return answer;
+    }
+    return m.type === 'bridge-state' ? { count: 0, active: false, connected: true, profile: 'poplar' } : {};
+  };
+  const ok = popupHarness(worker({ ok: true }), { tab: { id: 7 } });
+  await ok.settle();
+  assert.equal(ok.element('idle').hidden, false, 'the button sits on the idle card, under Copy tab ID');
+  await ok.element('pick').handlers.click();
+  assert.equal(JSON.stringify(sent), JSON.stringify([{ type: 'pick-start', tabId: 7 }]));
+  assert.equal(ok.closed.length, 1, 'the popup closes so the person can click in the page');
+  const off = "this page is off-limits to extensions (Chrome's own pages, the Web Store, other extensions' pages), so there is nothing to point at here — open a website in this tab";
+  const chromePage = popupHarness(worker({ ok: false, error: off }), { tab: { id: 9, url: 'chrome://settings' } });
+  await chromePage.settle();
+  await chromePage.element('pick').handlers.click();
+  assert.equal(chromePage.closed.length, 0, 'nothing to point at: the popup stays to say so');
+  assert.equal(chromePage.element('status').textContent, "Can't point here: " + off);
+  assert.equal(chromePage.element('pick').disabled, false, 'the button can be pressed again (on another page)');
+  const silent = popupHarness(async (m) => { if (m.type === 'pick-start') throw new Error('Could not establish connection. Receiving end does not exist.'); return {}; }, { tab: { id: 7 } });
+  await silent.settle();
+  await silent.element('pick').handlers.click();
+  assert.equal(silent.closed.length, 0);
+  assert.equal(silent.element('status').textContent, "Can't point here: Could not establish connection. Receiving end does not exist.");
 });
 
 test('popup update banner: version drift shows it with a copyable update prompt; in step or a server without a version stays quiet', async () => {

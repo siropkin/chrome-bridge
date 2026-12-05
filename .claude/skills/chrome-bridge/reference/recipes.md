@@ -104,9 +104,15 @@ New errors come to you without asking: every command on a driven tab prints `⚠
 
 `wait <match> --js "<expr>"` re-evaluates the expression on every DOM mutation, with a 200ms backstop, until it is truthy. It then prints the value (`condition met` for `true`, `found <tag>` for an element). Use it for any condition `--text` and css can't express: counts, attribute values, app-store fields (page globals are visible), or `await fetch(…)` status checks. It replaces the `eval "await new Promise(r => setTimeout(r, 3000)); …"` pattern and shell `while eval …; sleep` loops. Those burn a tool call per poll and guess at timing; this returns the moment the state lands. A timeout reports the last value, or the predicate's last error.
 
+## Ask the person to point: pick <match>
+
+The person says "fix that button" and the snap has three that fit. Don't guess, and don't ask for a selector: `pick <match>` shows a bar in their tab ("Your agent asks you to click the element you mean · Esc to cancel") and a box that follows the pointer. Tell them in the chat to click it. The answer is `picked button "Save" @e7 (css: #save)`: act on `@e7` as on any ref (`click <match> @e7`). Their click goes to the bridge, not the page, so nothing was pressed. Esc answers `the person cancelled (Esc) …`; no click in 2 minutes answers `timeout after 120000ms …` (`--timeout` up to 280000). While they look, the tab is still yours and reads on it run as usual; a click there answers that pick mode covers the page.
+
+The person can do it without you asking: popup → Point at an element for my agent, then a click in the page copies a line like `id:812 @e7 --profile poplar — button "Save" (example.com/settings; css: #save)`. Use it as it is: `click id:812 @e7 --profile poplar`. A ref ends with its page: after a reload or navigation the answer is `element not found: @e7 …`; then use the css from the line, or snap and find it by its name.
+
 ## A job longer than one command
 
-One command gets 70 seconds (a `wait` at most 60; only `wait --human` and a long `type` get more). Past that the answer is `extension timeout after dispatch …`. A script that holds the page without a break (a synchronous loop) ends sooner, after about 8 s, with `the page has run no script for …` (the same words as a page behind a pop-up question): give it `await`s. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
+One command gets 70 seconds (a `wait` at most 60; only `wait --human`, `pick` and a long `type` get more). Past that the answer is `extension timeout after dispatch …`. A script that holds the page without a break (a synchronous loop) ends sooner, after about 8 s, with `the page has run no script for …` (the same words as a page behind a pop-up question): give it `await`s. For page work that takes longer (paging through an API, a long export), start it without waiting for it, then wait for its flag:
 
 ```bash
 node <repo>/cli.mjs eval <match> - <<'JS'

@@ -100,7 +100,7 @@ git clone https://github.com/siropkin/chrome-bridge && cd chrome-bridge && ./ins
 
 按上面的方法加载 `extension/` 文件夹,然后按 `install.sh` 的提示连接智能体:链接 skill(Claude Code、VS Code 中的 Copilot),或让其他智能体去读 [SKILL.md](.claude/skills/chrome-bridge/SKILL.md)——操作手册。
 
-验证:`node cli.mjs health` 应输出以 `{"ok":true,"extension":true` 开头的一行。在智能体发出第一条命令之前,Chrome 里不会有任何变化,这是正常的。想让智能体操作某个确定的标签页,在工具栏弹窗里点 **Copy tab ID for my agent**,把得到的内容(`id:… --profile <名称>`)粘贴给它。弹窗顶部(*Chrome Bridge · poplar profile*)显示智能体对当前 Chrome 配置文件使用的名称——智能体问你用哪个配置文件时,看这里即可。
+验证:`node cli.mjs health` 应输出以 `{"ok":true,"extension":true` 开头的一行。在智能体发出第一条命令之前,Chrome 里不会有任何变化,这是正常的。想让智能体操作某个确定的标签页,在工具栏弹窗里点 **Copy tab ID for my agent**,把得到的内容(`id:… --profile <名称>`)粘贴给它。想给它指一个元素,点 **Point at an element for my agent**,再在页面里点那个元素:给智能体的那一行(`id:… @e7 --profile <名称> — button "Save" …`)会放进剪贴板。弹窗顶部(*Chrome Bridge · poplar profile*)显示智能体对当前 Chrome 配置文件使用的名称——智能体问你用哪个配置文件时,看这里即可。
 
 ## 什么时候选它
 
@@ -181,6 +181,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - "每天早上看一眼我的仪表盘,把变化发到 Slack。"cron 启动的智能体直接用已登录的标签页。遇到登录墙时,`wait --human` 会把标签页交给你。
 - 从 CSV 填写 CMS,不用重新登录。
 - 对照 Figma 设计稿检查 staging 构建。[设计稿对照流程](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) 是检查清单,还有 8px 对齐网格叠加层。
+- 用文字说不清是哪个元素时("另一个 Save"),智能体运行 `pick <tab>`,你点一下你指的那个,它就拿到这个元素去操作(Esc 取消;只在命令行里可用)。
 - 像浏览器的后退按钮一样在标签页里后退或前进:`nav <tab> --back`、`nav <tab> --forward`。
 - 查看标签页的 cookie,包括脚本读不到的那些(调试登录时有用):`cookies <tab>`;按名字完整显示一个:`cookies <tab> <name>`(只在命令行里可用)。
 - 测量页面加载(首次绘制、最大的内容、布局跳动、最慢的文件):`perf <tab> --load`(会重新加载页面)。

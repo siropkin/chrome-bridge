@@ -102,7 +102,7 @@ git clone https://github.com/siropkin/chrome-bridge && cd chrome-bridge && ./ins
 
 Load the `extension/` folder as described above, then connect your agent the way `install.sh` prints: link the skill (Claude Code, Copilot in VS Code), or point any other agent at [SKILL.md](.claude/skills/chrome-bridge/SKILL.md), the operating manual.
 
-Check that it worked: `node cli.mjs health` should print a line that starts `{"ok":true,"extension":true`. You won't see anything in Chrome until the agent sends its first command; that's normal. To point the agent at one exact tab, use **Copy tab ID for my agent** in the toolbar popup and paste what it gives you (`id:… --profile <name>`). The popup's header (*Chrome Bridge · poplar profile*) shows the name the agent uses for the profile you're in, so you can answer when it asks which profile to use.
+Check that it worked: `node cli.mjs health` should print a line that starts `{"ok":true,"extension":true`. You won't see anything in Chrome until the agent sends its first command; that's normal. To point the agent at one exact tab, use **Copy tab ID for my agent** in the toolbar popup and paste what it gives you (`id:… --profile <name>`). To show it one element, use **Point at an element for my agent** and click the element in the page: the line for your agent (`id:… @e7 --profile <name> — button "Save" …`) goes to your clipboard. The popup's header (*Chrome Bridge · poplar profile*) shows the name the agent uses for the profile you're in, so you can answer when it asks which profile to use.
 
 ## Pick this when
 
@@ -183,6 +183,7 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 - "Check my dashboard every morning and post the change to Slack." A cron-launched agent uses the tab that's already logged in. If a login wall shows up, `wait --human` hands the tab to you.
 - Fill a CMS from a CSV without logging in again.
 - Compare a staging build against the Figma mockup. [The mockup-comparison recipe](.claude/skills/chrome-bridge/reference/recipes.md#compare-implementation-vs-mockup) is the checklist, and there's an 8px alignment grid overlay.
+- When words can't single out an element ("the other Save"), the agent runs `pick <tab>` and you click the one you mean; it gets that element to act on (Esc cancels; the command line only).
 - Go back or forward in a tab, as its Back button does: `nav <tab> --back`, `nav <tab> --forward`.
 - See a tab's cookies, also the ones scripts cannot read (debugging a login): `cookies <tab>`, and one whole by its name: `cookies <tab> <name>` (the command line only).
 - Time a page load (first paint, the largest picture, layout jumps, the slowest files): `perf <tab> --load` (it reloads the page).
