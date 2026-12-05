@@ -709,6 +709,15 @@ async function run(cmdName, args) {
   invocation = randomUUID();
   const started = performance.now();
   try {
+    // --help where the command takes its target (click <match> --help): no
+    // page has an element by that name, and the page was asked for one
+    // (backlog 16, seen by hand: "element not found: --help").
+    const syn = usageOf(cmdName)?.trim().split(/\s+/) || [];
+    if (HELP_WORDS.includes(args[1]) && args[1] !== 'help' && /@ref|css/.test(syn[2] || '')) {
+      console.log(usageOf(cmdName));
+      await reportCompletion('help', started);
+      return;
+    }
     await runCommand(cmdName, args);
     await reportCompletion(cmdName || 'help', started);
   } catch (cause) {
