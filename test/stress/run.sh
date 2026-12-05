@@ -1005,13 +1005,14 @@ s_misc() {
   vp=$("${CLI[@]}" eval "$M" "innerWidth+'x'+innerHeight" 2>/dev/null)
   if [ -n "$vp" ] && [ "$vp" != 375x667 ]; then ok "release clears emulation"; else bad "release did not clear emulation (viewport: ${vp:-no answer})"; fi
   # dark/offline/online (backlog 22, 29): this tab only, undone word by word
+  # The fixtures are file:// pages locally, where a fetch of a path always fails: ask the HTTP server (no-cors: any answer is "up")
   "${CLI[@]}" emulate "$M" dark >/dev/null 2>&1
   [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "emulate dark: the page reads dark" || bad "emulate dark: the page does not read dark"
   "${CLI[@]}" emulate "$M" offline >"$OUT/08-offline.log" 2>&1
   assert_grep "emulate offline names the way back" "$OUT/08-offline.log" 'emulate <match> online puts the tab back'
-  [ "$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>/dev/null)" = down ] && ok "emulate offline: the page's request fails" || bad "emulate offline: the page's request did not fail"
+  [ "$("${CLI[@]}" eval "$M" "fetch('$HTTP/static.html?x=net', { mode: 'no-cors' }).then(() => 'up', () => 'down')" 2>/dev/null)" = down ] && ok "emulate offline: the page's request fails" || bad "emulate offline: the page's request did not fail"
   "${CLI[@]}" emulate "$M" online >/dev/null 2>&1
-  local up; up=$("${CLI[@]}" eval "$M" "fetch('/static.html?x=net').then(() => 'up', () => 'down')" 2>"$OUT/08-online.err")
+  local up; up=$("${CLI[@]}" eval "$M" "fetch('$HTTP/static.html?x=net', { mode: 'no-cors' }).then(() => 'up', () => 'down')" 2>"$OUT/08-online.err")
   [ "$up" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails (${up:-no answer: $(grep -v '^⚠ extension' "$OUT/08-online.err")})"
   [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "online keeps dark" || bad "online ended dark too"
   "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
@@ -1506,7 +1507,7 @@ s_type() {
   assert_grep "formless-input fill carries the autosave hint" "$OUT/type-clear.log" 'no <form> around this field'
   # backlog 15: the full hint once per tab, a few words after
   "${CLI[@]}" fill "x=type" '#plain' 'probe2' --profile "$P1" >"$OUT/type-clear-2.log" 2>&1
-  assert_grep "second formless fill on the tab: the short hint" "$OUT/type-clear-2.log" 'no <form> (as above: confirm a save fired with net before nav/close)$'
+  assert_grep "second formless fill on the tab: the short hint" "$OUT/type-clear-2.log" 'no <form> \(as above: confirm a save fired with net before nav/close\)$'
   "${CLI[@]}" fill "x=type" '#rewrite' 'probe' --profile "$P1" >>"$OUT/type-clear.log" 2>&1
   assert_grep "rich-editor fill carries the autosave hint" "$OUT/type-clear.log" 'rich-editor field'
   "${CLI[@]}" close "x=type" --profile "$P1" >/dev/null 2>&1
