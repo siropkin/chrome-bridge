@@ -5098,6 +5098,16 @@ test('a click on a link that opens a new tab: a synthetic one opens it in the ba
   assert.deepEqual(JSON.parse(JSON.stringify(real.events)), [['update', 5, { active: true }], ['mark', 11]], 'the tab that was in front (5) is in front again; nothing else is opened');
   assert.match(msg2._notes[0], /^this opened a new tab: id:11 http:\/\/x\.test\/verify — in the background/);
   assert.equal(real.tabs.listener, null, 'the listener goes with the step');
+  // The page's watch gave no answer (it missed its time on a real click): the tab it opened is still put behind (seen by hand).
+  for (const miss of ['on', 'seen']) {
+    const quiet = watchedWorker(null, { tabs: { 12: { id: 12, windowId: 1, active: true } } });
+    const read = quiet.context.injectMain;
+    quiet.context.injectMain = async (tabId, func, args) => { if (args && (miss === 'on' ? args[0] : !args[0])) throw new Error('no answer'); return read(tabId, func, args); };
+    const msg3 = { type: 'click', target: '#link', trusted: true, _link: 'local' };
+    await quiet.context.watched(7, msg3, async () => { quiet.tabs.listener({ id: 12, openerTabId: 7, windowId: 1, pendingUrl: 'http://x.test/verify' }); return 'clicked #link (trusted)'; });
+    assert.deepEqual(JSON.parse(JSON.stringify(quiet.events)).slice(0, 2), [['update', 5, { active: true }], ['mark', 12]], `no answer at ${miss}: the tab that was in front is in front again`);
+    assert.match(msg3._notes[0], /^this opened a new tab: id:12 /);
+  }
 });
 
 test('a debugger refused while a script still runs is no stuck tab: focus leaves the frame and the answer says so (backlog 6: "reload it" threw away what was typed)', async () => {

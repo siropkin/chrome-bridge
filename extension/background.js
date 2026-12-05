@@ -6811,12 +6811,20 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   const said = dialogSaid.get(tabId);
   dialogSaid.delete(tabId);
   if (said) (msg._notes ||= []).push(...said);
-  if (!on) return result;
+  // A tab the step opened is handled without the page's word too: the watch
+  // can miss its 300 ms on a real click, and the new tab kept the front of
+  // the person's window (seen by hand, backlog 11).
+  const tabsOnly = async () => {
+    if (!front) return result;
+    if (!created.length) await new Promise((r) => setTimeout(r, 150));
+    return created.length ? await newTabs(tabId, msg, result, null, created, front) : result;
+  };
+  if (!on) return await tabsOnly();
   const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
   // The read waits up to 2.5 s in the page; with the debugger busy (a net
   // capture) 3 s was too short, and the old "retry" came back (seen by hand).
   const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 5000 : 300);
-  if (!seen) return result;
+  if (!seen) return await tabsOnly();
   step.read = true;
   const hidden = seen.dialogs.length && (await injectMain(tabId, () => document.visibilityState).then((r) => r?.[0]?.result, () => null)) === 'hidden';
   for (const d of seen.dialogs) {
