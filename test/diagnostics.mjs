@@ -180,17 +180,19 @@ test('routing captures actual dispatch metadata without changing messages and re
     } },
   };
   seats.set(seat.pid, seat);
+  const meta = (d) => ({ profile: d.profile, extensionVersion: d.extensionVersion });
   for (const msg of [{ type: 'eval' }, { type: 'tabs' }, { type: 'doctor' }, { type: 'wait', human: true }, { type: 'type', value: 'text' }]) {
     const dispatch = {};
     assert.equal((await context.route(msg, dispatch)).ok, true);
     assert.equal(msg.profile, undefined);
-    assert.deepEqual(dispatch, { profile: seat.pid, extensionVersion: seat.v });
+    assert.deepEqual(meta(dispatch), { profile: seat.pid, extensionVersion: seat.v });
+    assert.ok(Number.isInteger(dispatch.id) && dispatch.socket === seat.socket, 'the frame it went out as: where a pick the command line stopped waiting for is called off (P116 review)');
   }
   const pinned = { type: 'eval', profile: seat.name };
   const pinnedDispatch = {};
   await context.route(pinned, pinnedDispatch);
   assert.equal(pinned.profile, seat.pid);
-  assert.deepEqual(pinnedDispatch, { profile: seat.pid, extensionVersion: seat.v });
+  assert.deepEqual(meta(pinnedDispatch), { profile: seat.pid, extensionVersion: seat.v });
   const replacementDispatch = {};
   await context.ask({ ...seat, v: '0.0.1' }, { type: 'eval' }, 100, replacementDispatch);
   assert.equal(replacementDispatch.extensionVersion, seat.v);
@@ -200,7 +202,7 @@ test('routing captures actual dispatch metadata without changing messages and re
   const out = await context.route(msg, dispatch);
   assert.equal(out.ok, false);
   assert.equal(seats.size, 0);
-  assert.deepEqual(dispatch, { profile: seat.pid, extensionVersion: seat.v });
+  assert.deepEqual(meta(dispatch), { profile: seat.pid, extensionVersion: seat.v });
   const directory = fs.mkdtempSync(join(os.tmpdir(), 'bridge-diagnostics-'));
   try {
     const logger = createDiagnostics(directory, '1.29.1');

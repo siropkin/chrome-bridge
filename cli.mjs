@@ -489,7 +489,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     element you mean", and the command answers with the
                                     one they click (picked button "Save" @e7 (css: #save))
                                     — act on that @ref; Esc answers "cancelled" (default
-                                    120s, max 280s). The click never reaches the page.
+                                    110s, max 280s; give your tool a longer timeout, or
+                                    pick mode ends with it). The page's own listeners
+                                    don't get the click (one it put on window before pick
+                                    mode began still can).
                                     The person can also start it from the extension's
                                     popup (Point at an element for my agent) and paste
                                     you the line: id:<tab> @eN --profile <p> — …
@@ -1339,7 +1342,7 @@ async function runCommand(cmdName, args) {
     case 'pick': {
       const [match, ...rest] = args;
       if (!match || match.startsWith('--') || !(rest.length === 0 || (rest.length === 2 && rest[0] === '--timeout'))) fail('usage: pick <match> [--timeout ms]');
-      const timeout = rest.length ? Number(rest[1]) : 120000;
+      const timeout = rest.length ? Number(rest[1]) : 110000; // under the 2 minutes an agent's shell tool often gives a command
       if (!Number.isInteger(timeout) || timeout < 1 || timeout > 280000) fail('--timeout must be 1..280000 ms (the HTTP client gives up at 5 min — run pick again to wait longer)');
       print(await cmd({ type: 'pick', urlMatch: match, timeout }));
       break;

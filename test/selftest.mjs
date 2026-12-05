@@ -242,6 +242,8 @@ try {
   const ext = await wsClient(PORT, 'alpha-test');
   let lastShot = null;
   const recordMsgs = [];
+  let heldPick = null; // a pick the fake never answers: the person is still looking
+  const calledOff = []; // cmd-abandoned frames: the command line stopped waiting
   // A real 1x1 PNG — imgDims parses the IHDR header to print dimensions, so
   // the suite exercises the parse for real (a fake payload never did).
   const PNG1x1 = Buffer.from(
@@ -254,6 +256,8 @@ try {
   PNG_WIDE.writeUInt32BE(800, 20);
   ext.onMessage((msg) => {
     if (msg.type === 'diagnostics-result') return;
+    if (msg.type === 'cmd-abandoned') return calledOff.push(msg.of);
+    if (msg.type === 'pick' && msg.urlMatch === 'hold.example') return (heldPick = msg.id);
     const respond = (result) => ext.send({ id: msg.id, ok: true, result });
     if (msg.type === 'ping') return respond('pong');
     if (msg.type === 'swlogs' && unknownTypeLine) return ext.send({ id: msg.id, ok: false, error: 'Error: ' + unknownTypeLine }); // P82: what an extension older than the CLI answers
@@ -601,9 +605,9 @@ try {
   assert(cookiesOne.status === 0 && cookiesOne.stdout.includes('"type":"cookies"') && cookiesOne.stdout.includes('"name":"sid"'), 'cli cookies <match> <name> asks for that cookie', cookiesOne.stdout + cookiesOne.stderr);
   const cookiesBad = await cli('cookies');
   assert(cookiesBad.status !== 0 && cookiesBad.stderr.includes('usage: cookies <match> [name]'), 'cli cookies needs a <match>', cookiesBad.stdout + cookiesBad.stderr);
-  // pick (P116): the command line's own; it waits for the person like wait --human (default 120s, max 280s: the HTTP client's 5-min wall).
+  // pick (P116): the command line's own; it waits for the person like wait --human (default 110s, under the 2 minutes an agent's shell tool often gives a command; max 280s: the HTTP client's 5-min wall).
   const pickDefault = await cli('pick', 'example.com');
-  assert(pickDefault.status === 0 && pickDefault.stdout.includes('"type":"pick"') && pickDefault.stdout.includes('"urlMatch":"example.com"') && pickDefault.stdout.includes('"timeout":120000'), 'cli pick: default 120s', pickDefault.stdout + pickDefault.stderr);
+  assert(pickDefault.status === 0 && pickDefault.stdout.includes('"type":"pick"') && pickDefault.stdout.includes('"urlMatch":"example.com"') && pickDefault.stdout.includes('"timeout":110000'), 'cli pick: default 110s', pickDefault.stdout + pickDefault.stderr);
   const pickLong = await cli('pick', 'example.com', '--timeout', '200000');
   assert(pickLong.status === 0 && pickLong.stdout.includes('"timeout":200000'), 'cli pick --timeout passes through', pickLong.stdout + pickLong.stderr);
   const pickCap = await cli('pick', 'example.com', '--timeout', '300000');
@@ -613,6 +617,19 @@ try {
     assert(r.status !== 0 && r.stderr.includes('usage: pick <match> [--timeout ms]'), `cli ${argv.join(' ')} is a usage error`, r.stdout + r.stderr);
   }
   assert(fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8').includes("if ((msg.type === 'wait' && msg.human) || msg.type === 'pick') return await ask(seat, msg, 285_000, dispatch);"), 'server: pick gets the 285 s a wait --human gets (the 70 s cap would end it while the person looks)');
+  {
+    // A pick whose command line stops waiting (the agent's tool ended it, a
+    // Ctrl-C): the server tells the extension, which takes pick mode off the
+    // page (P116 review). A command answered in time is never called off.
+    const ac = new AbortController();
+    const held = authed('/cmd', { method: 'POST', body: JSON.stringify({ type: 'pick', urlMatch: 'hold.example', timeout: 60000 }), signal: ac.signal }).catch((e) => e.name);
+    for (let i = 0; i < 80 && heldPick == null; i++) await new Promise((r) => setTimeout(r, 25));
+    ac.abort();
+    await held;
+    for (let i = 0; i < 80 && !calledOff.length; i++) await new Promise((r) => setTimeout(r, 25));
+    assert(heldPick != null && JSON.stringify(calledOff) === JSON.stringify([heldPick]), 'server: a pick whose command line stopped waiting is called off in the extension (cmd-abandoned, with its id); the picks answered in time were not', JSON.stringify({ heldPick, calledOff }));
+    if (heldPick != null) ext.send({ id: heldPick, ok: false, error: 'called off' });
+  }
   // record (backlog 33): a file that is no .png, or a wrong form, is refused before anything is sent.
   const clipPath = scratchFile('clip-dir/steps.png');
   const recordGif = await cli('record', 'example.com', 'stop', scratchFile('steps.gif'));

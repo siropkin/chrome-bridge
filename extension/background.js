@@ -651,6 +651,9 @@ async function connect(link) {
       pendingDiagnostics.get(msg.requestId)?.(msg);
       return;
     }
+    // The command line stopped waiting for a command (its HTTP request closed):
+    // only a pick does something with that (P116 review).
+    if (msg.type === 'cmd-abandoned' && link.id === 'local') return pickAbandoned(msg.of);
     if (msg.type === 'seat-taken') {
       // This profile already holds a live socket (a service-worker reconnect
       // race — the server keeps ONE seat per profile). Intercept BEFORE
@@ -4237,7 +4240,7 @@ const COVERAGE_SRC = `
   if (covered) {
     // The pick layer (P116): the person is choosing an element, and a click
     // would land on the layer, not here. No overlay to close: say what it is.
-    if (top.id === 'bridge-pick') throw new Error('pick mode is on in this tab (the person is choosing an element) and covers the page — wait for its answer, then act');
+    if (top.id === 'bridge-pick') throw new Error('pick mode is on in this tab (the person is choosing an element) and covers the page — it ends when they click one or press Esc (ask them), at its timeout, or when the page loads again; then act');
     const cls = typeof top.className === 'string' && top.className.trim() ? '.' + top.className.trim().split(/\\s+/).slice(0, 2).join('.') : '';
     const txt = (top.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
     // The second half (P62): a sticky bar or a menu an earlier hover left open
@@ -8774,8 +8777,9 @@ async function cmdShot(tab, msg) {
 // --- pick <match>: the person points at an element (P116) ---------------------
 // "Not that Save, the one in the dialog": words can't point, a person can. Pick
 // mode lays a clear layer over the page, and the person clicks the element they
-// mean; the click never reaches the page. The element gets a ref minted the way
-// snap mints one, so the agent acts on it as on any ref.
+// mean; the click is stopped before the page's own listeners (all but one kind:
+// pickPage says which). The element gets a ref minted the way snap mints one,
+// so the agent acts on it as on any ref.
 // Two starts: the popup's button (a person's act: the line goes to the
 // clipboard, to paste in the agent's chat) and the agent's `pick` (the answer
 // goes back to it). While the person looks, nothing holds a tab queue or the
@@ -8790,7 +8794,12 @@ const PICK_WORDS = {
   sent: 'Sent ✓ — your agent has it',
   copy: 'Copy this line and paste it to your agent (Esc closes this):',
   failed: 'Not picked: ',
+  expired: 'Pick mode timed out — nothing was picked',
 };
+// How long pick mode waits for the person: the agent's default, and the
+// popup's own limit (a forgotten layer must not cover the page for good). It
+// fits under the 2 minutes an agent's tool often gives a command.
+const PICK_MS = 110_000;
 // "off-limits to extensions": the words #37's unmark knows (runCommand).
 const PICK_OFF = "this page is off-limits to extensions (Chrome's own pages, the Web Store, other extensions' pages), so there is nothing to point at here — open a website in this tab";
 const PICK_PDF = 'this tab shows a PDF, which has no elements to point at';
@@ -8802,6 +8811,7 @@ const PICK_ENDS = {
   gone: () => 'the tab was closed while waiting for the person to point',
   released: () => 'the person took the tab back (⏏) before pointing at anything — it is theirs now',
   replaced: () => 'pick mode started again on this tab (from the popup or another pick), so this one ended — the newest one gets the element',
+  abandoned: () => 'the command stopped waiting (its tool ended it) before the person pointed, so pick mode was taken off the page — run pick <match> again, with your tool\'s timeout longer than --timeout',
 };
 
 // The popup's pick outlives a worker that slept while the person looked for
@@ -8821,8 +8831,10 @@ async function pickOf(tabId) {
 // Runs in the page, in the extension's own world: the page can't see the
 // layer (a closed shadow root) or fake its events. Self-contained, as Chrome
 // sends the function's text alone. Styles go through the CSSOM, which no page
-// CSP refuses. Returns 'pdf' for Chrome's PDF viewer.
-function pickPage(nonce, words) {
+// CSP refuses. Returns 'pdf' for Chrome's PDF viewer. After ms with no pick it
+// ends itself: the popup's pick has no other limit, and an agent's outlives
+// a worker that went away.
+function pickPage(nonce, words, ms) {
   window.__bridgePickEnd?.();
   if (document.contentType === 'application/pdf') return 'pdf';
   const make = (name, css) => {
@@ -8871,7 +8883,9 @@ function pickPage(nonce, words) {
   };
   let last = null;
   let shown = null;
-  let picking = true;
+  let picking = true; // the person is choosing
+  let blocking = true; // the layer takes the pointer (until just after the answer)
+  let downAt = null;
   let timer = 0;
   const show = (x, y) => {
     last = [x, y];
@@ -8891,8 +8905,9 @@ function pickPage(nonce, words) {
   };
   const end = () => {
     clearTimeout(timer);
+    clearTimeout(limit);
+    for (const k of POINTER) removeEventListener(k, onPointer, true);
     removeEventListener('keydown', onKey, true);
-    removeEventListener('pointerdown', onDown, true);
     removeEventListener('scroll', onScroll, true);
     host.remove();
     if (window.__bridgePickEnd === end) delete window.__bridgePickEnd;
@@ -8919,12 +8934,24 @@ function pickPage(nonce, words) {
     t.remove();
     return ok;
   };
+  // Choosing is over: the box, the tag and the bar go. The layer stays and
+  // keeps taking the pointer until free(): a double click's second click, or
+  // one more because nothing seemed to happen (a page whose ref is read
+  // through the debugger takes a moment), must not press what is under it.
+  const still = () => {
+    picking = false;
+    for (const e of [box, tag, bar]) e.remove();
+  };
+  const free = () => {
+    blocking = false;
+    layer.remove();
+  };
   // The mark is how the page's own world finds the element (this world's
   // nodes are the same nodes, but its refs live there): one attribute with the
   // nonce, taken off at once.
   const pick = async (el) => {
-    picking = false;
-    for (const e of [layer, box, tag, bar]) e.remove();
+    still();
+    layer.style.cursor = 'progress';
     el.setAttribute('data-bridge-pick', nonce);
     let r;
     try {
@@ -8933,6 +8960,7 @@ function pickPage(nonce, words) {
       r = { ok: false, error: String(e?.message || e) };
     }
     if (el.getAttribute('data-bridge-pick') === nonce) el.removeAttribute('data-bridge-pick');
+    setTimeout(free, 500);
     if (!r?.ok) return say(words.failed + (r?.error || 'chrome-bridge did not answer'), 5000);
     if (!r.line) return say(words.sent, 2000);
     if (await copy(r.line)) return say(words.copied, 2000);
@@ -8943,44 +8971,51 @@ function pickPage(nonce, words) {
     toast.style.display = 'block';
     toast.style.pointerEvents = 'auto';
   };
-  // The page gets none of the pointer's events while the layer is up.
-  const block = (e) => {
-    e.stopPropagation();
-    if (e.cancelable && /down|context/.test(e.type)) e.preventDefault(); // no focus move, no text selection, no menu
-  };
-  for (const k of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointermove', 'mousemove', 'pointerover', 'pointerout', 'mouseover', 'mouseout']) layer.addEventListener(k, block);
-  layer.addEventListener('pointermove', (e) => show(e.clientX, e.clientY));
-  layer.addEventListener('click', (e) => {
-    if (!e.isTrusted || e.button !== 0 || !picking) return;
-    const el = under(e.clientX, e.clientY);
-    if (el) pick(el);
-  });
   // The wheel still scrolls what is under the pointer (the layer would take
   // it): the nearest box that can still move that way, else the page.
-  layer.addEventListener(
-    'wheel',
-    (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
-      let dx = e.deltaX * k;
-      let dy = e.deltaY * k;
-      if (e.shiftKey && !dx) [dx, dy] = [dy, 0];
-      const room = (n, d, at, size, view) => (d > 0 ? n[at] + n[view] < n[size] - 1 : d < 0 && n[at] > 0);
-      let target = document.scrollingElement || document.documentElement;
-      for (let n = under(e.clientX, e.clientY); n && n !== document.documentElement && n !== document.body; ) {
-        const s = getComputedStyle(n);
-        if ((/auto|scroll|overlay/.test(s.overflowY) && room(n, dy, 'scrollTop', 'scrollHeight', 'clientHeight')) || (/auto|scroll|overlay/.test(s.overflowX) && room(n, dx, 'scrollLeft', 'scrollWidth', 'clientWidth'))) {
-          target = n;
-          break;
-        }
-        const r = n.getRootNode();
-        n = n.parentElement || (r.nodeType === 11 ? r.host : null);
+  const scroll = (e) => {
+    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
+    let dx = e.deltaX * k;
+    let dy = e.deltaY * k;
+    if (e.shiftKey && !dx) [dx, dy] = [dy, 0];
+    const room = (n, d, at, size, view) => (d > 0 ? n[at] + n[view] < n[size] - 1 : d < 0 && n[at] > 0);
+    let target = document.scrollingElement || document.documentElement;
+    for (let n = under(e.clientX, e.clientY); n && n !== document.documentElement && n !== document.body; ) {
+      const s = getComputedStyle(n);
+      if ((/auto|scroll|overlay/.test(s.overflowY) && room(n, dy, 'scrollTop', 'scrollHeight', 'clientHeight')) || (/auto|scroll|overlay/.test(s.overflowX) && room(n, dx, 'scrollLeft', 'scrollWidth', 'clientWidth'))) {
+        target = n;
+        break;
       }
-      target.scrollBy(dx, dy);
-    },
-    { passive: false }
-  );
+      const r = n.getRootNode();
+      n = n.parentElement || (r.nodeType === 11 ? r.host : null);
+    }
+    target.scrollBy(dx, dy);
+  };
+  // The page hears none of the pointer while the layer is up. Its events are
+  // stopped on window, in the capture phase: before every listener the page
+  // put on document or on an element (a menu that closes on a press outside
+  // it, checked on document, would close as the person points into it). What
+  // still hears the press first: a listener the page put on window's capture
+  // phase before pick mode began (its event's target is the bridge's host,
+  // never what is under it). Inside the closed root every event's target
+  // reads as the host.
+  const POINTER = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'pointermove', 'mousemove', 'pointerover', 'pointerout', 'mouseover', 'mouseout', 'wheel', 'touchstart', 'touchmove', 'touchend'];
+  const onPointer = (e) => {
+    if (e.target !== host) return void (e.type === 'pointerdown' && !picking && end()); // a click away closes the line
+    e.stopImmediatePropagation();
+    if (!blocking) return; // the line to copy by hand: a click selects it
+    if (e.cancelable && /down|context|wheel/.test(e.type)) e.preventDefault(); // no focus move, no text selection, no menu, no page scroll
+    if (!e.isTrusted || !picking) return;
+    if (e.type === 'pointermove') show(e.clientX, e.clientY);
+    else if (e.type === 'pointerdown' && e.button === 0) downAt = under(e.clientX, e.clientY);
+    else if (e.type === 'click' && e.button === 0) {
+      // What was under the pointer as it went down: a page that changes on
+      // the press (a listener before ours) can't swap what the person meant.
+      const el = downAt?.isConnected ? downAt : under(e.clientX, e.clientY);
+      downAt = null;
+      if (el) pick(el);
+    } else if (e.type === 'wheel') scroll(e);
+  };
   const onScroll = () => picking && last && show(...last);
   const onKey = (e) => {
     if (!e.isTrusted || e.key !== 'Escape') return;
@@ -8989,9 +9024,14 @@ function pickPage(nonce, words) {
     if (picking) chrome.runtime.sendMessage({ type: 'pick-cancel', nonce }).catch(() => {});
     end();
   };
-  const onDown = (e) => !picking && e.target !== host && end(); // a click away closes the line
+  const limit = setTimeout(() => {
+    if (!picking) return;
+    still();
+    free();
+    say(words.expired, 3000);
+  }, ms);
+  for (const k of POINTER) addEventListener(k, onPointer, { capture: true, passive: false });
   addEventListener('keydown', onKey, true);
-  addEventListener('pointerdown', onDown, true);
   addEventListener('scroll', onScroll, true);
   window.__bridgePickEnd = end;
   return true;
@@ -9067,6 +9107,22 @@ const pickMintSrc = (nonce) => `(() => {
   return { ref, role: role || 'container', name, css, shadow: el.getRootNode() !== document };
 })()`;
 
+// What the page's own world sends back is the page's to shape: a role is the
+// element's role attribute, any text, and a page script can set the props snap
+// keeps its ref in. The line goes into the agent's chat as the person's own
+// words, so each part is held to what the bridge itself writes: a ref that is
+// not one fails the pick, an odd role reads "element", an odd css is left out.
+// A name is quoted (pickName), with no line breaks or invisible characters in
+// it; a frame's name is its address, without the query and fragment that can
+// hold a token.
+function pickClean(got) {
+  if (typeof got?.ref !== 'string' || !/^e\d{1,9}$/.test(got.ref)) throw new Error("the page answered with a ref that is not the bridge's (a page script can change what the bridge keeps on an element), so nothing was picked — snap the page and find the element there");
+  const role = typeof got.role === 'string' && /^[a-z]{1,20}$/.test(got.role) ? got.role : 'element';
+  let name = typeof got.name === 'string' ? got.name.replace(/[\p{C}\p{Z}]+/gu, ' ').trim() : '';
+  if (role === 'frame') name = name.replace(/[?#].*/, '');
+  const css = typeof got.css === 'string' && got.css.length <= 120 && /^[\w#.:()> -]+$/.test(got.css) ? got.css : null;
+  return { ref: got.ref, role, name, css, shadow: got.shadow === true };
+}
 // A name as both answers show it: quoted, at most 80 characters (cut by
 // character, never half of one).
 const pickName = (name) => (name ? ' ' + JSON.stringify([...name].slice(0, 80).join('')) : '');
@@ -9087,7 +9143,7 @@ function pickSaid(got) {
   return `picked ${got.role}${pickName(got.name)} @${got.ref}${got.css ? ` (css: ${got.css})` : got.shadow ? ' (inside a web component: use the ref)' : ''}`;
 }
 
-async function pickStart(tab, finish = null) {
+async function pickStart(tab, finish = null, ms = PICK_MS) {
   let u = null;
   try {
     u = new URL(tab.url || '');
@@ -9099,12 +9155,12 @@ async function pickStart(tab, finish = null) {
   const nonce = crypto.randomUUID();
   let r;
   try {
-    r = await notBehindQuestion(tab.id, chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', func: pickPage, args: [nonce, { ...PICK_WORDS, bar: finish ? PICK_WORDS.agent : PICK_WORDS.popup }] }));
+    r = await notBehindQuestion(tab.id, chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', func: pickPage, args: [nonce, { ...PICK_WORDS, bar: finish ? PICK_WORDS.agent : PICK_WORDS.popup }, ms] }));
   } catch (e) {
     throw e?.held ? e : new Error(wrapErr(e));
   }
   if (r?.[0]?.result === 'pdf') throw new Error(PICK_PDF);
-  const me = { nonce, finish };
+  const me = { nonce, finish, doc: r?.[0]?.documentId };
   picks.set(tab.id, me);
   if (!finish) chrome.storage.session.set({ [pickKey(tab.id)]: nonce }).catch(() => {});
   return me;
@@ -9120,6 +9176,13 @@ async function pickFromPopup(tabId) {
   await pickStart(await chrome.tabs.get(tabId));
   return { ok: true };
 }
+// The server's word that the command line stopped waiting for a pick (the
+// agent's tool ended it, a Ctrl-C): the layer comes off, and the person never
+// reads "Sent ✓" for an answer no one will get.
+function pickAbandoned(cmd) {
+  if (cmd == null) return;
+  for (const p of picks.values()) if (p.cmd === cmd) p.finish?.({ how: 'abandoned' });
+}
 // The page's pick-done / pick-cancel. Only the top frame of the tab the pick
 // runs in, with that pick's nonce: an old layer, another tab or a frame gets
 // "over", and nothing is minted.
@@ -9134,7 +9197,7 @@ async function pickMessage(msg, sender) {
   }
   let got;
   try {
-    got = await runEval(tabId, pickMintSrc(msg.nonce));
+    got = pickClean(await runEval(tabId, pickMintSrc(msg.nonce)));
   } catch (e) {
     const error = errMsg(wrapErr(e));
     p.finish?.({ how: 'error', error });
@@ -9150,7 +9213,7 @@ async function pickMessage(msg, sender) {
 async function cmdPick(msg) {
   if (cloudLink(msg._link)) throw new Error('pick is for the command line only: it waits for the person at this computer');
   const tab = await findTab(msg);
-  const timeout = Math.min(Number.isInteger(msg.timeout) && msg.timeout > 0 ? msg.timeout : 120_000, 280_000);
+  const timeout = Math.min(Number.isInteger(msg.timeout) && msg.timeout > 0 ? msg.timeout : PICK_MS, 280_000);
   let answer;
   let settled = false;
   const said = new Promise((r) => (answer = r));
@@ -9161,13 +9224,25 @@ async function cmdPick(msg) {
     answer(r);
     return true;
   };
-  const me = await pickStart(tab, finish);
+  // The page's own limit comes a little later: this answer is the agent's.
+  const me = await pickStart(tab, finish, timeout + 2000);
+  me.cmd = msg.id;
   const t = setTimeout(() => finish({ how: 'timeout' }), timeout);
+  // Only a new document ends it: a docs page that rewrites its address as the
+  // person scrolls (replaceState, a #part) is the same page. A navigation not
+  // yet committed is waited out (a script sent then pends until it is).
+  let looking = false;
   const iv = setInterval(async () => {
-    const now = await chrome.tabs.get(tab.id).catch(() => null);
-    if (!now) finish({ how: 'gone' });
-    else if (now.url !== tab.url) finish({ how: 'nav' });
-    else if (!drivenTabs.has(tab.id)) finish({ how: 'released' });
+    if (looking) return;
+    looking = true;
+    try {
+      const now = await chrome.tabs.get(tab.id).catch(() => null);
+      if (!now) finish({ how: 'gone' });
+      else if (!drivenTabs.has(tab.id)) finish({ how: 'released' });
+      else if (!now.pendingUrl && (await docId(tab.id)) !== me.doc) finish({ how: 'nav' });
+    } finally {
+      looking = false;
+    }
   }, 1000);
   let r;
   try {
