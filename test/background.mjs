@@ -12,6 +12,7 @@ const evalSource = source.slice(source.indexOf('async function injectMain('), so
 test('application EvalError never replays an eval payload', async () => {
   let executions = 0;
   const context = vm.createContext({
+    setTimeout, clearTimeout,
     attachDbg: async () => {},
     detachDbg: async () => {},
     chrome: {
@@ -30,6 +31,7 @@ test('application EvalError never replays an eval payload', async () => {
 function textReader(result) {
   const calls = [];
   const context = vm.createContext({
+    setTimeout, clearTimeout,
     STUCK_TAB: 'stuck',
     STALE_RERENDER: ' — rerendered',
     STALE_NAV: ' — navigated',
@@ -1928,6 +1930,7 @@ function evalHarness({ blocked = ['ISOLATED'] } = {}) {
     return [world, page];
   }));
   const context = vm.createContext({
+    setTimeout, clearTimeout,
     attachDbg: async () => { attached++; }, detachDbg: async () => { attached--; },
     chrome: {
       scripting: { executeScript: async ({ world, func, args }) => {
@@ -5271,6 +5274,52 @@ test('dialog: a question with no answer given ahead ends a step that waits on it
   assert.equal(context.dialogShowing.has(7), false, 'leaving a page is not a question an agent answers here');
 });
 
+test('a page script behind the page\'s own question box answers within seconds and names it, with dialog as the way out; a page that is only slow is waited for, and a patient read never looks (found by hand: snap behind an alert a timer opened waited 70 s and failed)', async () => {
+  const line = (start) => source.slice(source.indexOf(start), source.indexOf('\n', source.indexOf(start)));
+  const harness = ({ session = false, alive = false } = {}) => {
+    const probes = [];
+    const context = vm.createContext({
+      setTimeout: (fn, ms, ...a) => setTimeout(fn, ms / 100, ...a), clearTimeout, // 3 s looks take 30 ms here
+      cdpRefs: new Map(session ? [[7, 1]] : []), dialogShowing: new Map([[7, { type: 'confirm', message: 'Leave this page?' }]]),
+      chrome: {
+        scripting: { executeScript: (inj) => {
+          if (inj.world === 'MAIN') return inj.args?.[0] === 'slow' ? new Promise((r) => setTimeout(() => r([{ result: 'done' }]), 120)) : new Promise(() => {});
+          probes.push(inj);
+          return alive ? Promise.resolve([{ result: true }]) : new Promise(() => {});
+        } },
+        tabs: { get: async () => ({ url: 'https://x.test/' }) },
+      },
+    });
+    vm.runInContext(source.slice(source.indexOf('async function injectMain('), source.indexOf('// --- snap --text')) + '\n' + line('const quoteQ = ') + '\n' + line('const DIALOG_NEXT = '), context);
+    return { context, probes };
+  };
+  const blocked = harness();
+  const e = await blocked.context.injectMain(7, () => 1, ['snap']).catch((x) => x);
+  assert.match(e.message, /^the page has run no script for \d+ s, so this command has not finished: most likely the page shows a pop-up question \(alert, confirm, prompt\) — answer it: dialog <match> accept or dialog <match> dismiss, and this command then runs — or a script is busy there \(the page's own, or this command's\): wait, or reload the page: nav <match> <its url>$/);
+  assert.equal(blocked.probes.length, 2, 'two looks that found the page running no script, a question no session saw (its old entry is not trusted without one)');
+  assert.equal(e.question, 'the page opened what looks like a pop-up question (it has run no script since the step)');
+  const known = harness({ session: true });
+  const k = await known.context.injectMain(7, () => 1, ['snap']).catch((x) => x);
+  assert.equal(k.message, 'the page shows a pop-up question "Leave this page?" (confirm) and runs no script until it is answered, so this command has not finished (it runs once the question is answered) — answer it: dialog <match> accept or dialog <match> dismiss');
+  assert.deepEqual([known.probes.length, k.question], [0, 'the page asked "Leave this page?" (confirm)'], 'a session saw it open: named at the first look');
+  const slow = harness({ alive: true });
+  assert.equal((await slow.context.injectMain(7, () => 1, ['slow']))[0].result, 'done', 'a script that only waits (an await) is waited for');
+  assert.ok(slow.probes.length >= 2);
+  const patient = harness();
+  assert.equal(await Promise.race([patient.context.injectMain(7, () => 1, ['snap'], true), new Promise((r) => setTimeout(() => r('still waiting'), 150))]), 'still waiting');
+  assert.equal(patient.probes.length, 0);
+  // A step whose page stopped running scripts after it began: the question is the step's.
+  const step = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  const msg = { type: 'click', target: '#del' };
+  const stuck = () => { const x = new Error('no script'); x.question = e.question; throw x; };
+  assert.equal(await step.context.watched(7, msg, async () => stuck()), 'clicked #del — the page opened a pop-up question and waits for an answer');
+  assert.deepEqual([...msg._notes], ['the page opened what looks like a pop-up question (it has run no script since the step) and waits for an answer, so the step may not be finished — answer it: dialog <match> accept or dialog <match> dismiss']);
+  const before = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  before.context.injectMain = async (_tabId, _func, args) => { if (args?.[0]) throw new Error('no script'); return [{ result: null }]; };
+  await assert.rejects(before.context.watched(7, { type: 'click', target: '#del' }, async () => stuck()), /no script/, 'a page that ran no script before the step: the question was not the step\'s');
+  assert.match(source, /if \(!step\.read\) injectMain\(tabId, actionWatch, \[false, 0, key\], true\)/, 'the last read of a step waits for the page, however long, to take its wrappers down');
+});
+
 test('action watch: what a page asked and got, a copy Chrome refused and requests started are read, and the page\'s own functions are put back', async () => {
   const page = { performance: { now: () => 0 }, setTimeout, clearTimeout, Promise, String, Object, Date };
   const confirm = () => false;
@@ -5637,6 +5686,7 @@ test('a selector that names a web component and then a field inside its open sha
 test('snap --text on a PDF says it is one and names fetch --out and #page=N (backlog 18: "no visible text — the page may still be loading", 20 calls of screenshots)', async () => {
   const pdfReader = (contentType) => {
     const context = vm.createContext({
+      setTimeout, clearTimeout,
       STUCK_TAB: 'stuck', STALE_RERENDER: '', STALE_NAV: '', SCOPE_MISS: '',
       chrome: {
         scripting: { executeScript: async ({ func }) => [{ result: func.name === 'pageText' ? { text: '' } : contentType }] },

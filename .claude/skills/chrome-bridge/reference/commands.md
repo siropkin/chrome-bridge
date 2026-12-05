@@ -99,8 +99,10 @@ dialog <match> accept|dismiss [--text s]
                                   emulation, a net capture, a --trusted step, a kept
                                   answer) a question that opens with no answer given
                                   ends that step early ("waits for an answer"): answer
-                                  it then. One that wedged a tab before any of this:
-                                  nav <match> <url> drops it
+                                  it then. Without one, a command whose page script
+                                  waits behind a question ends after about 8 s and says
+                                  so. One that dialog can't answer: nav <match> <url>
+                                  drops it
 fill <match> <@ref|css> <value> [--diff]   set input value (React-safe); on a native <select>
                                   matches option value or label — the error lists options on a miss;
                                   a value starting with '--' goes after a bare '--' separator:

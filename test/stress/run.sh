@@ -350,6 +350,28 @@ s_dialog() {
     assert_grep "stuck-dialog error teaches the nav recovery" "$OUT/03b-dialog.log" 'nav <match>'
   fi
   "${CLI[@]}" close alert.html --profile "$P1" >/dev/null 2>&1
+  # Backlog 2026-12-04 N10: a question the page opens by itself (a timer)
+  # blocks every page script, and snap waited out the 70 s cap. It answers
+  # within seconds now and names the question with dialog as the way out. The
+  # question stays open only in a tab that counts as in front: locally
+  # emulate focus (a session sees it open: named by its text, at the first
+  # look), in CI a real activate (no session: "most likely … a pop-up question").
+  local T="alert.html?x=timer" t0 took
+  "${CLI[@]}" open "$FX/$T" --profile "$P1" >/dev/null 2>&1
+  front "$T" --profile "$P1"
+  "${CLI[@]}" click "$T" '#later' >"$OUT/03b-timer.log" 2>&1
+  sleep 1
+  t0=$SECONDS
+  "${CLI[@]}" snap "$T" >>"$OUT/03b-timer.log" 2>&1 && bad "snap behind a page's own open question answered as if the page ran it (did Chrome close the alert by itself? the tab must count as in front)"
+  took=$((SECONDS - t0))
+  [ "$took" -le 15 ] && ok "snap behind a page's own question answers within 15 s (${took}s)" || bad "snap behind a page's own question took ${took}s (the 70 s cap is back?)"
+  assert_grep "snap names the open question and dialog as the way out" "$OUT/03b-timer.log" 'pop-up question.*dialog <match> accept'
+  "${CLI[@]}" dialog "$T" accept >>"$OUT/03b-timer.log" 2>&1 || true
+  "${CLI[@]}" nav "$T" "$FX/$T" >>"$OUT/03b-timer.log" 2>&1 || true
+  "${CLI[@]}" unemulate "$T" >/dev/null 2>&1 || true
+  "${CLI[@]}" eval "$T" "document.readyState" >>"$OUT/03b-timer.log" 2>&1
+  assert_grep "the tab runs scripts again after the question" "$OUT/03b-timer.log" '^complete$'
+  "${CLI[@]}" close "$T" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 4

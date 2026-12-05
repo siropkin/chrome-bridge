@@ -6513,9 +6513,12 @@ const fetchSrc = (url, headers) => `(async () => {
 // One function injected into the page's MAIN world (where snap's refs live).
 // A function, unlike a string of code, needs no eval, so a page's CSP can't
 // refuse it.
-async function injectMain(tabId, func, args) {
+// patient: waits as long as the page takes, a page's own question box too (a
+// step's last read, which takes its wrappers down once the page runs again).
+async function injectMain(tabId, func, args, patient) {
   try {
-    return await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
+    const run = chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func, args });
+    return await (patient ? run : notBehindQuestion(tabId, run));
   } catch (e) {
     // After a debugger session dies EXTERNALLY (infobar cancel, DevTools
     // opening, a debugger-hostile page like console.cloud.google.com),
@@ -6528,6 +6531,45 @@ async function injectMain(tabId, func, args) {
       const url = (await chrome.tabs.get(tabId).catch(() => null))?.url || '';
       if (/^https?:/.test(url)) throw new Error(STUCK_TAB);
     }
+    throw e;
+  }
+}
+
+// A page that shows its own question box (alert, confirm, prompt) runs no
+// script until someone answers it: every command that runs one waited out the
+// server's 70 s and failed (found by hand: snap behind an alert a timer
+// opened). The normal path costs one timer. A script that has not answered
+// within QUESTION_LOOK_MS is looked into: a question a debugger session saw
+// open is named at once; otherwise a tiny script in the extension's own world
+// tells a page that is only slow (an await: it runs it) from one that runs
+// none, which is answered after two such looks. No debugger here: dialog
+// attaches its own, and says when Chrome lets it answer only through nav.
+// The command's own script stays queued in the page and runs once it is free.
+const QUESTION_LOOK_MS = 3000;
+async function notBehindQuestion(tabId, run) {
+  const LOOK = Symbol('look');
+  const t0 = Date.now();
+  run.catch(() => {}); // given up on below: its own end is no unhandled rejection
+  for (let blocked = 0; ; ) {
+    let t;
+    const r = await Promise.race([run, new Promise((done) => (t = setTimeout(done, QUESTION_LOOK_MS, LOOK)))]);
+    clearTimeout(t);
+    if (r !== LOOK) return r;
+    // Known only while a session is on the tab: it hears the question close too.
+    const seen = (cdpRefs.get(tabId) || 0) > 0 && dialogShowing.get(tabId);
+    if (!seen) {
+      const alive = await Promise.race([chrome.scripting.executeScript({ target: { tabId }, func: () => true }).then(() => true, () => true), new Promise((done) => setTimeout(done, 1000, false))]);
+      if (alive) {
+        blocked = 0;
+        continue;
+      }
+      if (++blocked < 2) continue;
+    }
+    const e = new Error(seen
+      ? `the page shows a pop-up question ${quoteQ(seen.message)} (${seen.type}) and runs no script until it is answered, so this command has not finished (it runs once the question is answered) — ${DIALOG_NEXT(seen.type)}`
+      : `the page has run no script for ${Math.round((Date.now() - t0) / 1000)} s, so this command has not finished: most likely the page shows a pop-up question (alert, confirm, prompt) — ${DIALOG_NEXT()}, and this command then runs — or a script is busy there (the page's own, or this command's): wait, or reload the page: nav <match> <its url>`);
+    // What a step that made the page ask says beside its answer (watchedRun).
+    e.question = seen ? `the page asked ${quoteQ(seen.message)} (${seen.type})` : 'the page opened what looks like a pop-up question (it has run no script since the step)';
     throw e;
   }
 }
@@ -7009,12 +7051,14 @@ async function watched(tabId, msg, run) {
     if (opens) chrome.tabs.onCreated.removeListener(onCreated);
     // Not read (the step failed, or a question holds the page): take the page's
     // wrappers down anyway, or the next step reads this one's counts (review).
-    if (!step.read) injectMain(tabId, actionWatch, [false, 0, key]).catch(() => {});
+    if (!step.read) injectMain(tabId, actionWatch, [false, 0, key], true).catch(() => {});
     if (ahead && dialogAhead.get(tabId) === ahead) endDialogAhead(tabId).catch(() => {});
   }
 }
 async function watchedRun(tabId, msg, run, on, created, front, key, step) {
-  let result = await raceDialog(tabId, run());
+  // A question no session saw open: the page's own scripts stopped after the
+  // step began (on: it ran the watch's install just before), so it is the step's.
+  let result = await raceDialog(tabId, on ? run().catch((e) => { if (e?.question) return { waitingDialog: e.question }; throw e; }) : run());
   if (result?.waitingDialog) {
     // The page waits for an answer: no script runs in it until then.
     (msg._notes ||= []).push(`${result.waitingDialog} and waits for an answer, so the step may not be finished — ${DIALOG_NEXT(dialogShowing.get(tabId)?.type)}`);
