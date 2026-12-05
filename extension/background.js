@@ -4208,7 +4208,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   const focusNow = () => { let a = document.activeElement; while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
-  let shownAtClick = false;
+  let shownAtClick = false, tookMenu = false;
   let navigating = false;
   ${EFFECT_SRC}
   // A navigating click tears this context down mid-wait — answer first.
@@ -4235,8 +4235,10 @@ const clickSrc = (target, dbl, right) => `(async () => {
     el.dispatchEvent(new PointerEvent('pointerup', o));
     el.dispatchEvent(new MouseEvent('mouseup', o));
     if (detail === 1) shownAtClick = shown();
-    // A right click ends in contextmenu, not click (backlog 26).
-    el.dispatchEvent(new MouseEvent(${right ? "'contextmenu'" : "'click'"}, { ...o, detail })); // detail 2 = the second half of a double-click
+    // A right click ends in contextmenu, not click (backlog 26). A page that
+    // cancels it took the right click: its menu often only unhides a node
+    // beside el, which the watch skips.
+    if (!el.dispatchEvent(new MouseEvent(${right ? "'contextmenu'" : "'click'"}, { ...o, detail })) && ${!!right}) tookMenu = true; // detail 2 = the second half of a double-click
   };
   pair(1);
   ${dbl ? `pair(2);
@@ -4262,7 +4264,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   // whole dispatch: a menu that closes on the press or on the focus move
   // (and whose item then ignores the synthetic click) must keep its warning.
   const hid = shownAtClick && !shown();
-  const effect = mutated || hid || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
+  const effect = tookMenu || mutated || hid || focusEffect || location.href !== u0 || el.checked !== c0 || el.value !== v0;
   // A frame from another website is one element here: the click event stays
   // on this page, and nothing inside that frame can be watched from it.
   const otherSite = (el.tagName === 'IFRAME' || el.tagName === 'FRAME') && !el.contentDocument;
