@@ -8764,7 +8764,8 @@ async function clipPicture(tabId, rec, step) {
 function recordStep(msg) {
   const tabId = tabAlias.get(msg._tabId) ?? msg._tabId; // Chrome replaced the tab during the step: the clip moved with it
   const rec = recordings.get(tabId);
-  if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false) return;
+  // perf is not readOnly only for --load (a reload); a plain perf changes nothing to picture.
+  if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false || (msg.type === 'perf' && !msg.load)) return;
   const step = clipStep(msg);
   rec.q = rec.q.then(() => clipPicture(tabId, rec, step));
 }

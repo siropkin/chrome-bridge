@@ -6327,7 +6327,7 @@ test('record: start takes a picture; a step that can change the page adds one, a
   const h = recordHarness({ shoot: (n) => (n === 2 ? later.promise : 'data:image/png;base64,UE5H') });
   assert.equal(await h.record('start'), 'recording id:7 — a picture now and after every step on this tab that can change the page, each taken as shot takes it (the debugger attaches). Save it: record <match> stop <file.png>');
   assert.deepEqual(h.shots, [[7, '{}']], "shot's own capture, its defaults: the viewport, png, 1280 px");
-  for (const type of ['snap', 'shot', 'measure', 'console', 'note']) h.step({ type });
+  for (const type of ['snap', 'shot', 'measure', 'console', 'note', 'perf']) h.step({ type }); // perf without --load reads (it is no longer readOnly: --load reloads)
   h.step({ type: 'click', target: '@e5' });
   h.step({ type: 'fill', target: '#name', value: 'hunter2' });
   h.step({ type: 'click', target: '@e9', _tabId: 8 });
