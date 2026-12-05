@@ -5024,7 +5024,7 @@ function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
   const calls = [];
   const events = [];
   const context = vm.createContext({
-    tabOwner: new Map(), markTab: async (id) => { events.push(['mark', id]); }, cloudLink: () => false, offLimitsUrl: () => null,
+    tabOwner: new Map(), markTab: async (id) => { events.push(['mark', id]); }, cloudLink: () => false, offLimitsUrl: () => null, logLine: () => {},
     chrome: { tabs: {
       get: async (id) => tabs[id] || { id, windowId: 1, index: 3, active: false },
       query: async () => [{ id: 5 }],

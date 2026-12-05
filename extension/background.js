@@ -6833,7 +6833,11 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
   // The read waits up to 2.5 s in the page; with the debugger busy (a net
   // capture) 3 s was too short, and the old "retry" came back (seen by hand).
-  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 5000 : 300);
+  // A tab the step opened took the front: the page's renderer went to the
+  // background, and 300 ms was too short for it to answer (seen by hand).
+  const opened = created.length || created.unclaimed?.length;
+  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 5000 : opened ? 2000 : 300);
+  if (!seen && opened) logLine(`watch ${tabId}: no answer from the page after a step that opened ${opened} tab(s), ${created.length} by this tab`);
   if (!seen) return await tabsOnly();
   step.read = true;
   const hidden = seen.dialogs.length && (await injectMain(tabId, () => document.visibilityState).then((r) => r?.[0]?.result, () => null)) === 'hidden';
