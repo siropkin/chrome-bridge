@@ -5527,6 +5527,14 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   // A cloud capture's HAR is a download link: no cookies ride it.
   const cloud = JSON.parse(JSON.stringify((await netHarness().capture(true, play, 'api')).har.log.entries[0]));
   assert.deepEqual([cloud.request.cookies, cloud.response.cookies, cloud.request.postData], [[], [], undefined], 'no cookies and no sent body ride a cloud HAR');
+  // ... and one line says so, for a cloud capture only, and only when the page sent something (the owner's decision, 2026-12-05)
+  const SAYS = "what the page sent is not shown to Cloud AI apps (it can hold a password); the command line's net shows it";
+  const cloudLines = (await netHarness().capture(true, play, 'api')).lines;
+  assert.doesNotMatch(cloudLines, /↳ sent:/);
+  assert.equal(cloudLines.split('\n').filter((l) => l === SAYS).length, 1);
+  assert.ok(!out.lines.includes(SAYS), 'the command line shows what was sent, and no such line');
+  const quiet = (_request, send) => send('Network.requestWillBeSent', { requestId: 'g1', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/api/list', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+  assert.ok(!(await netHarness().capture(true, quiet, 'api')).lines.includes(SAYS), 'nothing sent: nothing to say');
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
 });
 

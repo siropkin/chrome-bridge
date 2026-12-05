@@ -220,7 +220,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 3. 这个页面会给你一个链接,以及把它作为自定义连接器(custom connector)添加到 Claude 的步骤。然后新开一个对话,输入:"Use Cloud Bridge to list my open tabs."
 
 - **谁在运行它。** 公共 Cloud Bridge(`https://cloud-bridge.ivan-seredkin.workers.dev`)由 chrome-bridge 的开发者运行。开启期间,AI 应用在你的 Chrome 里读取和执行的内容会经过它:它保存什么见 [PRIVACY.md](PRIVACY.md)。它是开源的([siropkin/cloud-bridge](https://github.com/siropkin/cloud-bridge)),你也可以自己部署。
-- **规则由你定。** 在你的 Cloud Bridge 页面上,每个 Chrome 配置的每一类步骤都可以设为 **Allow**、**Ask** 或 **Off**,**Websites AI apps can't use** 列出 AI 应用不能读取或操作的网站。云端 AI 应用读不到你电脑上的文件,访问你电脑或家庭网络上的地址会被拒绝(指向你内网的公共域名拦不住)。本地智能体不受影响。
+- **规则由你定。** 在你的 Cloud Bridge 页面上,每个 Chrome 配置的每一类步骤都可以设为 **Allow**、**Ask** 或 **Off**,**Websites AI apps can't use** 列出 AI 应用不能读取或操作的网站。云端 AI 应用读不到你电脑上的文件,访问你电脑或家庭网络上的地址会被拒绝(指向你内网的公共域名拦不住)。网络抓包(`net`)不会给它们 cookie,也不会给页面发出的内容,因为登录表单会发送密码;你电脑上命令行里的 `net` 两者都显示。本地智能体不受影响。
 - **一个开关就能关掉。** 弹窗 → ⚙ Settings → 关闭 **Cloud AI apps**,这个浏览器会立即退出 Cloud Bridge。
 - **其他 AI 应用。** 任何能添加带登录(OAuth)的远程 MCP 服务器的应用都可以添加同一个链接(ChatGPT 需要允许自定义连接器的套餐)。
 

@@ -3308,6 +3308,7 @@ const sentText = (req) =>
   req?.postData != null ? String(req.postData) :
   req?.postDataEntries?.length ? utf8(...req.postDataEntries.map((e) => bytesOf(e.bytes))) :
   null;
+const SENT_STAYS_LOCAL = "what the page sent is not shown to Cloud AI apps (it can hold a password); the command line's net shows it";
 const headerOf = (hdrs, name) => Object.entries(hdrs || {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
 // publicOnly: the caller is a cloud link (see refuseOffLimitsTab).
@@ -3421,6 +3422,10 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
   // External detach mid-capture (user cancelled the infobar): the sleep ran
   // out the full duration but events stopped — say so, don't pass the partial
   // list off as a full capture.
+  // A cloud capture shows no sent body (above): one line says so, or "↳ sent:"
+  // missing reads as "the page sent nothing" (the owner's decision, 2026-12-05).
+  if (publicOnly && [...c.values()].some((r) => (har || (bodyFilter && r.url.includes(bodyFilter) && (!filter || r.url.includes(filter)))) && (r.req?.hasPostData || sentText(r.req) != null)))
+    lines.push(SENT_STAYS_LOCAL);
   if (c.detached) lines.push('⚠ capture cut short — debugger detached mid-capture');
   // The --ws frame section rides the same output, grouped per connection.
   // --filter keeps applying to request lines only (frame URLs rarely match
