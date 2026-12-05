@@ -5163,7 +5163,7 @@ test('dialog: every attach switches Page events on (bounded), so a question that
   assert.match(attach, /await chrome\.debugger\.attach\(\{ tabId \}, '1\.3'\);[\s\S]*?Promise\.race\(\[chrome\.debugger\.sendCommand\(\{ tabId \}, 'Page\.enable'\)\.catch\(\(\) => \{\}\), new Promise\(\(r\) => setTimeout\(r, 500\)\)\]\)/);
 });
 
-function dialogWorker() {
+function dialogWorker(extra = {}) {
   let onEvent;
   const sent = [];
   const detached = [];
@@ -5173,8 +5173,9 @@ function dialogWorker() {
     errText: (e) => String(e?.message || e),
     detachDbg: async (tabId) => { detached.push(tabId); },
     chrome: { debugger: { onEvent: { addListener: (fn) => { onEvent = fn; } }, sendCommand: async (target, method, params) => { sent.push([target.tabId, method, params]); } } },
+    ...extra,
   });
-  const state = vm.runInContext(source.slice(source.indexOf('const dialogShowing = new Map();'), source.indexOf('async function cmdDialog(')) + '\n({ dialogShowing, dialogAhead, dialogSaid, dialogWaiters, raceDialog })', context);
+  const state = vm.runInContext(source.slice(source.indexOf('const dialogShowing = new Map();'), source.indexOf('// File upload: eval can\'t touch')) + '\n({ dialogShowing, dialogAhead, dialogSaid, dialogWaiters, raceDialog, dialogAheadFor, endDialogAhead })', context);
   return { context: state, sent, detached, fire: (tabId, method, params) => onEvent({ tabId }, method, params) };
 }
 
@@ -5188,6 +5189,20 @@ test('dialog: answers given ahead are used in order by the next questions, and s
   assert.deepEqual([...context.dialogSaid.get(7)], ['the page asked "Delete item 42?" (confirm): answered accept, as dialog gave ahead', 'the page asked "Why do you delete it?" (prompt): answered accept with "old stock", as dialog gave ahead']);
   assert.deepEqual(detached, [7], 'the session held for them is let go after the last one');
   assert.equal(context.dialogAhead.has(7), false);
+});
+
+test('dialog: two answers given ahead at the same moment share one session, and both are kept in order (review L1: the second attach replaced the first, its answer was lost and a debugger share never let go)', async () => {
+  const attached = [];
+  const { context, detached } = dialogWorker({ attachDbg: async (tabId) => { attached.push(tabId); await new Promise((r) => setTimeout(r, 10)); }, runEval: async () => 'visible' });
+  const [, two] = await Promise.all([context.dialogAheadFor({ id: 7 }, { accept: true }), context.dialogAheadFor({ id: 7 }, { accept: false })]);
+  assert.deepEqual(attached, [7], 'one attach for both');
+  assert.deepEqual([...context.dialogAhead.get(7).answers.map((a) => a.accept)], [true, false]);
+  assert.match(two, /kept for the question after the 1 answer given before it/);
+  await context.endDialogAhead(7);
+  assert.deepEqual(detached, [7], 'one share, let go once');
+  const failed = dialogWorker({ attachDbg: async () => { throw new Error('another debugger holds tab 7'); }, runEval: async () => 'visible' });
+  await assert.rejects(failed.context.dialogAheadFor({ id: 7 }, { accept: true }), /another debugger/);
+  assert.equal(failed.context.dialogAhead.has(7), false, 'a failed attach leaves no answer behind');
 });
 
 test('dialog: a question with no answer given ahead ends a step that waits on it, instead of the 70 s cap', async () => {

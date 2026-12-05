@@ -8055,20 +8055,31 @@ async function cmdDialog(tab, msg) {
 async function dialogAheadFor(tab, msg) {
   let ahead = dialogAhead.get(tab.id);
   if (!ahead) {
-    await attachDbg(tab.id);
+    // In the map before the first await: a second dialog at the same moment
+    // joins this one. Set after the attach, it attached again and replaced it:
+    // the first answer was lost and one debugger share never let go (review L1).
     ahead = { answers: [], timer: null, focus: false };
     dialogAhead.set(tab.id, ahead);
-    try {
-      // A hidden tab: Chrome answers a question "no" by itself unless the page counts as in front.
-      if ((await runEval(tab.id, 'document.visibilityState').catch(() => null)) === 'hidden') {
-        await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
-        ahead.focus = true;
+    ahead.ready = (async () => {
+      try {
+        await attachDbg(tab.id);
+      } catch (e) {
+        if (dialogAhead.get(tab.id) === ahead) dialogAhead.delete(tab.id);
+        throw e;
       }
-    } catch (e) {
-      await endDialogAhead(tab.id);
-      throw e;
-    }
+      try {
+        // A hidden tab: Chrome answers a question "no" by itself unless the page counts as in front.
+        if ((await runEval(tab.id, 'document.visibilityState').catch(() => null)) === 'hidden') {
+          await chrome.debugger.sendCommand({ tabId: tab.id }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+          ahead.focus = true;
+        }
+      } catch (e) {
+        await endDialogAhead(tab.id);
+        throw e;
+      }
+    })();
   }
+  await ahead.ready;
   clearTimeout(ahead.timer);
   ahead.timer = setTimeout(() => endDialogAhead(tab.id), DIALOG_AHEAD_MS);
   ahead.answers.push({ accept: msg.accept !== false, ...(msg.text ? { text: msg.text } : {}) });
