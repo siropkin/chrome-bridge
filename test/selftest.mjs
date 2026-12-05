@@ -477,6 +477,12 @@ try {
   // --full is boolean: it must not swallow the next flag's value
   const shotFull = await cli('shot', 'example.com', shotPath, '--full', '--scale', '2');
   assert(shotFull.status === 0 && fs.readFileSync(shotPath).equals(PNG1x1), 'cli shot --full parses as boolean flag', shotFull.stderr);
+  assert(!shotFull.stderr.includes('changes nothing'), 'cli shot --full to a picture: no PDF note', shotFull.stderr);
+  // A .pdf holds the whole page: --full is saved as asked, with a note on stderr (Part 3 review: it was ignored without a word).
+  const pdfPath = scratchFile('chrome-bridge-selftest.pdf');
+  const shotPdfFull = await cli('shot', 'example.com', pdfPath, '--full');
+  assert(shotPdfFull.status === 0 && fs.existsSync(pdfPath) && lastShot?.format === 'pdf' && shotPdfFull.stderr.includes('note: --full changes nothing for a .pdf — a PDF holds the whole page anyway'), 'cli shot to a .pdf with --full saves the file and says --full changes nothing', shotPdfFull.stdout + shotPdfFull.stderr);
+  fs.unlinkSync(pdfPath);
   fs.unlinkSync(shotPath);
 
   const snap = await cli('snap', 'example.com', '#app', '--diff', '--href');

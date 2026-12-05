@@ -105,6 +105,9 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal(json((await parse('select m "#ed"')).msg), json({ type: 'select', urlMatch: 'm', target: '#ed' }));
   await assert.rejects(() => parse('select m @e4 ready now'), /^Error: unexpected extra argument 'now' — usage: select <match> <@ref\|css> \[text\] \[--diff\]$/);
   assert.equal(json((await parse('shot m page.pdf')).msg), json({ type: 'shot', urlMatch: 'm', format: 'pdf' }));
+  // --full with a .pdf: saved as asked, with a note that it changes nothing (Part 3 review: no word at all); none without it.
+  assert.equal((await parse('shot m page.pdf --full')).view.note, 'note: --full changes nothing for a .pdf — a PDF holds the whole page anyway');
+  assert.equal((await parse('shot m page.pdf')).view.note, undefined);
   await assert.rejects(() => parse('shot m page.pdf --max 800'), /^Error: a \.pdf is the page printed, not a picture: --max is for a \.png or \.jpg$/);
   await assert.rejects(() => parse('shot m page.PDF --box @e1'), /--box is for a \.png/);
   assert.equal(json((await parse('click m --at 640,380 --trusted')).msg), json({ type: 'click', urlMatch: 'm', at: [640, 380], trusted: true }));

@@ -1063,9 +1063,10 @@ s_misc() {
   "${CLI[@]}" nav "$HID" --forward >>"$OUT/08-hist.log" 2>&1
   assert_grep "nav --forward comes back" "$OUT/08-hist.log" '"url":"[^"]*x=hist"'
   "${CLI[@]}" nav "$HID" "$FX/$M" >/dev/null 2>&1
-  # shot to a .pdf (backlog 23): Chrome's print of the tab
-  "${CLI[@]}" shot "$M" "$OUT/08-page.pdf" >"$OUT/08-pdf.log" 2>&1
+  # shot to a .pdf (backlog 23): Chrome's print of the tab; --full is saved as asked, with a note (Part 3 review)
+  "${CLI[@]}" shot "$M" "$OUT/08-page.pdf" --full >"$OUT/08-pdf.log" 2>&1
   [ "$(head -c 5 "$OUT/08-page.pdf" 2>/dev/null)" = "%PDF-" ] && ok "shot to a .pdf saves a PDF" || bad "shot to a .pdf: no PDF ($(cat "$OUT/08-pdf.log"))"
+  assert_grep "shot to a .pdf with --full says --full changes nothing there" "$OUT/08-pdf.log" '^note: --full changes nothing for a \.pdf — a PDF holds the whole page anyway$'
   # backlog 17 and its review: a drop box with no file input inside takes the
   # input its label names without a word, or the page's only one, named with
   # its label and said to be outside the box

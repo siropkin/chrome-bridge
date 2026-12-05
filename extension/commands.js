@@ -858,7 +858,8 @@
           const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'diff', 'boxes', 'title'].find((k) => msg[k] !== undefined);
           if (pictureOnly) fail(`a .pdf is the page printed, not a picture: --${pictureOnly === 'boxes' ? 'box' : pictureOnly} is for a .png or .jpg`);
           msg.format = 'pdf';
-          return out(msg, { out: shotOut, max: undefined });
+          // --full is no picture flag to refuse: the file holds the whole page anyway (Part 3 review: it was ignored without a word).
+          return out(msg, { out: shotOut, max: undefined, ...(msg.full ? { note: 'note: --full changes nothing for a .pdf — a PDF holds the whole page anyway' } : {}) });
         }
         if (msg.full && msg.crop) fail('--full and --crop are mutually exclusive');
         // --diff compares whole-viewport shots — crop/full have no baseline to diff

@@ -219,7 +219,7 @@ Eyeballing two full screenshots misses alignment and containment ("tiles are cen
 
 ## Save a page as a PDF
 
-`shot <match> page.pdf` prints the tab as Chrome's Save as PDF does, with what was typed or opened in it, its text and links kept; no picture flags. It is not a second browser's copy, so a page that changed in the tab prints as it is now. The command line only (Cloud Bridge takes pictures).
+`shot <match> page.pdf` prints the tab as Chrome's Save as PDF does, with what was typed or opened in it, its text and links kept, the whole page (`--full` changes nothing there); no picture flags. It is not a second browser's copy, so a page that changed in the tab prints as it is now. The command line only (Cloud Bridge takes pictures).
 
 ## A screenshot for a PR
 

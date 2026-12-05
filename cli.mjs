@@ -480,8 +480,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     the same snippet never collides (set globals via window.x)
   shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]
                                     <out> ending .pdf: the page printed as Chrome's Save as
-                                    PDF, as it is now in the tab (text and links kept; no
-                                    picture flags; the command line only);
+                                    PDF, as it is now in the tab (the whole page: --full is
+                                    not needed; text and links kept; no picture flags; the
+                                    command line only);
                                     --max caps the long edge (default 1280, sized for agent
                                     reading; 0 = native res — use it for any screenshot a
                                     human will see: PRs, issues, chat, docs);
@@ -1536,6 +1537,7 @@ async function runCommand(cmdName, args) {
       const d = imgDims(buf);
       if (note) console.log(note);
       console.log(`saved ${out} (${Math.round(buf.length / 1024)} KB${d ? `, ${d}` : ''})`);
+      if (parsed.view.note) console.error(parsed.view.note);
       // Default cap hit = probably downscaled; agents otherwise ship blurry PR/chat screenshots.
       if (!note && parsed.view.max === undefined && d && Math.abs(Math.max(...d.split('x').map(Number)) - 1280) <= 1)
         console.error('note: long edge capped at the 1280px default (sized for agent reading) — a screenshot for a human (PR, issue, chat, docs)? re-run with --max 0 for native resolution');
