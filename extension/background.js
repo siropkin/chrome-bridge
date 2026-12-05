@@ -2484,6 +2484,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   cdpQ.delete(tabId);
   emulatedTabs.delete(tabId);
   emulatedNet.delete(tabId);
+  emulatedScheme.delete(tabId);
   emulatedDsf.delete(tabId); // the pin died with the tab (declared below — listeners run post-eval)
   shotBaselines.delete(tabId); // full-png baselines must not outlive their tab
   recordings.delete(tabId); // a clip's pictures too
@@ -2527,6 +2528,7 @@ function remapTabId(newTabId, oldTabId) {
   tabAlias.set(oldTabId, newTabId);
   tabAlias.delete(newTabId); // a tab's own id is never one of its old ones
   emulatedNet.delete(oldTabId);
+  emulatedScheme.delete(oldTabId);
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
@@ -2809,6 +2811,7 @@ chrome.debugger.onDetach.addListener((src) => {
   // or a foreign-DevTools detach). Memory-only, so no hydration catch-up
   // below: nothing of it is restored from storage.session.
   emulatedNet.delete(src.tabId);
+  emulatedScheme.delete(src.tabId);
   emulatedDsf.delete(src.tabId);
   // Fired during the hydration window (often the very event that woke the
   // SW): the delete hit the still-empty map, and hydration then resurrects
@@ -3078,6 +3081,11 @@ const NETWORK_MODES = {
   online: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
 };
 const emulatedNet = new Map(); // tabId -> NETWORK_MODES entry in effect
+// Tabs with dark|light emulated: only their unemulate reads the page to tell
+// it of the end (a read on any other tab waits behind a busy page or a
+// question box before anything is cleared: review). ponytail: memory-only,
+// so after a worker restart the page hears the end when it is next shown.
+const emulatedScheme = new Set();
 // One drawn frame: a page hears a change of its media ('change' on its
 // matchMedia) only when Chrome draws one, and a background tab draws none.
 const ONE_FRAME = 'new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(true), 0)))';
@@ -3121,6 +3129,7 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, 
       // prefers-color-scheme for this tab only (backlog 22): the computer's
       // own setting and the person's other tabs stay as they are.
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      emulatedScheme.add(tabId);
       return;
     }
     if (network) {
@@ -3202,6 +3211,7 @@ async function clearEmulation(tabId) {
   }
   emulatedTabs.delete(tabId);
   emulatedDsf.delete(tabId);
+  emulatedScheme.delete(tabId);
   persist();
   await detachDbg(tabId);
 }
@@ -6326,7 +6336,7 @@ const scrollUntilSrc = (what, until) => `(async () => {
   // rounds counts the scrolls of the scroller in use; a scroller left for
   // another one (the window, at the first look of a background tab: it did
   // not grow) is said apart, so each count is of what it names (review).
-  let rounds = 0, still = 0, nb, before = '';
+  let rounds = 0, still = 0, nb, before = '', grewHere = false;
   const scrolls = (r) => r + ' scroll' + (r === 1 ? '' : 's');
   // A page sees its list's end come into view only on a drawn frame: where
   // few are drawn (a background tab on Linux, 1 to 4 a second) the end left
@@ -6344,8 +6354,8 @@ const scrollUntilSrc = (what, until) => `(async () => {
       const tick = () => (box.scrollHeight > h0 || text().includes(until) ? done(true) : Date.now() - t1 > 1500 ? done(false) : frame(100).then(tick));
       tick();
     });
-    if (grew) { still = 0; await frame(1000); }
-    else if (page && (nb = mainScroller()) !== box) { before += '; before it, ' + name + ' did not grow in ' + scrolls(rounds); box = nb; name = scrollerName(box); rounds = 0; still = 0; }
+    if (grew) { still = 0; grewHere = true; await frame(1000); }
+    else if (page && (nb = mainScroller()) !== box) { before += '; before it, ' + name + (grewHere ? ' stopped growing after ' : ' did not grow in ') + scrolls(rounds); box = nb; name = scrollerName(box); rounds = 0; still = 0; grewHere = false; }
     else if (++still < 2) { box.scrollTo({ top: Math.max(0, box.scrollTop - view), behavior: 'instant' }); await frame(1000); }
     else throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + scrolls(rounds) + ' (its end, or the page loads no more)' + before + ' — check the text against snap <match> --text');
   }
@@ -9521,9 +9531,11 @@ async function handle(msg) {
     const tab = await findTab(msg);
     // The end of dark or light mode needs a drawn frame too, as emulate's
     // start does (seen by hand: the page's own line kept the old mode). One
-    // is drawn when the scheme the page reads changed.
+    // is drawn when the scheme the page reads changed. Nothing is read or
+    // drawn on a tab with no scheme emulated, nor on one off-limits to this
+    // link (the page would be told it was seen: review).
     const dark = () => runEval(tab.id, "matchMedia('(prefers-color-scheme: dark)').matches").catch(() => null);
-    const was = await dark();
+    const was = emulatedScheme.has(tab.id) && !(await offLimitsNow(msg)) ? await dark() : null;
     await withCdp(tab.id, () => clearEmulation(tab.id));
     if (was !== null && was !== (await dark())) {
       try {

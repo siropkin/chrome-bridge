@@ -598,10 +598,10 @@ test('emulate dark|light on a background tab draws one frame under lent focus, s
 test('unemulate that ends dark or light mode draws one frame under lent focus, so the page hears it; one that changes no scheme draws none (seen by hand: a hidden page kept saying "Dark theme is on")', async () => {
   const start = source.indexOf("  if (msg.type === 'unemulate') {");
   const block = source.slice(start, source.indexOf("  if (msg.type === 'resize') {", start));
-  const run = async ({ dark, osDark = false, stuck = false }) => {
+  const run = async ({ dark, osDark = false, stuck = false, scheme = true, off = null }) => {
     const steps = [];
     const context = vm.createContext({
-      findTab: async () => ({ id: 7 }),
+      findTab: async () => ({ id: 7 }), emulatedScheme: new Set(scheme ? [7] : []), offLimitsNow: async () => off,
       withCdp: async (_id, fn) => fn(),
       clearEmulation: async () => { steps.push('clear'); dark = osDark; },
       inFront: async (tab, _msg, _or, fn) => { steps.push('front'); if (stuck) throw new Error('tab is hidden, and focus emulation did not make the page count as in front'); return fn(); },
@@ -614,6 +614,10 @@ test('unemulate that ends dark or light mode draws one frame under lent focus, s
   assert.deepEqual(await run({ dark: true, osDark: true }), { said: { id: 7 }, steps: ['read true', 'clear', 'read true'] }, 'the computer is dark too: nothing changed for the page');
   assert.deepEqual(await run({ dark: undefined }), { said: { id: 7 }, steps: ['clear'] }, 'a page that cannot be read: no frame');
   assert.deepEqual(await run({ dark: true, stuck: true }), { said: { id: 7, note: 'the emulation ended; the page hears that dark or light mode ended when it is next shown' }, steps: ['read true', 'clear', 'read false', 'front'] });
+  // Review: no read and no frame on a tab with no scheme emulated (a read waits behind a busy page or a question box),
+  // nor on one off-limits to the link that runs unemulate there (the page would be told it was seen).
+  assert.deepEqual(await run({ dark: true, scheme: false }), { said: { id: 7 }, steps: ['clear'] });
+  assert.deepEqual(await run({ dark: true, off: 'chase.com' }), { said: { id: 7 }, steps: ['clear'] });
 });
 
 test('emulate dark|light|offline|slow|online|geo: each sends its one setting for this tab, unemulate clears them all, and a net capture puts the network back after its Network.disable (backlog 22, 29, 30)', async () => {
@@ -626,10 +630,11 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
       debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return {}; } },
     },
   });
-  vm.runInContext(emuSource + '\nglobalThis.emulatedNet = emulatedNet;', context);
+  vm.runInContext(emuSource + '\nglobalThis.emulatedNet = emulatedNet; globalThis.emulatedScheme = emulatedScheme;', context);
   const last = () => JSON.parse(JSON.stringify(sent.at(-1)));
   await context.setEmulation(7, { scheme: 'dark' });
   assert.deepEqual(last(), ['Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }]);
+  assert.ok(context.emulatedScheme.has(7), 'unemulate will tell the page the scheme ended');
   sent.length = 0;
   await context.setEmulation(7, { network: 'offline' });
   assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }], ['Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]], 'the Network domain on first: Chrome applies conditions only then (seen by hand)');
@@ -649,6 +654,7 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   for (const m of ['Emulation.setEmulatedMedia', 'Emulation.clearGeolocationOverride', 'Network.emulateNetworkConditions']) assert.ok(methods.includes(m), m);
   assert.equal(context.emulatedNet.size, 0);
   assert.equal(context.emulatedTabs.size, 0);
+  assert.equal(context.emulatedScheme.size, 0);
 
   const net = netHarness();
   net.context.emulatedNet.set(7, { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
@@ -3292,7 +3298,7 @@ function swapHarness({ driven = [7], owners = [], emulated = [] } = {}) {
   const h = ownershipHarness({ driven, owners });
   const persisted = [];
   Object.assign(h.context, {
-    emulatedTabs: new Set(emulated), emulatedDsf: new Map(), emulatedNet: new Map(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
+    emulatedTabs: new Set(emulated), emulatedDsf: new Map(), emulatedNet: new Map(), emulatedScheme: new Set(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
     failedSinceOk: new Map(), shotBaselines: new Map(), stopTick() {}, persist: () => persisted.push(1),
   });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), h.context);
@@ -3401,7 +3407,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
   const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
-  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
+  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
   replaced(90, 9);
@@ -6063,10 +6069,11 @@ test('scroll down --until: when the window does not grow, the scroller is picked
 test('scroll down --until after the scroller is picked again: each count is of the scroller it names, and the one left behind is said apart (review: the window\'s scrolls were counted as the list\'s)', async () => {
   const worker = vm.createContext({ DEEPQ: '', MAIN_SCROLLER: '' });
   vm.runInContext(source.slice(source.indexOf('const scrollUntilSrc ='), source.indexOf('// A hidden tab\'s page holds back')) + '\nglobalThis.scrollUntilSrc = scrollUntilSrc;', worker);
-  const run = (total) => {
-    // As above: the window never moves, and the list holds `total` rows of 30 px once the page first draws. Each read of the clock is 10 ms.
-    let rows = 0, top = 0, clock = 0;
-    const win = { clientHeight: 300, scrollHeight: 300, scrollTop: 0, scrollTo() { rows = total; } };
+  const run = (total, winGrows = 0) => {
+    // As above: the list holds `total` rows of 30 px once the page first draws; the window grows a screen `winGrows`
+    // times first, at the scrolls that reach its end, and never after. Each read of the clock is 10 ms.
+    let rows = 0, top = 0, wh = 300, wy = 0, clock = 0;
+    const win = { clientHeight: 300, get scrollHeight() { return wh; }, get scrollTop() { return wy; }, scrollTo({ top: t }) { wy = Math.max(0, Math.min(t, wh - 300)); if (winGrows-- > 0) setImmediate(() => { wh += 300; }); else rows = total; } };
     const list = { clientHeight: 300, get scrollHeight() { return rows * 30; }, get scrollTop() { return top; }, scrollTo({ top: t }) { top = Math.max(0, Math.min(t, rows * 30 - 300)); } };
     const drawn = () => { const a = []; for (let i = Math.floor(top / 30); i < Math.min(rows, Math.ceil((top + 300) / 30)); i++) a.push('Item ' + i); return a.join('\n'); };
     const page = vm.createContext({
@@ -6079,6 +6086,8 @@ test('scroll down --until after the scroller is picked again: each count is of t
   };
   // 51 screens of 255 px bring row 437 into a 300 px view; the window had one scroll before.
   assert.equal(await run(600), 'scrolled <div#list> 51 times until "Item 437" showed, and brought it into view; before it, window did not grow in 1 scroll');
+  // Review: a window that grew before the list took over did grow; it stopped growing.
+  assert.equal(await run(600, 1), 'scrolled <div#list> 51 times until "Item 437" showed, and brought it into view; before it, window stopped growing after 3 scrolls');
   // 100 rows: the list's end at scroll 11, one more look a screen up, its end again at 13.
   await assert.rejects(run(100), (e) => {
     assert.equal(e.message, '"Item 437" is not on the page: <div#list> stopped growing after 13 scrolls (its end, or the page loads no more); before it, window did not grow in 1 scroll — check the text against snap <match> --text');
