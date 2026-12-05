@@ -330,6 +330,10 @@ async function seatByProfileGrace(want) {
 // commands the CLI handles itself) · extension/commands.js REPLAY · server.mjs route() (only if it
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
 async function route(msg, dispatch) {
+  // The server's own messages to the extension (the heartbeat, the routing
+  // probe): no client sends them. A probe answers with every matching tab's
+  // address, also from a profile that asks the person first (review of 34).
+  if (msg?.type === 'ping' || msg?.type === 'probe') throw new Error(`${msg.type} is the bridge server's own message to the extension, not a command — nothing ran`);
   if (msg.type === 'tabs') {
     // Read-only: merged across profiles. Single profile keeps today's output
     // byte-identical (no profile tags) — the common case stays the old shape.

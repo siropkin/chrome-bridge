@@ -4,7 +4,7 @@
 //                           the door to Cloud AI apps for someone whose AI is
 //                           Claude.ai (it can't run a setup prompt)
 //   a cloud code waits    → the code, and the page to confirm it on
-//   an agent asks first   → when it asked, Allow until Chrome restarts, Not now
+//   an agent asks first   → when it asked, Allow, Not now
 //                           (Settings → Ask me before an agent starts working here)
 //   otherwise             → copy this tab's id:<tabId> reference for the agent
 //                           (the exact <match> every cli command understands)
@@ -54,9 +54,12 @@ function setStatus(text, kind) {
 // The tab ID card needs a tab to point at (false once the popup knows it has none),
 // and gives way to an agent's question (Ask me first).
 let hasTab = true;
-let askShown = false;
+// Ask me first, as renderAsk last drew it: null (agents may work), 'closed'
+// (they need the person's Allow), 'waiting' (one asked: the card shows) or
+// 'unread' (the worker couldn't read the setting: every agent is refused).
+let askState = null;
 const showIdle = () => {
-  $('idle').hidden = !hasTab || askShown;
+  $('idle').hidden = !hasTab || askState === 'waiting';
 };
 
 function render() {
@@ -136,14 +139,18 @@ function render() {
     showIdle(); // a blip: the tab ID stays valid
     return setStatus('Reconnecting to your AI agent…', '');
   }
-  $('local-status').textContent = 'Connected: agents on this computer can use this browser';
+  // Connected is not "may work" while Ask me first holds them back.
+  $('local-status').textContent = askState === 'unread' ? 'Connected: agents on this computer are refused until you set the switch below' : askState ? 'Connected: agents on this computer need your Allow first' : 'Connected: agents on this computer can use this browser';
   // The update prompt: only for a server this profile verified (connected),
   // never while the worker hasn't answered.
   const update = bridgeState?.connected === true ? updateInfo() : null;
   if (update) {
     renderBanner(update);
     setStatus('Update needed', 'warn');
-  } else if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
+  } else if (askState === 'waiting') setStatus('An agent is waiting for your Allow', 'warn');
+  else if (askState === 'unread') setStatus('Agents are refused: check ⚙ Settings', 'warn');
+  else if (askState) setStatus('Ready: agents need your Allow first', 'ok');
+  else if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
   else setStatus('Ready for your AI agent', 'ok');
   if (bridgeState) showIdle(); // the tab ID stays copyable while the agent works
 }
@@ -157,15 +164,17 @@ function renderRelease(n) {
 
 // Ask me first (Settings, under Local AI agents). An agent's command that was
 // refused left a question: it waits on the first screen with the time it came.
-// A yes shows until Chrome restarts, with the way to take it back.
-const ASK_LINE = 'Agents on this computer wait until you press Allow in this popup. A yes lasts until Chrome restarts.';
+// A yes shows until Chrome restarts (or the extension updates), with the way
+// to take it back.
+const ASK_LINE = 'Agents on this computer are refused until you press Allow here. A yes lasts until Chrome restarts or the extension updates.';
 function renderAsk() {
-  const a = lastKnownState?.local !== false && lastKnownState?.ask?.on ? lastKnownState.ask : null;
-  askShown = !!(a && !a.allowed && a.waiting > 0);
-  $('ask-first').checked = !!a;
-  $('ask-status').textContent = a?.allowed ? 'On: allowed until Chrome restarts' : ASK_LINE;
-  $('ask-card').hidden = !askShown;
-  if (askShown) $('ask-text').textContent = `An agent on this computer asked to work in this profile (at ${new Date(a.waiting).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).`;
+  const raw = lastKnownState?.local !== false ? lastKnownState?.ask : null;
+  const a = raw?.on || raw?.unread ? raw : null;
+  askState = !a || a.allowed ? null : a.unread ? 'unread' : a.waiting > 0 ? 'waiting' : 'closed';
+  $('ask-first').checked = !!a?.on;
+  $('ask-status').textContent = a?.unread ? "Couldn't read this setting, so agents on this computer are refused: switch it to set it again." : a?.allowed ? 'On: allowed until Chrome restarts or the extension updates' : ASK_LINE;
+  $('ask-card').hidden = askState !== 'waiting';
+  if (askState === 'waiting') $('ask-text').textContent = `An agent on this computer asked to work in this profile (at ${new Date(a.waiting).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}). A yes lasts until Chrome restarts or the extension updates.`;
   $('ask-allowed').hidden = !a?.allowed;
 }
 async function askRequest(action) {

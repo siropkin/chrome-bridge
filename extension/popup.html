@@ -109,13 +109,13 @@
     <button id="local-on">Turn on Local AI agents</button>
   </div>
   <!-- Ask me first (Settings): a question an agent's command left, or the yes
-       until Chrome restarts and the way to take it back -->
+       (until Chrome restarts or the extension updates) and the way to take it back -->
   <div id="ask-card" hidden>
     <div id="ask-text" class="msg"></div>
-    <button id="ask-allow">Allow until Chrome restarts</button>
+    <button id="ask-allow">Allow</button>
     <button id="ask-later" class="quiet">Not now</button>
   </div>
-  <div id="ask-allowed" class="hint" hidden>Agents on this computer may work in this profile until Chrome restarts. <button id="ask-stop" class="quiet">Stop allowing</button></div>
+  <div id="ask-allowed" class="hint" hidden>Agents on this computer may work in this profile until Chrome restarts or the extension updates. <button id="ask-stop" class="quiet">Stop allowing</button> A step already running may still finish.</div>
   <div id="idle" hidden>
     <button id="copy">Copy tab ID for my agent</button>
     <div class="hint">Paste it in your agent's chat to have it work in this tab.</div>

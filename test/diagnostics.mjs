@@ -1224,13 +1224,16 @@ test('popup Ask me first: the Settings switch under Local AI agents sends on and
   const { element, settle } = popupHarness(w.reply, { tab: { id: 7 } });
   await settle();
   assert.equal(element('ask-first').checked, false, 'off by default');
-  assert.equal(element('ask-status').textContent, 'Agents on this computer wait until you press Allow in this popup. A yes lasts until Chrome restarts.');
+  assert.equal(element('ask-status').textContent, 'Agents on this computer are refused until you press Allow here. A yes lasts until Chrome restarts or the extension updates.');
+  assert.deepEqual([element('status-text').textContent, element('local-status').textContent], ['Ready for your AI agent', 'Connected: agents on this computer can use this browser']);
   assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden, element('idle').hidden], [true, true, false]);
   element('ask-first').checked = true;
   await element('ask-first').handlers.change();
   assert.deepEqual(w.asks(), ['on']);
   assert.equal(element('ask-first').checked, true);
   assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden], [true, true], 'on, and no agent asked yet: nothing to answer');
+  // Connected is not "can use this browser" while they need the person's Allow (review of 34).
+  assert.deepEqual([element('status-text').textContent, element('status-dot').className, element('local-status').textContent], ['Ready: agents need your Allow first', 'dot ok', 'Connected: agents on this computer need your Allow first']);
   element('ask-first').checked = false;
   await element('ask-first').handlers.change();
   assert.deepEqual(w.asks(), ['on', 'off']);
@@ -1257,14 +1260,16 @@ test('popup Ask me first: a waiting question is the first screen\'s card with it
   const { element, settle } = popupHarness(w.reply, { tab: { id: 7 } });
   await settle();
   assert.equal(element('ask-card').hidden, false);
-  assert.equal(element('ask-text').textContent, `An agent on this computer asked to work in this profile (at ${time}).`);
+  assert.equal(element('ask-text').textContent, `An agent on this computer asked to work in this profile (at ${time}). A yes lasts until Chrome restarts or the extension updates.`);
+  assert.deepEqual([element('status-text').textContent, element('status-dot').className, element('local-status').textContent], ['An agent is waiting for your Allow', 'dot warn', 'Connected: agents on this computer need your Allow first']);
   assert.match(time, /10:42/);
   assert.equal(element('idle').hidden, true, 'the question is the one card');
   assert.equal(element('ask-allowed').hidden, true);
   await element('ask-allow').handlers.click();
   assert.deepEqual(w.asks(), ['allow']);
   assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden, element('idle').hidden], [true, false, false]);
-  assert.equal(element('ask-status').textContent, 'On: allowed until Chrome restarts');
+  assert.equal(element('ask-status').textContent, 'On: allowed until Chrome restarts or the extension updates');
+  assert.deepEqual([element('status-text').textContent, element('local-status').textContent], ['Ready for your AI agent', 'Connected: agents on this computer can use this browser'], 'allowed: they can');
   await element('ask-stop').handlers.click();
   assert.deepEqual(w.asks(), ['allow', 'stop']);
   assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden], [true, true]);
@@ -1281,5 +1286,20 @@ test('popup Ask me first: a waiting question is the first screen\'s card with it
   const setup = html.slice(html.indexOf('<div id="local-setup">'), html.indexOf('<button id="setup-again"'));
   assert.match(setup, /<input id="ask-first" class="switch" type="checkbox">/);
   assert.ok(setup.includes('<b>Ask me before an agent starts working here</b>'));
-  assert.ok(html.includes('<button id="ask-allow">Allow until Chrome restarts</button>') && html.includes('<button id="ask-later" class="quiet">Not now</button>'));
+  assert.ok(html.includes('<button id="ask-allow">Allow</button>') && html.includes('<button id="ask-later" class="quiet">Not now</button>'));
+  assert.ok(html.includes('<div id="ask-allowed" class="hint" hidden>Agents on this computer may work in this profile until Chrome restarts or the extension updates. <button id="ask-stop" class="quiet">Stop allowing</button> A step already running may still finish.</div>'));
+});
+
+test('popup Ask me first: a setting the worker couldn\'t read says agents are refused and how to set it (review of 34)', async () => {
+  const w = askWorker({ on: false, allowed: false, waiting: 0, unread: true });
+  const { element, settle } = popupHarness(w.reply, { tab: { id: 7 } });
+  await settle();
+  assert.equal(element('ask-first').checked, false);
+  assert.equal(element('ask-status').textContent, "Couldn't read this setting, so agents on this computer are refused: switch it to set it again.");
+  assert.deepEqual([element('status-text').textContent, element('status-dot').className, element('local-status').textContent], ['Agents are refused: check ⚙ Settings', 'dot warn', 'Connected: agents on this computer are refused until you set the switch below']);
+  assert.deepEqual([element('ask-card').hidden, element('ask-allowed').hidden], [true, true], 'no Allow fixes it');
+  element('ask-first').checked = true;
+  await element('ask-first').handlers.change();
+  assert.deepEqual(w.asks(), ['on']);
+  assert.equal(element('status-text').textContent, 'Ready: agents need your Allow first');
 });

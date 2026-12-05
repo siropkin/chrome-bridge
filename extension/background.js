@@ -168,7 +168,8 @@ const localReady = chrome.storage.local
 // Ask me first (popup → ⚙ Settings, under Local AI agents; off unless the
 // person switched it on — setup must never stall on a question): every command
 // from the local link is refused until the person presses Allow in the popup,
-// and the yes lives in storage.session, so it ends when Chrome restarts. No
+// and the yes lives in storage.session, so it ends when Chrome restarts (an
+// extension reload or update wipes it too). No
 // window opens: the toolbar icon wears a ? while a question waits, and the
 // popup's first screen asks it. The server's heartbeat ping and routing probe
 // still answer — they act on no page, the probe's matching tab ids go only to
@@ -176,18 +177,30 @@ const localReady = chrome.storage.local
 // Cloud AI apps keep their own Ask rules.
 const localAsk = { on: false, allowed: false, waiting: 0 }; // waiting: when the question came (ms), 0 = none
 const ASK_FIRST_ERROR = "The person asked to be asked first in this Chrome profile: tell them to click the chrome-bridge icon in Chrome's toolbar and press Allow, then run the command again — nothing ran";
+const ASK_UNREAD_ERROR = "chrome-bridge couldn't read this Chrome profile's Ask me first setting, so nothing ran: tell the person to click the chrome-bridge icon in Chrome's toolbar, open ⚙ Settings and set Ask me before an agent starts working here (on or off), then run the command again";
 const ASK_FREE = new Set(['ping', 'probe']);
-const askReady = chrome.storage.local
-  .get('localAsk')
-  .then(async ({ localAsk: on }) => {
+// The stored switch, read once: 'pending', then 'ok' — or 'failed' (the read
+// threw, or gave no answer in 5 s, as the boot watchdog waits). Until it is
+// 'ok' every local command is refused: a switch that can't be read must not
+// open the gate (review of 34). Setting it in the popup makes it 'ok'.
+let askRead = 'pending';
+const askReady = Promise.race([
+  chrome.storage.local.get('localAsk').then(async ({ localAsk: on }) => {
+    if (askRead === 'ok') return; // the popup set it meanwhile: that is the value
+    askRead = 'ok';
     if (on !== true) return;
     localAsk.on = true; // closed from here: a command before the session read is refused, never let through
     const { localAskState: s } = await chrome.storage.session.get('localAskState').catch(() => ({}));
     localAsk.allowed = s?.allowed === true;
     localAsk.waiting = !localAsk.allowed && Number.isFinite(s?.waiting) ? s.waiting : 0;
     actionBadge();
-  })
-  .catch(() => {});
+  }),
+  new Promise((r) => setTimeout(r, 5000)),
+])
+  .catch(() => {})
+  .finally(() => {
+    if (askRead === 'pending') askRead = 'failed';
+  });
 const askClosed = () => localAsk.on && !localAsk.allowed;
 const askTell = () => linkSend('local', JSON.stringify({ type: 'event', kind: 'local-ask', closed: askClosed() }));
 // After every change: kept until Chrome restarts, shown on the toolbar icon,
@@ -200,7 +213,9 @@ function askSave() {
 // A local command that may not run yet: the question goes up (once) and the
 // agent gets the sentence to relay. Null when it may run.
 function askFirstRefusal(msg) {
-  if (!askClosed() || ASK_FREE.has(msg?.type)) return null;
+  if (ASK_FREE.has(msg?.type)) return null;
+  if (askRead !== 'ok') return ASK_UNREAD_ERROR;
+  if (!askClosed()) return null;
   if (!localAsk.waiting) {
     localAsk.waiting = Date.now();
     askSave();
@@ -744,10 +759,11 @@ function saveCloud(patch) {
 // Allow (Ask me first). Global badge: per-tab driven markers (•) still win on their tabs.
 function actionBadge() {
   const code = cloudCfg.pairing?.code;
-  const text = code ? String(code).slice(0, 4) : localAsk.waiting ? '?' : '';
+  const asking = localOn && localAsk.waiting; // Local AI agents off: no question shows anywhere
+  const text = code ? String(code).slice(0, 4) : asking ? '?' : '';
   chrome.action?.setBadgeText({ text })?.catch(() => {});
   if (text) chrome.action?.setBadgeBackgroundColor({ color: '#7c3aed' })?.catch(() => {});
-  chrome.action?.setTitle({ title: code ? `chrome-bridge — Cloud Bridge code ${code}` : localAsk.waiting ? 'chrome-bridge — an agent on this computer asks to work in this profile' : 'chrome-bridge' })?.catch(() => {});
+  chrome.action?.setTitle({ title: code ? `chrome-bridge — Cloud Bridge code ${code}` : asking ? 'chrome-bridge — an agent on this computer asks to work in this profile' : 'chrome-bridge' })?.catch(() => {});
 }
 function cloudArmUrl(hub) {
   const u = new URL('/arm', hub);
@@ -2591,6 +2607,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         linkSend('local', JSON.stringify({ type: 'event', kind: 'local-off' }));
         local.socket?.close();
         await chrome.storage.local.set({ localAgents: false }).catch(() => {});
+        if (localAsk.waiting) {
+          localAsk.waiting = 0; // its card hides with the switch: the ? goes too
+          askSave();
+        }
         let released = 0;
         for (let pass = 0; pass < 3; pass++) {
           const mine = [...drivenTabs].filter((tabId) => ownerOf(tabId) === 'local');
@@ -2619,13 +2639,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (action === 'on' || action === 'off') {
           await chrome.storage.local.set({ localAsk: action === 'on' }); // saved first: a failed save changes nothing
           Object.assign(localAsk, { on: action === 'on', allowed: false, waiting: 0 });
+          askRead = 'ok'; // a definite value now, also after a read that failed
         } else if (action === 'allow') Object.assign(localAsk, { allowed: localAsk.on, waiting: 0 });
         else if (action === 'not-now') localAsk.waiting = 0;
         else if (action === 'stop') localAsk.allowed = false;
         else throw new Error('unknown action ' + JSON.stringify(action));
         askSave();
         logLine(`ask me first: ${action} in the popup`);
-        return { ok: true, ask: { ...localAsk } };
+        return { ok: true, ask: { ...localAsk, ...(askRead === 'ok' ? {} : { unread: true }) } };
       })
       .then(sendResponse, (error) => sendResponse({ ok: false, error: String(error?.message || error) }));
     return true;
@@ -2674,7 +2695,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // local: the Local AI agents switch.
     // ask: Ask me first — on, allowed until Chrome restarts, and when a question came (0: none).
     // localAuth: why the local link isn't up when the server is running (popup's one fix).
-    Promise.all([ready, idReady, cloudReady, localReady, askReady]).then(() => ({ count: drivenTabs.size, active: msg.tabId != null && drivenTabs.has(msg.tabId), connected: linkOpen('local'), local: localOn, ask: { ...localAsk }, localAuth: { ...localAuth }, profile: PROFILE_NAME, cloud: cloudState() }))
+    Promise.all([ready, idReady, cloudReady, localReady, askReady]).then(() => ({ count: drivenTabs.size, active: msg.tabId != null && drivenTabs.has(msg.tabId), connected: linkOpen('local'), local: localOn, ask: { ...localAsk, ...(askRead === 'ok' ? {} : { unread: true }) }, localAuth: { ...localAuth }, profile: PROFILE_NAME, cloud: cloudState() }))
       .then(sendResponse, (error) => sendResponse({ error: String(error) }));
     return true;
   }

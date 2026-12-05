@@ -1932,11 +1932,16 @@ try {
       assert(a.p === mac(key, 'server', cn, a.s), 'auth: the server proves the key for the client nonce');
       return `${a.s}.${mac(key, 'cli', a.s, `${method} ${path}`, crypto.createHash('sha256').update(body).digest('base64url'))}`;
     };
-    const body = JSON.stringify({ type: 'ping' });
+    const body = JSON.stringify({ type: 'echo-text', text: 'pong' });
     const hdr = await sign('POST', '/cmd', body);
     const once = await fetch(`${base}/cmd`, { method: 'POST', body, headers: { 'x-bridge-auth': hdr } });
     const again = await fetch(`${base}/cmd`, { method: 'POST', body, headers: { 'x-bridge-auth': hdr } });
     assert(once.status === 200 && (await once.json()).result === 'pong' && again.status === 401, 'auth: a signed request runs once; replaying its header → 401');
+    // The server's own messages to the extension are no command: a probe lists every matching tab's address, also from a profile that asks the person first (review of 34).
+    for (const type of ['probe', 'ping']) {
+      const r = await (await authed('/cmd', { method: 'POST', body: JSON.stringify({ type, urlMatch: '' }) })).json();
+      assert(r.ok === false && r.error === `Error: ${type} is the bridge server's own message to the extension, not a command — nothing ran`, `auth: a signed ${type} is refused at /cmd`, JSON.stringify(r));
+    }
     const swapped = await fetch(`${base}/cmd`, { method: 'POST', body: JSON.stringify({ type: 'tabs' }), headers: { 'x-bridge-auth': await sign('POST', '/cmd', body) } });
     assert(swapped.status === 401, 'auth: a signature over one body does not cover another');
     const rerouted = await fetch(`${base}/stop`, { method: 'POST', headers: { 'x-bridge-auth': await sign('POST', '/cmd', '') } });
@@ -2871,7 +2876,7 @@ try {
       // Old with new: a CLI and an extension from before send 24 characters and nothing else.
       const plain = nonce();
       const plainA = await (await fetch(`${base}/auth?c=${plain}`)).json();
-      const body = JSON.stringify({ type: 'ping' });
+      const body = JSON.stringify({ type: 'echo-text', text: 'pong' });
       const ran = await fetch(`${base}/cmd`, { method: 'POST', body, headers: { 'x-bridge-auth': `${plainA.s}.${mac(key, 'cli', plainA.s, 'POST /cmd', crypto.createHash('sha256').update(body).digest('base64url'))}` } });
       const plainWs = await wsProof(nonce());
       assert(plain.length === 24 && plainA.p === mac(key, 'server', plain, plainA.s) && ran.status === 200 && (await ran.json()).result === 'pong', 'pairs: a CLI from before (a nonce that names no port) gets the proof from a new server and its signed command runs', JSON.stringify(plainA));

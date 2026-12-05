@@ -206,7 +206,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - **小标签上的 ⏏ 会断开智能体对该标签页的控制。** 桥接会拒绝后续命令,直到显式执行 `mark`;智能体的操作说明要求重新接管前先征得你的同意。已经开始的操作仍可能完成。这是工作流控制,不是防范恶意本地智能体的安全边界。
 - **工具栏弹窗一键交还标签页**:智能体在当前标签页工作时,**⏏ Release this tab** 把它交还给你——和页面标签上的 ⏏ 一样,也适用于无法显示标签的页面(chrome://、PDF、应用商店)。
 - **为本地智能体关闭某个配置**:弹窗 → ⚙ → **Local AI agents**(默认开启)。关闭后,该 Chrome 配置会断开与本机助手的连接——本机智能体看不到也用不了它,它正在驱动的标签页会被交还给你。Cloud AI apps 不受影响。
-- **智能体开始工作前先问你**:弹窗 → ⚙ → **Local AI agents** 下方的 **Ask me before an agent starts working here**(默认关闭)。开启后,在你同意之前,本机智能体从该配置得不到任何东西:它的命令会被拒绝,工具栏图标显示 **?**,弹窗首屏会问你,并写明它请求的时间:**Allow until Chrome restarts** 或 **Not now**。不会弹出任何窗口挡在你的其他应用前面。同意之后,弹窗里的 **Stop allowing** 可以收回。Cloud AI apps 有自己的 Ask 规则。
+- **智能体开始工作前先问你**:弹窗 → ⚙ → **Local AI agents** 下方的 **Ask me before an agent starts working here**(默认关闭)。开启后,在你同意之前,本机智能体从该配置得不到任何东西:它的命令会被拒绝,工具栏图标显示 **?**,弹窗首屏会问你,并写明它请求的时间:**Allow** 或 **Not now**。你同意后,智能体重新运行它的命令;同意的效力持续到 Chrome 重启或扩展更新为止。不会弹出任何窗口挡在你的其他应用前面。弹窗里的 **Stop allowing** 可以收回同意;已经开始的一步仍可能完成。Cloud AI apps 有自己的 Ask 规则。
 - **`node cli.mjs watch`** 在终端里实时显示每条命令。
 
 ![本地测试会话中的真实操作历史和释放控件,已放大展示](docs/store/screenshot-5-controls.png)

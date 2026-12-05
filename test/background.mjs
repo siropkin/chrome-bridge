@@ -132,7 +132,7 @@ function popupListener({ failedTab, ready = Promise.resolve(), owners = new Map(
   const sender = { id: 'bridge', url: 'chrome-extension://bridge/popup.html' };
   const context = {
     chrome: { runtime: { id: 'bridge', getURL: (path) => 'chrome-extension://bridge/' + path, onMessage: { addListener: (handler) => { listener = handler; } } }, storage: { local: { set: async (o) => Object.assign(storage, o) } } },
-    localOn: true, localLoaded: true, localReady: Promise.resolve(), askReady: Promise.resolve(), localAsk: { on: false, allowed: false, waiting: 0 }, links: new Map([['local', localLink]]), connect: (link) => connects.push(link.id),
+    localOn: true, localLoaded: true, localReady: Promise.resolve(), askReady: Promise.resolve(), askRead: 'ok', localAsk: { on: false, allowed: false, waiting: 0 }, links: new Map([['local', localLink]]), connect: (link) => connects.push(link.id),
     ready, idReady: Promise.resolve(), cloudReady: Promise.resolve(), cloudState: () => ({ paired: false }), PROFILE_NAME: 'poplar', drivenTabs, humanReclaimed, localAuth: { state: 'ok' },
     linkOpen: (id) => id === 'local',
     linkSend: (id, data) => { events.push([id, JSON.parse(data)]); return true; },
@@ -2506,7 +2506,7 @@ const serverAuth = (url, key = LOCAL_KEY) => {
   const s = nonce();
   return { type: 'auth', s, p: mac(key, 'server', new URL(url).searchParams.get('c'), s) };
 };
-function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, localAsk, session = {}, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
+function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), driven = [], idReady = Promise.resolve(), cloud, localAgents, localRead, localAsk, askStored, session = {}, handle, fetchImpl, tabsGet = async () => null, nativeHost } = {}) {
   const sockets = [];
   const logs = [];
   const timers = [];
@@ -2552,7 +2552,7 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
     chrome: {
       runtime: { ...ask.chrome.runtime, onUpdateAvailable: { addListener: (fn) => { updateAvailable = fn; } }, reload: () => reloads.push(1), getContexts: async () => views, getManifest: () => ({ version: '9.9.9' }), sendNativeMessage: async (host, msg) => (nativeHost ? nativeHost(host, msg) : { k: LOCAL_KEY }) }, alarms: { create() {}, onAlarm: { addListener: (fn) => { alarm = fn; } } },
       storage: {
-        local: { get: async (k) => (k === 'localAgents' && localRead ? { localAgents: await localRead } : { [k]: storage[k] }), set: async (o) => Object.assign(storage, structuredClone(o)) },
+        local: { get: async (k) => (k === 'localAgents' && localRead ? { localAgents: await localRead } : k === 'localAsk' && askStored ? { localAsk: await askStored } : { [k]: storage[k] }), set: async (o) => Object.assign(storage, structuredClone(o)) },
         session: { get: async (k) => ({ [k]: session[k] }), set: async (o) => Object.assign(session, structuredClone(o)) },
       },
       tabs: { create: async (o) => created.push(o), get: tabsGet, query: async () => [] },
@@ -2849,6 +2849,7 @@ const ASK_TITLE = 'chrome-bridge — an agent on this computer asks to work in t
 function askFirstHarness(opts) {
   const h = linksHarness(opts);
   h.context.ready = Promise.resolve();
+  h.context.persist = () => {}; // local-toggle's, after its release sweep
   vm.runInContext(listenerSource + '\n' + source.slice(source.indexOf('function assertLinkOn('), source.indexOf('const linkLabel')), h.context);
   h.popup = (msg) => h.ask.send(msg, { id: 'ext', url: 'chrome-extension://ext/popup.html' }).then((r) => JSON.parse(JSON.stringify(r)));
   // One local command on the open socket: its reply.
@@ -2959,6 +2960,47 @@ test('Ask me first: the yes ends with Chrome (a cleared storage.session asks aga
   assert.equal((await def.run({ type: 'snap', urlMatch: 'x' })).ok, true);
   // allow with the switch off is no yes for later.
   assert.equal((await def.popup({ type: 'local-ask', action: 'allow' })).ask.allowed, false);
+});
+
+const ASK_UNREAD = "chrome-bridge couldn't read this Chrome profile's Ask me first setting, so nothing ran: tell the person to click the chrome-bridge icon in Chrome's toolbar, open ⚙ Settings and set Ask me before an agent starts working here (on or off), then run the command again";
+test('Ask me first: a stored switch that can\'t be read keeps every local command refused until the person sets it — a read that throws, or one with no answer in 5 s; a late answer never overrides the popup (review of 34)', async () => {
+  const threw = askFirstHarness({ askStored: Promise.reject(new Error('IO error')) });
+  await threw.flush();
+  await threw.sockets[0].open();
+  assert.deepEqual(await threw.run({ type: 'snap', urlMatch: 'x' }), { id: 100, ok: false, error: ASK_UNREAD });
+  assert.deepEqual(threw.handled, [], 'nothing ran');
+  assert.equal((await threw.run({ type: 'ping' })).ok, true, 'the heartbeat still answers');
+  assert.ok(!threw.badge.some(([, v]) => v === '?'), 'no Allow can fix it: no question, no ?');
+  assert.deepEqual((await threw.popup({ type: 'bridge-state' })).ask, { on: false, allowed: false, waiting: 0, unread: true });
+  assert.deepEqual(await threw.popup({ type: 'local-ask', action: 'off' }), { ok: true, ask: { on: false, allowed: false, waiting: 0 } });
+  assert.equal((await threw.run({ type: 'snap', urlMatch: 'x' })).ok, true, 'set in the popup: a definite value');
+  let answer;
+  const slow = askFirstHarness({ askStored: new Promise((r) => { answer = r; }) });
+  await slow.flush();
+  slow.fire(5000); // the read's own limit (and the boot watchdog, which dials)
+  await slow.flush();
+  await slow.sockets[0].open();
+  assert.equal((await slow.run({ type: 'click', urlMatch: 'x', target: '@e1' })).error, ASK_UNREAD);
+  assert.equal((await slow.popup({ type: 'local-ask', action: 'on' })).ask.on, true);
+  answer(false); // the stored "off" from before the person's choice
+  await slow.flush();
+  assert.equal((await slow.popup({ type: 'bridge-state' })).ask.on, true, 'the late read does not undo it');
+  assert.equal((await slow.run({ type: 'click', urlMatch: 'x', target: '@e1' })).error, ASK_FIRST);
+});
+
+test('Ask me first: switching Local AI agents off takes a waiting question\'s ? off the toolbar icon, and none shows while it is off (review of 34)', async () => {
+  const h = askFirstHarness({ localAsk: true });
+  await h.flush();
+  await h.sockets[0].open();
+  await h.run({ type: 'snap', urlMatch: 'x' });
+  assert.equal(h.badge.at(-2)[1], '?');
+  assert.equal((await h.popup({ type: 'local-toggle', enabled: false })).ok, true);
+  assert.deepEqual(h.badge.slice(-2), [['text', ''], ['title', 'chrome-bridge']]);
+  assert.equal(h.session.localAskState.waiting, 0, 'the question goes with it');
+  const off = askFirstHarness({ localAsk: true, localAgents: false, session: { localAskState: { allowed: false, waiting: 1234 } } });
+  await off.flush();
+  off.context.actionBadge();
+  assert.deepEqual(off.badge.slice(-2), [['text', ''], ['title', 'chrome-bridge']], 'a question stored from before: no ? while local agents are off');
 });
 
 test('Ask me first: a pairing code on the toolbar icon wins over the question\'s ?, which comes back when the pairing ends', async () => {
