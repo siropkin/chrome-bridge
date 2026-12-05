@@ -6805,7 +6805,9 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   if (said) (msg._notes ||= []).push(...said);
   if (!on) return result;
   const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
-  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 3000 : 300);
+  // The read waits up to 2.5 s in the page; with the debugger busy (a net
+  // capture) 3 s was too short, and the old "retry" came back (seen by hand).
+  const seen = await bounded(injectMain(tabId, actionWatch, [false, noEffect ? 2500 : 0, key]).then((r) => r?.[0]?.result, () => null), noEffect ? 5000 : 300);
   if (!seen) return result;
   step.read = true;
   const hidden = seen.dialogs.length && (await injectMain(tabId, () => document.visibilityState).then((r) => r?.[0]?.result, () => null)) === 'hidden';

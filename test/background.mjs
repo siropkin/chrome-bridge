@@ -5041,6 +5041,14 @@ test('action watch: a click that sent a request is never told to retry (backlog 
   assert.equal(later.calls[1][1], 2500, 'with the warning, the read waits for the request and the page');
   const still = watchedWorker({ dialogs: [], copy: [], reqs: 2, pending: 1, changed: false });
   assert.equal(await still.context.watched(7, { type: 'press' }, async () => 'pressed Enter on <input> — no observable page effect: the app may ignore synthetic keys — retry with --trusted'), 'pressed Enter on <input> — the page sent 2 requests, 1 still waiting for an answer and has not changed yet: wait for its result (wait <match> --text "…"), and don\'t run this step again');
+  // A slow read (the debugger busy with a net capture: 3.5 s here) still ends in the note, not the warning (seen by hand).
+  const slow = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 0, changed: false });
+  const read = slow.context.injectMain;
+  Object.assign(slow.context, {
+    setTimeout: (fn, ms) => setTimeout(fn, ms / 100),
+    injectMain: async (tabId, func, args) => { if (args && !args[0]) await new Promise((r) => setTimeout(r, 35)); return read(tabId, func, args); },
+  });
+  assert.match(await slow.context.watched(7, { type: 'click' }, async () => 'clicked #load' + NO), /^clicked #load — the page sent 1 request and has not changed yet/);
   const none = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
   assert.equal(await none.context.watched(7, { type: 'click' }, async () => 'clicked #x' + NO), 'clicked #x' + NO, 'no request: the warning stands');
   const clean = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 1, changed: false });
