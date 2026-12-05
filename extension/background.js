@@ -6854,6 +6854,9 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
     else if (d.ms < 50 && hidden) (msg._notes ||= []).push(`${asked} (an alert), and Chrome closed it by itself, because this tab is not in front`);
   }
   if (seen.copy.length && !seen.copy.includes('ok')) (msg._notes ||= []).push(`the page tried to copy to the clipboard and Chrome refused it (${seen.copy[0]}): ${msg.trusted ? 'it needs the page in front and focused' : 'a synthetic click is not a person\'s gesture — run this step with --trusted'}`);
+  // The page named no link (a real click it did not see as one): an opener-less tab of the step is still the step's.
+  if (!seen.newTab && !created.length && created.unclaimed?.length) created.push(...created.unclaimed);
+  if (front && (seen.newTab || created.length)) logLine(`watch ${tabId}: link ${seen.newTab ? 'named' : 'not named'}, ${created.length} new tab(s)`);
   if (seen.newTab || created.length) result = await newTabs(tabId, msg, result, seen.newTab, created, front);
   if (noEffect && seen.reqs) {
     const pending = seen.pending ? `, ${seen.pending} still waiting for an answer` : '';
