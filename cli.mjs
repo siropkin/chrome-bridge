@@ -106,6 +106,12 @@ function extractProfile() {
   // Up to a bare '--' only: what follows it is the text of fill, type or
   // paste, never a flag (review: "-- --profile x" was taken as the flag).
   const end = a.includes('--') ? a.indexOf('--') : a.length;
+  // ...and a --profile at the end of that text is a flag put in the wrong
+  // place (SKILL.md says "add --profile"): typed into the person's field and
+  // routed by the match alone, it went nowhere the agent named (review).
+  if (/(^|\s)--profile(=|\s+)\S+\s*$/.test(a.slice(end + 1).join(' '))) fail('--profile after -- is text here (what follows -- is typed, filled or pasted): put it before the --, e.g. type <match> <ref> --profile <name> -- <text>');
+  // Where a <match> goes: the first word after the command that is no flag.
+  const at = a.findIndex((w, j) => j > 2 && j < end && !w.startsWith('--'));
   for (let i = 2; i < end; i++) {
     if (a[i] === '--profile') {
       if (!a[i + 1] || a[i + 1].startsWith('--')) fail(`--profile needs an id or name (see: node ${SELF} profiles)`);
@@ -117,10 +123,10 @@ function extractProfile() {
     // T="id:7 --profile work" arrived as "--profile work" / "id:7 --profile
     // work", refused as an unknown flag or no such tab (backlog 12: 10 of 40
     // measured runs, one loop 50 times). Read the flag out of such a word.
-    // "<match> --profile x" only where a <match> goes, right after the
-    // command word: anywhere else a word with other text before its
+    // "<match> --profile x" only where a <match> goes (the first word after
+    // the command that is no flag): anywhere else a word with other text before its
     // --profile is text ("use --profile beta" as a note was cut to "use").
-    const m = (i === 3 ? /^(?:(\S+)\s+)?--profile(?:=|\s+)(\S+)\s*$/ : /^()--profile(?:=|\s+)(\S+)\s*$/).exec(a[i]);
+    const m = (i === at ? /^(?:(\S+)\s+)?--profile(?:=|\s+)(\S+)\s*$/ : /^()--profile(?:=|\s+)(\S+)\s*$/).exec(a[i]);
     if (m) {
       PROFILE = m[2];
       a.splice(i, 1, ...(m[1] ? [m[1]] : []));

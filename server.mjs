@@ -426,7 +426,7 @@ async function route(msg, dispatch) {
   } else {
     // Multi-seat: probe every profile for matching tabs. Commands without a
     // <match> (open, ping, swlogs, extreload) can't be probed — refuse with the hint.
-    if (!msg.urlMatch) throw new Error(`multiple profiles are connected — name one: --profile <name or id> (see: node ${CLI} profiles)`);
+    if (!msg.urlMatch) throw new Error(`multiple profiles are connected — name one: --profile <name or id>, before any -- (see: node ${CLI} profiles)`);
     const probes = await Promise.all(
       [...seats.entries()].map(async ([pid, s]) => {
         const reply = await ask(s, { type: 'probe', urlMatch: msg.urlMatch }, 5_000).catch(() => null);
@@ -483,7 +483,7 @@ async function route(msg, dispatch) {
             .join(', ')}) — two bridge builds are loaded in ONE Chrome. Unload one at chrome://extensions; until then ⏏ covers only one install. Force a seat with --profile <name or id>`
         );
       throw new Error(
-        `⚠ "${msg.urlMatch}" matches tabs in ${matching.length} profiles (${matching.map((p) => seatTag(p.pid)).join(', ')}) — name one: --profile <name or id> (see: node ${CLI} profiles)`
+        `⚠ "${msg.urlMatch}" matches tabs in ${matching.length} profiles (${matching.map((p) => seatTag(p.pid)).join(', ')}) — name one: --profile <name or id>, before any -- (see: node ${CLI} profiles)`
       );
     }
     seat = seats.get(matching[0].pid);

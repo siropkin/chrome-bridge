@@ -5415,6 +5415,20 @@ test('action watch: a question Chrome answered "no" in a hidden tab, and a copy 
   assert.deepEqual([...msg2._notes], ['the page asked "Delete item 42?" (confirm): answered accept, as dialog gave ahead'], 'one line for one question');
 });
 
+test('action watch: a dialog answer given ahead outlives a real-input drag the bridge chose itself and that was refused with nothing sent — the synthetic drag runs next and is that answer\'s step; any other failed step ends it (review of the cloud fixes)', async () => {
+  for (const [msg, err, kept] of [
+    [{ type: 'drag', _found: { id: 7 } }, { unsent: 'the page holds a frame' }, true],
+    [{ type: 'drag', trusted: true }, { unsent: 'the page holds a frame' }, false], // the agent's own --trusted: no second run
+    [{ type: 'drag', _found: { id: 7 } }, {}, false], // something else failed
+  ]) {
+    const w = watchedWorker(null);
+    const ahead = { answers: [{ accept: true }] };
+    w.context.dialogAhead.set(7, ahead);
+    await assert.rejects(w.context.watched(7, msg, async () => { throw Object.assign(new Error('refused'), err); }), /refused/);
+    assert.equal(w.events.some(([e]) => e === 'endAhead'), !kept, JSON.stringify([msg, err]));
+  }
+});
+
 test('action watch: a click that sent a request is never told to retry (backlog 5: "retry with --trusted" on clicks that had worked)', async () => {
   const NO = ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
   const later = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 0, changed: true });
@@ -5826,7 +5840,7 @@ test('cloud nav --back/--forward: the history entry it goes to is looked at befo
   let entries = [];
   let currentIndex = 0;
   const context = vm.createContext({
-    URL, cloudLink: (l) => l !== 'local', offLimitsUrl: off.offLimitsUrl, offLimitsError: off.offLimitsError,
+    URL, cloudLink: (l) => l !== 'local', offLimitsUrl: off.offLimitsUrl, offLimitsError: off.offLimitsError, errText: (e) => String(e?.message ?? e),
     findTab: async () => ({ id: 7, url: entries[currentIndex].url }),
     waitForLoad: async () => true, markTab: async () => {}, offLimitsLanding: async () => null,
     withDbg: async (tabId, fn) => { calls.push(['attach', tabId]); try { return await fn(); } finally { calls.push(['detach', tabId]); } },
@@ -5861,6 +5875,9 @@ test('cloud nav --back/--forward: the history entry it goes to is looked at befo
   calls.length = 0;
   await nav('forward', 'local');
   assert.deepEqual(calls, [['goForward']]);
+  // The debugger can't attach (DevTools open): said in words, with the way that needs no history (review).
+  context.withDbg = async () => { throw new Error('another debugger holds tab 7 (DevTools open?) — close it and retry'); };
+  await assert.rejects(nav('forward'), /^Error: this tab's history can't be read here \(another debugger holds tab 7 \(DevTools open\?\) — close it and retry\), so nothing ran — go to the page by its address instead: nav <match> <url>$/);
 });
 
 test('click --right --trusted: a right mouse button goes out between a guard and its read, and the answer says whether the page took it or Chrome\'s own menu was kept closed (backlog 26)', async () => {

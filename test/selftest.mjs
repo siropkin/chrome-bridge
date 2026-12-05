@@ -3147,7 +3147,7 @@ try {
 
     // cross-profile match refuses and teaches --profile
     const refused = await cli('snap', 'dupe.example');
-    assert(refused.status !== 0 && refused.stderr.includes('matches tabs in 2 profiles') && refused.stderr.includes('--profile'), 'multi-seat: cross-profile ambiguity refused with a --profile hint', refused.stdout + refused.stderr);
+    assert(refused.status !== 0 && refused.stderr.includes('matches tabs in 2 profiles') && refused.stderr.includes('name one: --profile <name or id>, before any -- (see: '), 'multi-seat: cross-profile ambiguity refused with a --profile hint that says where it goes', refused.stdout + refused.stderr);
 
     // --profile routes explicitly (prefix match on the id)
     const pinned = await cli('--profile', 'beta', 'snap', 'sample.org');
@@ -3171,9 +3171,7 @@ try {
     // example.com is in alpha only: a --profile beta taken from the text
     // would have cut the text and sent the step to beta, which has no such tab.
     for (const [argv, field] of [
-      [['type', 'example.com', '@e1', '--', '--profile', 'beta'], '"value":"--profile beta"'],
-      [['fill', 'example.com', '@e1', '--', '--profile=beta'], '"value":"--profile=beta"'],
-      [['paste', 'example.com', '@e1', '--', 'hi --profile beta'], '"value":"hi --profile beta"'],
+      [['type', 'example.com', '@e1', '--', '--profile', 'beta', 'is', 'a', 'flag'], '"value":"--profile beta is a flag"'],
       [['type', 'example.com', '@e1', 'use --profile beta'], '"value":"use --profile beta"'],
       [['note', 'example.com', 'use --profile beta'], '"text":"use --profile beta"'],
     ]) {
@@ -3182,10 +3180,19 @@ try {
     }
     // Before the '--' the flag is read as ever, and so is a word that is only the flag (P="--profile beta"):
     // dupe.example is in both profiles, so only a flag that was read lets the step through.
-    for (const argv of [['type', 'dupe.example', '@e1', '--profile', 'beta', '--', '--profile x'], ['type', 'dupe.example', '@e1', '--profile beta', '--', 'x']]) {
+    for (const argv of [['type', 'dupe.example', '@e1', '--profile', 'beta', '--', 'x'], ['type', 'dupe.example', '@e1', '--profile beta', '--', 'x']]) {
       const r = await cli(...argv);
       assert(r.status === 0 && !r.stderr.includes('matches tabs in 2 profiles'), `multi-seat: --profile before -- routes the step (${JSON.stringify(argv)})`, r.stdout + r.stderr);
     }
+    // ...and one at the end of the text after it is a flag in the wrong place (SKILL.md says "add --profile"):
+    // refused before anything is sent, not typed into the person's field (review).
+    for (const argv of [['type', 'example.com', '@e1', '--', 'hello', '--profile', 'beta'], ['fill', 'example.com', '@e1', '--', '--profile=beta'], ['paste', 'example.com', '@e1', '--', 'hi --profile beta']]) {
+      const r = await cli(...argv);
+      assert(r.status !== 0 && r.stdout === '' && r.stderr.includes('--profile after -- is text here (what follows -- is typed, filled or pasted): put it before the --'), `multi-seat: --profile at the end of the text after -- is refused (${JSON.stringify(argv)})`, r.stdout + r.stderr);
+    }
+    // The one-word "<match> --profile x" is read at the first word after the command that is no flag (review: after a flag it went out as the match).
+    const afterFlag = await cli('nav', '--back', 'dupe.example --profile beta');
+    assert(afterFlag.status === 0 && !afterFlag.stderr.includes('no tab matching'), 'multi-seat: "<match> --profile x" in one word after a flag is read', afterFlag.stdout + afterFlag.stderr);
 
     const badProfile = await cli('--profile', 'nope', 'snap', 'example.com');
     assert(badProfile.status !== 0 && badProfile.stderr.includes("no connected profile matching 'nope'"), 'multi-seat: unknown --profile fails loudly', badProfile.stdout + badProfile.stderr);

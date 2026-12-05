@@ -7056,14 +7056,20 @@ async function watched(tabId, msg, run) {
     chrome.tabs.onCreated.addListener(onCreated);
   }
   const step = { read: false };
+  let refused = null;
   try {
     return await watchedRun(tabId, msg, run, on, created, front, key, step);
+  } catch (e) {
+    refused = e;
+    throw e;
   } finally {
     if (opens) chrome.tabs.onCreated.removeListener(onCreated);
     // Not read (the step failed, or a question holds the page): take the page's
     // wrappers down anyway, or the next step reads this one's counts (review).
     if (!step.read) injectMain(tabId, actionWatch, [false, 0, key], true).catch(() => {});
-    if (ahead && dialogAhead.get(tabId) === ahead) endDialogAhead(tabId).catch(() => {});
+    // Kept when the bridge's own real-input drag was refused with nothing
+    // sent: the synthetic drag runs next (handle), and the answer is its (review).
+    if (ahead && dialogAhead.get(tabId) === ahead && !(refused?.unsent && msg._found)) endDialogAhead(tabId).catch(() => {});
   }
 }
 async function watchedRun(tabId, msg, run, on, created, front, key, step) {
@@ -9265,6 +9271,10 @@ async function handle(msg) {
         const where = offLimitsUrl(to.url);
         if (where) throw offLimitsError(`the page ${msg.history === 'back' ? 'before' : 'after'} this one in the tab's history is on ${where}, which`, undefined, where);
         await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.navigateToHistoryEntry', { entryId: to.id });
+      }).catch((e) => {
+        // The debugger can't attach (DevTools open, a page that refuses it): no raw attach error (review).
+        if (e?.offLimits || /^this tab has no page to go /.test(e?.message)) throw e;
+        throw new Error(`this tab's history can't be read here (${errText(e)}), so nothing ran — go to the page by its address instead: nav <match> <url>`);
       });
     } else if (msg.history) {
       // The tab's own history, as the person's Back button: a page kept in
