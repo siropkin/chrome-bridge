@@ -4579,6 +4579,11 @@ const typeSrc = (target, text) => `(async () => {
   ${FILE_INPUT_GUARD}
   el.scrollIntoView({ block: 'center' });
   el.focus?.();
+  // An editor takes the text at its caret, anywhere in it: the readback counts the text, so a copy it held before (a quoted
+  // mail's "Thanks") never passes for it (review). Spaces compared as one: an editor keeps a typed space as U+00A0.
+  const norm = (s) => String(s).replace(/[\\s\\u00a0]+/g, ' ');
+  const seen = (s) => norm(s).split(norm(text)).length - 1;
+  const had = el.isContentEditable ? seen(el.innerText) : 0;
   for (const ch of text) {
     if (!el.isConnected) {
       // Frameworks swap the node under the caret mid-typing (Wikipedia Codex
@@ -4623,8 +4628,8 @@ const typeSrc = (target, text) => `(async () => {
   }
   el.dispatchEvent(new Event('change', { bubbles: true }));
   const got = el.isContentEditable ? el.innerText : el.value;
-  // An editor takes the text at its caret (execCommand), which need not be its end: a selection the text replaced sits mid-text (review LOW).
-  const warn = got !== undefined && !(el.isContentEditable ? String(got).includes(text) : String(got).endsWith(text)) ? ' — WARNING readback is ' + JSON.stringify(String(got).slice(0, 40)) + ' (framework rewrote the value; consider fill)' : '';
+  // An editor's text need not end with it: a selection the text replaced sits mid-text (review LOW).
+  const warn = text && got !== undefined && !(el.isContentEditable ? seen(got) > had : String(got).endsWith(text)) ? ' — WARNING readback is ' + JSON.stringify(String(got).slice(0, 40)) + ' (framework rewrote the value; consider fill)' : '';
   return 'typed ' + text.length + ' chars into ' + sel + warn;
   } finally {
     window.__bridgeTyping = false;
@@ -7001,8 +7006,9 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0, sawChange = f
       why = (sawChange || /the page sent \d+ requests?[^—]*, and then changed/.test(actionResult)
         ? 'the page changed outside the elements snap lists (a text, a format, or only the focus): read it (snap <match> --text, or shot <match>) before running this step again'
         : /the page sent \d+ request/.test(actionResult) ? 'nothing in the snap changed yet'
-        // select's line reads the selection back from the page, and no snap lists a selection: acting again changed nothing (review LOW).
-        : /^selected "/.test(actionResult) ? 'a selection shows in no snap: the words above are read back from the page — go on with the step that uses it (the page\'s Bold, Link or Copy)'
+        // No snap lists a selection, so this diff is always empty: acting again changed nothing (review LOW). Its line names what
+        // was asked, not a reading after the settle (a field's handler may move it later): the next step shows whether it held.
+        : /^selected "/.test(actionResult) ? 'a selection shows in no snap, so this diff is always empty: go on with the step that uses it (the page\'s Bold, Link or Copy)'
         : 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target') + (old ? ' — ' + old : '');
     } else {
       status = 'succeeded';

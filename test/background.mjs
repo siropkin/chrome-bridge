@@ -6210,25 +6210,32 @@ test('select: a text that runs across nodes becomes the selection, an editor is 
 
 test('select --diff: a selection shows in no snap, so the empty diff says to go on with the step that uses it, never to act again (review LOW)', async () => {
   const v = await verdictOf({ acted: 'selected "world" in #ed', before: {}, after: {}, diff: '(no changes since last snap)' });
-  assert.match(v, /^uncertain · selected "world" in #ed — a selection shows in no snap: the words above are read back from the page — go on with the step that uses it/);
+  assert.match(v, /^uncertain · selected "world" in #ed — a selection shows in no snap, so this diff is always empty: go on with the step that uses it/);
   assert.doesNotMatch(v, /act again/);
 });
 
-test("type into an editor reads its text back by what it holds, not by its end: a selection the text replaced sits mid-text (review LOW)", async () => {
+test("type into an editor reads its text back by what it holds, not by its end: a selection the text replaced sits mid-text (review LOW); a copy it held before never passes for it (review MEDIUM)", async () => {
   const worker = vm.createContext({ DEEPQ: '', FILE_INPUT_GUARD: '' });
   vm.runInContext(source.slice(source.indexOf('// Per-char typing:'), source.indexOf('`;', source.indexOf('const typeSrc')) + 3) + '\nglobalThis.typeSrc = typeSrc;', worker);
-  const run = (el) => {
+  // insert: what the editor does with a typed character (execCommand insertText at the caret).
+  const run = (el, text = 'world', insert = (ch) => (el.pre += ch)) => {
     const ctx = vm.createContext({
       mustQuery: () => el, JSON, String, Error, setTimeout, window: {}, KeyboardEvent: class {}, InputEvent: class {}, Event: class {},
-      document: { visibilityState: 'visible', execCommand: (_c, _u, ch) => (el.pre += ch) },
+      document: { visibilityState: 'visible', execCommand: (_c, _u, ch) => insert(ch) },
     });
-    return vm.runInContext(worker.typeSrc('#ed', 'world'), ctx);
+    return vm.runInContext(worker.typeSrc('#ed', text), ctx);
   };
-  const editor = (post) => ({ isContentEditable: true, isConnected: true, pre: 'Hello ', post, scrollIntoView() {}, focus() {}, dispatchEvent() {}, get innerText() { return this.pre + this.post; } });
-  assert.equal(await run(editor(' friend')), 'typed 5 chars into #ed', 'the word it replaced was mid-text');
-  assert.equal(await run(editor('')), 'typed 5 chars into #ed');
-  const rewritten = { ...editor(''), get innerText() { return 'HELLO'; } };
+  const editor = (pre, post) => ({ isContentEditable: true, isConnected: true, pre, post, scrollIntoView() {}, focus() {}, dispatchEvent() {}, get innerText() { return this.pre + this.post; } });
+  assert.equal(await run(editor('Hello ', ' friend')), 'typed 5 chars into #ed', 'the word it replaced was mid-text');
+  assert.equal(await run(editor('Hello ', '')), 'typed 5 chars into #ed');
+  const rewritten = { ...editor('Hello ', ''), get innerText() { return 'HELLO'; } };
   assert.match(await run(rewritten), /WARNING readback is "HELLO" \(framework rewrote the value; consider fill\)$/);
+  // The reply box already quotes "Thanks" and drops what was typed: the old copy is no proof.
+  const quoted = editor('', '\n> Thanks for the update');
+  assert.match(await run(quoted, 'Thanks', () => {}), /WARNING readback is .* \(framework rewrote the value; consider fill\)$/);
+  // An editor keeps a typed space as U+00A0, and a double space as one of each: no false warning.
+  const spaced = editor('Hi', '');
+  assert.equal(await run(spaced, ' there  ', (ch) => (spaced.pre += ch === ' ' ? '\u00a0' : ch)), 'typed 8 chars into #ed');
 });
 
 test('shot to a .pdf: Chrome prints the page as it is, background on, with the pill out of the print and back after; a cloud link is refused (backlog 23)', async () => {
