@@ -6824,11 +6824,17 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   // A tab the step opened is handled without the page's word too: the watch
   // can miss its 300 ms on a real click, and the new tab kept the front of
   // the person's window (seen by hand, backlog 11).
+  // With no word from the page, a tab that appeared in the same window during
+  // the step is taken as the step's (a real click's target=_blank tab has no
+  // opener). ponytail: a tab the person opened there in those same moments
+  // would be taken too; the page's word (newTab) is the exact path.
   const tabsOnly = async () => {
     if (!front) return result;
-    if (!created.length) await new Promise((r) => setTimeout(r, 150));
-    return created.length ? await newTabs(tabId, msg, result, null, created, front) : result;
+    if (!created.length && !created.unclaimed?.length) await new Promise((r) => setTimeout(r, 150));
+    const tabs = created.length ? created : created.unclaimed || [];
+    return tabs.length ? await newTabs(tabId, msg, result, null, tabs, front) : result;
   };
+  if (!on) logLine(`watch ${tabId}: the page's watch did not start within 300 ms`);
   if (!on) return await tabsOnly();
   const noEffect = typeof result === 'string' && NO_EFFECT.test(result);
   // The read waits up to 2.5 s in the page; with the debugger busy (a net
