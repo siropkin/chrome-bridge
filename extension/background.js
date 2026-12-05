@@ -6696,7 +6696,9 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
       why = wall.block;
     } else if (same) {
       status = 'uncertain';
-      why = 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target' + (old ? ' — ' + old : '');
+      // The click's own line already said the page sent a request and not to
+      // run the step again (backlog 5): "act again" here contradicted it.
+      why = (/don't run this step again/.test(actionResult) ? 'nothing in the snap changed yet' : 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target') + (old ? ' — ' + old : '');
     } else {
       status = 'succeeded';
       why = old;

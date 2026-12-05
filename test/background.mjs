@@ -806,6 +806,9 @@ test('only a wall the action brought decides a verdict: one that was on the page
   assert.equal(await verdictOf({ before: badge, after: badge, diff: same }), `uncertain · clicked #go — ${UNCHANGED} — ${CAPTCHA_NOTE}`);
   assert.equal(await verdictOf({ before: limit, after: limit, diff: same }), `uncertain · clicked #go — ${UNCHANGED} — ${BLOCK_NOTE}`);
   assert.equal(await verdictOf({ before: {}, after: {}, diff: same }), `uncertain · clicked #go — ${UNCHANGED}`);
+  // the click's line already says a request went out and not to repeat the step: no "act again" after it (backlog 5, measured job longlist)
+  const sent = 'clicked #go — the page sent 1 request and has not changed yet: wait for its result (wait <match> --text "…"), and don\'t run this step again';
+  assert.equal(await verdictOf({ acted: sent, before: {}, after: {}, diff: same }), `uncertain · ${sent} — nothing in the snap changed yet`);
   assert.equal(await verdictOf({ before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
   // a wall the action brought decides, with or without a diff (the diff rides along when there is one)
   assert.equal(await verdictOf({ before: {}, after: badge }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
