@@ -8724,8 +8724,14 @@ async function handle(msg) {
     if (msg.history) {
       // The tab's own history, as the person's Back button: a page kept in
       // Chrome's back/forward cache comes back as it was left.
-      await (msg.history === 'back' ? chrome.tabs.goBack(tab.id) : chrome.tabs.goForward(tab.id)).catch((e) => {
-        throw /history/i.test(String(e?.message || e)) ? new Error(`this tab has no page to go ${msg.history} to — nothing changed`) : e;
+      await (msg.history === 'back' ? chrome.tabs.goBack(tab.id) : chrome.tabs.goForward(tab.id)).catch(async (e) => {
+        if (!/history/i.test(String(e?.message || e))) throw e;
+        // Chrome's Back skips a page that was left without a person's click
+        // (a synthetic click's link, seen by hand): the page's own history
+        // does not skip it.
+        const back = msg.history === 'back';
+        const went = await runEval(tab.id, `(() => { const n = globalThis.navigation; if (!(${back} ? n?.canGoBack || history.length > 1 : n?.canGoForward)) return false; history.${back ? 'back' : 'forward'}(); return true; })()`).catch(() => false);
+        if (!went) throw new Error(`this tab has no page to go ${msg.history} to — nothing changed`);
       });
     } else await chrome.tabs.update(tab.id, { url: msg.url });
     // Fire-and-forget, like every other mark site: markTab's injectBanner can

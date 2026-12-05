@@ -5299,13 +5299,14 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
   const block = source.slice(start, source.indexOf("  if (msg.type === 'close') {", start));
   const calls = [];
   let history = ['https://a.test/1', 'https://a.test/2'];
-  let off = null;
+  let off = null, pageCan = false;
   const context = vm.createContext({
     URL,
     findTab: async () => ({ id: 7, url: history.at(-1) }),
     waitForLoad: async () => true,
     markTab: async () => {},
     offLimitsLanding: async () => off,
+    runEval: async (_id, code) => { calls.push(['page', /history\.back\(\)/.test(code) ? 'back' : 'forward']); return pageCan; },
     chrome: {
       tabs: {
         goBack: async (id) => { calls.push(['back', id]); if (history.length < 2) throw new Error('Cannot find a next page in history.'); history = history.slice(0, -1); },
@@ -5320,6 +5321,12 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
   assert.deepEqual(calls, [['back', 7]], 'no tabs.update');
   await assert.rejects(context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' }), /^Error: this tab has no page to go back to — nothing changed$/);
   await assert.rejects(context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'forward' }), /^Error: this tab has no page to go forward to — nothing changed$/);
+  // Chrome's Back skipped the page (left by a synthetic click): the page's own history goes there (seen by hand).
+  calls.length = 0;
+  pageCan = true;
+  assert.equal({ ...(await context.nav({ type: 'navigate', urlMatch: 'a.test', history: 'back' })) }.id, 7);
+  assert.deepEqual(calls, [['back', 7], ['page', 'back']]);
+  pageCan = false;
   history = ['https://a.test/1', 'http://10.0.0.1/'];
   off = '10.0.0.1 — on this computer';
   history.push('https://a.test/3');
