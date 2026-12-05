@@ -361,7 +361,7 @@
         // --snap: open and the first look in one call — open was followed by
         // snap in 33 of 40 measured runs (backlog 13).
         const rest = takeFlags(args, ['--snap'], 1, 'open <url> [--snap]');
-        return out({ type: 'open', url: rest[0], ...(args.includes('--snap') ? { snap: true } : {}) });
+        return args.includes('--snap') ? out({ type: 'open', url: rest[0], snap: true }, { snap: true }) : out({ type: 'open', url: rest[0] });
       }
 
       case 'nav': {
@@ -923,6 +923,21 @@
 
   const fmt = (v) => (typeof v === 'string' ? v : JSON.stringify(v) ?? String(v));
 
+  // A tree's cut lines, for the warnings: the truncation line sits at the end
+  // of the tree, so a `snap | grep foo` pipe filters it out and the agent
+  // concludes "not found" when the truth is "not reached". Same for a modal
+  // layer the extension appended past the cut: a page-blocking dialog must
+  // survive the pipe too (header + the layer's line).
+  function treeCuts(result) {
+    if (typeof result !== 'string') return [];
+    const cuts = [];
+    const ti = result.lastIndexOf('… truncated at');
+    if (ti >= 0) cuts.push(result.slice(ti).split('\n')[0]);
+    const li = result.indexOf('(modal layer past the cut');
+    if (li >= 0) cuts.push(result.slice(li).split('\n').slice(0, 2).join('\n'));
+    return cuts;
+  }
+
   // (parsed, result) → { text, warnings }: text is the command's output,
   // warnings are lines worth surfacing beside it (the CLI echoes them to
   // stderr, which survives a `| grep` on stdout). Throws when the result
@@ -956,17 +971,13 @@
         // read that as "empty page" when the truth was "still loading" (#60).
         if (typeof result === 'string' && !result.trim())
           fail('empty tree — the page is likely still loading (or has no interactive elements). Retry shortly, or: wait <match> --text <something>');
-        // The truncation line sits at the end of the tree — a `snap | grep foo`
-        // pipe filters it out and the agent concludes "not found" when the truth
-        // is "not reached".
-        const ti = typeof result === 'string' ? result.lastIndexOf('… truncated at') : -1;
-        if (ti >= 0) warnings.push(result.slice(ti).split('\n')[0]);
-        // Same for a modal layer the extension appended past the cut: a page-
-        // blocking dialog must survive the pipe too (header + the layer's line).
-        const li = typeof result === 'string' ? result.indexOf('(modal layer past the cut') : -1;
-        if (li >= 0) warnings.push(result.slice(li).split('\n').slice(0, 2).join('\n'));
+        warnings.push(...treeCuts(result));
         break;
       }
+      case 'open':
+        // open --snap: the tree under the reply is cut like a snap's (Part 2 review).
+        if (view.snap) warnings.push(...treeCuts(result));
+        break;
     }
     let text = fmt(result);
     // The last uncapped read: `eval <m> document.body.innerText` on a real

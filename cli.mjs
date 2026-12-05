@@ -321,7 +321,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
   open <url> [--snap]               open + mark a new tab (waits for load, 8s cap; the reply's
                                     loaded:false means the cap fired on a still-loading page —
                                     snap/eval/wait --text work on what's there); --snap prints
-                                    the new tab's snap under the reply, in the same call
+                                    the new tab's snap under the reply, in the same call (a
+                                    cut tree's lines also on stderr, as snap gives them)
   nav <match> <url|--back|--forward> [--diff]   navigate matching tab (waits for load, 8s cap;
                                     same loaded:false semantics as open)
                                     --back/--forward: the tab's own history, as the Back

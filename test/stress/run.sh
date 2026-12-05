@@ -689,6 +689,10 @@ s_focus() {
   "${CLI[@]}" open "$FX/$LZ" --snap --profile "$P1" >"$L" 2>&1
   assert_grep "open --snap: the reply's JSON line first" "$L" '^\{"id":[0-9]*,"url":"[^"]*lazylist\.html'
   assert_grep "and the new tab's snap under it" "$L" 'heading "Lazy list" @e'
+  # Part 2 review: a cut tree's line comes on stderr too, as a plain snap gives it
+  "${CLI[@]}" open "$FX/big.html?i=opensnap" --snap --profile "$P1" >/dev/null 2>"$OUT/opensnap.err"
+  assert_grep "open --snap of a big page says on stderr that its tree was cut" "$OUT/opensnap.err" '^… truncated at 300 nodes'
+  "${CLI[@]}" close "big.html?i=opensnap" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" scroll "$LZ" '#end' --profile "$P1" >"$L" 2>&1
   assert_grep "a scroll on a hidden tab says once that the page may hold loading back" "$L" '^⚠ this tab is in the background, where pages often hold back what loads as you scroll'
   "${CLI[@]}" scroll "$LZ" '#end' --profile "$P1" >"$L" 2>&1

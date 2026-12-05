@@ -168,6 +168,11 @@ test('render: tabs filters, doctor hides driven tabs, snap surfaces cut warnings
   assert.equal(C.render(await parse('doctor'), [{ id: 1, driven: true }, { id: 2 }]).text, json([{ id: 2 }]));
   const tree = 'a @e1\n… truncated at 300 nodes — scope it\nb\n(modal layer past the cut — dialog)\n  button "x" @e9\n  more';
   assert.equal(json(C.render(await parse('snap m'), tree)), json({ text: tree, warnings: ['… truncated at 300 nodes — scope it', '(modal layer past the cut — dialog)\n  button "x" @e9'] }));
+  // open --snap: the same cut lines under the reply's row (Part 2 review: they were dropped); a plain open has a row only.
+  const opened = '{"id":7,"url":"https://a.test/","loaded":true}\n' + tree;
+  assert.equal(json(C.render(await parse('open https://a.test/ --snap'), opened)), json({ text: opened, warnings: ['… truncated at 300 nodes — scope it', '(modal layer past the cut — dialog)\n  button "x" @e9'] }));
+  assert.equal(json(C.render(await parse('open https://a.test/ --snap'), { id: 7, offLimits: true })), json({ text: '{"id":7,"offLimits":true}', warnings: [] }));
+  assert.equal(json(C.render(await parse('open https://a.test/'), { id: 7 })), json({ text: '{"id":7}', warnings: [] }));
   const parsedSnap = await parse('snap m');
   assert.throws(() => C.render(parsedSnap, '  \n'), /^Error: empty tree — /);
   assert.equal(C.render(await parse('note m hi'), undefined).text, 'undefined', 'text is always a string');
