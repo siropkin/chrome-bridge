@@ -2532,7 +2532,7 @@ function remapTabId(newTabId, oldTabId) {
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
-  for (const m of [failedSinceOk, shotBaselines, humanReclaimed, tabOwner]) {
+  for (const m of [failedSinceOk, shotBaselines, humanReclaimed, tabOwner, recordings]) { // recordings: a clip goes on under the new id
     if (m.has(oldTabId)) {
       m.set(newTabId, m.get(oldTabId));
       m.delete(oldTabId);
@@ -7848,12 +7848,16 @@ async function askGate(msg) {
 const recordings = new Map();
 
 async function findTab(msg) {
-  const tab = pickTab(msg, await chrome.tabs.query({}));
+  let tab = pickTab(msg, await chrome.tabs.query({}));
   // A clip's picture of the step before is still being taken: wait for it (5 s
   // at most), so it shows that step and not this one (a batch sends the next
-  // line at once).
+  // line at once). Then the tab as it is now: that step may have navigated it,
+  // and the checks below judge its page.
   const rec = recordings.get(tab.id);
-  if (rec) await Promise.race([rec.q, new Promise((r) => setTimeout(r, 5000))]);
+  if (rec) {
+    await Promise.race([rec.q, new Promise((r) => setTimeout(r, 5000))]);
+    tab = pickTab(msg, await chrome.tabs.query({}));
+  }
   // Allowed for one tab on one website (askGate): the person said yes to that.
   if (msg._askAt && (tab.id !== msg._askAt.tabId || hostOf(tab.url) !== msg._askAt.host)) {
     const now = tab.id !== msg._askAt.tabId ? `"${msg.urlMatch}" now matches another tab` : `the tab went to ${hostOf(tab.url) || 'a page with no website'}`;
@@ -8652,19 +8656,27 @@ async function cmdShot(tab, msg) {
 // line only, like cookies: the CLI writes the file.
 // ponytail: the worker's memory only — a reload, an update, a release or a
 // closed tab ends the clip unsaved (stop says it is gone); storage.session if a
-// clip must outlive a worker restart. No video, no timer, no frame diffing.
+// clip must outlive a worker restart. No video, no timer, no frame diffing, and
+// no cap across tabs: 16 MB per recorded tab.
 const CLIP_MAX = 100; // pictures: past it the newest takes the last one's place
 const CLIP_BYTES = 16 * 1024 * 1024; // stop's answer is one WebSocket frame, and the server takes 32 MB of base64
 const CLIP_W = 1280; // px, the widest a clip is
 const CLIP_BAR = 32; // px, the caption bar under each picture
-const NO_CLIP = "no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, or the tab is closed or released; nothing was saved. Start one: record <match> start";
+const CLIP_WAIT = 8000; // ms a picture may take: a question box the step opened (alert, confirm) blocks the page script shot runs first
+const NO_CLIP = "no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, its worker restarts, or the tab is closed or released (release, ⏏ or Local AI agents switched off); nothing was saved. Start one: record <match> start";
 
 // The step as the agent wrote it, without the tab's <match> (every picture is of
 // the one tab): the replay line history keeps, where typed text, a dialog's
-// answer and upload paths are "***" — a clip goes into pull requests.
+// answer and upload paths are "***". A clip goes into pull requests, so an
+// address keeps no query or fragment (a token rides there) and eval / wait --js
+// code is "***" too.
 function clipStep(msg) {
   const C = globalThis.BridgeCommands;
-  const line = (C.replayLine(msg) ?? msg.type).replace(/^# secret · /, '').replace(' ' + C.shellq(msg.urlMatch), '');
+  const m = { ...msg };
+  if (typeof m.url === 'string') m.url = m.url.replace(/[?#][\s\S]*/, '?…');
+  if (m.type === 'eval') m.code = '***';
+  if (m.type === 'wait' && m.js != null) m.js = '***';
+  const line = (C.replayLine(m) ?? m.type).replace(/^# secret · /, '').replace(' ' + C.shellq(m.urlMatch), '');
   return line.length > 90 ? line.slice(0, 89) + '…' : line;
 }
 
@@ -8672,8 +8684,13 @@ function clipStep(msg) {
 // into rec.missed with why, and stop says so (a step never goes missing silently).
 async function clipPicture(tabId, rec, step) {
   const n = ++rec.n;
+  let timer;
   try {
-    const shot = await cmdShot(await chrome.tabs.get(tabId), {});
+    // tabAlias: Chrome may have replaced the tab (a prerendered page) since the step.
+    const shot = await Promise.race([
+      chrome.tabs.get(tabAlias.get(tabId) ?? tabId).then((tab) => cmdShot(tab, {})),
+      new Promise((_, no) => (timer = setTimeout(() => no(new Error('the page did not answer — most likely a pop-up question (alert, confirm) the step opened')), CLIP_WAIT))),
+    ]).finally(() => clearTimeout(timer));
     const bmp = await pngBitmap(String(shot?.data ?? shot).split(',').pop());
     let png;
     try {
@@ -8711,10 +8728,11 @@ async function clipPicture(tabId, rec, step) {
 // After a command's answer went out (the local link's onmessage): the picture of
 // that step, queued behind the tab's pictures before it.
 function recordStep(msg) {
-  const rec = recordings.get(msg._tabId);
+  const tabId = tabAlias.get(msg._tabId) ?? msg._tabId; // Chrome replaced the tab during the step: the clip moved with it
+  const rec = recordings.get(tabId);
   if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false) return;
   const step = clipStep(msg);
-  rec.q = rec.q.then(() => clipPicture(msg._tabId, rec, step));
+  rec.q = rec.q.then(() => clipPicture(tabId, rec, step));
 }
 
 async function cmdRecord(msg) {
@@ -8734,10 +8752,13 @@ async function cmdRecord(msg) {
   if (msg.action !== 'stop') throw new Error('usage: record <match> <start|stop file.png>');
   const rec = recordings.get(tab.id);
   if (!rec) throw new Error(NO_CLIP);
-  recordings.delete(tab.id);
   await (rec.q = rec.q.then(() => clipPicture(tab.id, rec, 'stop')));
   const delays = rec.frames.map((_, i) => (i === rec.frames.length - 1 ? 3000 : 1500));
-  return { png: b64FromBytes(apng(rec.frames.map((f) => f.png), delays)), steps: rec.frames.map((f) => f.step), left: rec.left, missed: rec.missed };
+  const png = b64FromBytes(apng(rec.frames.map((f) => f.png), delays));
+  // Only now, and only this clip: a stop that failed keeps it for the next stop.
+  const now = tabAlias.get(tab.id) ?? tab.id;
+  if (recordings.get(now) === rec) recordings.delete(now);
+  return { png, steps: rec.frames.map((f) => f.step), left: rec.left, missed: rec.missed };
 }
 
 // Same-size PNGs → one animated PNG. The first picture's chunks stay as they are,

@@ -225,15 +225,18 @@ record <match> <start|stop file.png>
                                   start takes a picture now, then one after every command on
                                   the tab that can change the page and worked (taken after
                                   its answer, with the step in a bar under it: "3 · click @e5",
-                                  typed text as ***); stop takes a last one and saves one
-                                  animated PNG (plays in Chrome, Firefox, GitHub; 1.5 s a
-                                  picture, 3 s on the last; ≤1280 px wide; ≤100 pictures —
-                                  the first 99 and the last). The answer lists them:
+                                  typed text and code as ***, an address without its query);
+                                  stop takes a last one and saves one animated PNG (plays in
+                                  Chrome, Firefox, GitHub; 1.5 s a picture, 3 s on the last;
+                                  ≤1280 px wide; ≤100 pictures or 16 MB per tab — the first
+                                  ones and the last). The answer lists them:
                                   saved clip.png · 4 pictures: 1 start · 2 click @e5 · …
                                   Each picture is a viewport shot through the debugger
-                                  (Chrome's bar shows). In the extension's memory only: an
-                                  extension reload or update, a release or a closed tab ends
-                                  it unsaved. The command line only
+                                  (Chrome's bar shows); the next command on the tab waits
+                                  for it, 5 s at most. Until stop, every such step takes one.
+                                  In the extension's memory only: an extension reload or
+                                  update, a worker restart, a release (⏏, Local AI agents
+                                  off) or a closed tab ends it unsaved. The command line only
 fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]
                                   in-page fetch riding the logged-in session — login-walled
                                   JSON/feeds answer it without eval plumbing; binary needs

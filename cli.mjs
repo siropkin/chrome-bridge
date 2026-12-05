@@ -519,14 +519,18 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     request: start takes a picture now and one after every
                                     command on the tab that can change the page and worked
                                     (each written in a bar under it: "3 · click @e5", typed
-                                    text as ***); stop takes a last one and saves them as
-                                    one animated PNG (it plays in Chrome, Firefox and on
-                                    GitHub; 1.5 s a picture, 3 s on the last, at most 1280
-                                    px wide and 100 pictures: the first 99 and the last).
-                                    Each picture is a viewport shot, so Chrome's debugging
-                                    bar shows. The clip is kept in the extension's memory
-                                    only: an extension reload or update, a release or a
-                                    closed tab ends it unsaved. The command line only
+                                    text and code as ***, an address without its query);
+                                    stop takes a last one and saves them as one animated PNG
+                                    (it plays in Chrome, Firefox and on GitHub; 1.5 s a
+                                    picture, 3 s on the last, at most 1280 px wide and 100
+                                    pictures: the first 99 and the last). Each picture is a
+                                    viewport shot, so Chrome's debugging bar shows, and the
+                                    next command on the tab waits for it (5 s at most). Until
+                                    stop, every such step on the tab takes one. The clip is
+                                    kept in the extension's memory only: an extension reload
+                                    or update, a worker restart, a release (⏏, Local AI
+                                    agents off) or a closed tab ends it unsaved. The command
+                                    line only
   net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                     capture network for N ms, capped at 30s (CDP, one line per
                                     request, each naming its initiator: ⟵ script:line);

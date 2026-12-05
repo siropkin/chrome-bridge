@@ -240,12 +240,13 @@ A picture a reviewer reads in five seconds: full resolution, with what changed b
 
 For a person who wants to see what you did, or a pull request that shows a flow: one animated PNG with each step written under its picture, made in Chrome, no second program.
 
-1. `record <match> start` — a picture now. Then do the job as usual: after every command on that tab that can change the page and worked (`click`, `fill`, `nav`, `press`, `scroll`, `wait`, …) a picture is taken, after its answer, so the command takes no longer. Reads (`snap`, `shot`, `measure`) add none, nor does a failed step.
+1. `record <match> start` — a picture now. Then do the job as usual: after every command on that tab that can change the page and worked (`click`, `fill`, `nav`, `press`, `scroll`, `wait`, …) a picture is taken after its answer, and the next command on that tab waits for it, up to 5 s. Reads (`snap`, `shot`, `measure`) add none, nor does a failed step.
 2. `record <match> stop clip.png` — a last picture, and the file. The answer is the list: `saved clip.png · 5 pictures: 1 start · 2 click @e5 · 3 fill "#email" -- "***" · 4 press Enter · 5 stop`. That list is the check; there is no need to open the file.
-   - It plays in Chrome, Firefox and on GitHub: 1.5 s a picture and 3 s on the last, at most 1280 px wide. Typed text, a dialog's answer and upload paths are `***` in the bars, as in `history`; what the page shows is in the picture.
-   - At most 100 pictures (or 16 MB): past that the clip keeps the first ones and the last, and the answer says how many were left out. A step whose picture could not be taken is named under the list.
+   - It plays in Chrome, Firefox and on GitHub: 1.5 s a picture and 3 s on the last, at most 1280 px wide. Typed text, a dialog's answer, upload paths and `eval` / `wait --js` code are `***` in the bars, and an address keeps no query or fragment (`nav https://a.test/reset?…`); what the page shows is in the picture.
+   - At most 100 pictures (or 16 MB) per recorded tab, and no cap across tabs: past that the clip keeps the first ones and the last, and the answer says how many were left out. A step whose picture could not be taken is named under the list, such as one the page did not give in 8 s while a pop-up question (`alert`, `confirm`) was open.
    - Each picture is a viewport shot through the debugger, as `shot` takes it, so Chrome's debugging bar shows while you record, in a background tab too.
-   - The clip lives in the extension's memory only: an extension reload or update, `release`, ⏏ or a closed tab ends it unsaved (`stop` then says so). A second `start` starts over.
+   - The clip lives in the extension's memory only: an extension reload or update, a worker restart, `release`, ⏏, switching Local AI agents off or a closed tab ends it unsaved (`stop` then says so). A second `start` starts over.
+   - A recording you forget goes on: every step on that tab takes a picture through the debugger until `stop`, `release` or the tab closes.
 3. Into a pull request: as any image, [A screenshot for a PR](#a-screenshot-for-a-pr) step 5.
 
 ## Before a screenshot people will see

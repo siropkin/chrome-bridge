@@ -6217,10 +6217,15 @@ test('record: the clip is one animated PNG — the first picture as it is with a
 function recordHarness({ shoot = () => 'data:image/png;base64,UE5H', bitmaps = () => ({ width: 2560, height: 1600 }) } = {}) {
   const shots = [];
   const canvases = [];
+  const timers = [];
+  const tab = { id: 7 }; // the id findTab picks: a swap test changes it
   const context = vm.createContext({
     recordings: new Map(),
+    tabAlias: new Map(),
+    setTimeout: (fn, ms) => timers.push({ fn, ms, cleared: false }),
+    clearTimeout: (n) => { if (timers[n - 1]) timers[n - 1].cleared = true; },
     cloudLink: (l) => l === 'cloud',
-    findTab: async (msg) => { msg._tabId = 7; return { id: 7 }; },
+    findTab: async (msg) => { msg._tabId = tab.id; return { id: tab.id }; },
     chrome: { tabs: { get: async (id) => ({ id }) } },
     cmdShot: async (tab, msg) => { shots.push([tab.id, JSON.stringify(msg)]); return shoot(shots.length); },
     pngBitmap: async () => ({ ...bitmaps(shots.length), close() {} }),
@@ -6237,7 +6242,7 @@ function recordHarness({ shoot = () => 'data:image/png;base64,UE5H', bitmaps = (
   vm.runInContext(recordSource, context);
   const step = (msg) => context.recordStep({ urlMatch: 'a.test', _tabId: 7, ...msg });
   const record = (action, more = {}) => context.cmdRecord({ type: 'record', urlMatch: 'a.test', action, _link: 'local', ...more });
-  return { context, shots, canvases, step, record };
+  return { context, shots, canvases, step, record, timers, tab };
 }
 
 test('record: start takes a picture; a step that can change the page adds one, a read and another tab\'s step none; pictures go one at a time in order; stop answers the clip with its steps, typed text as *** (backlog 33)', async () => {
@@ -6262,7 +6267,7 @@ test('record: start takes a picture; a step that can change the page adds one, a
   assert.deepEqual(JSON.parse(JSON.stringify(h.canvases[0])), { size: [1280, 832], image: [0, 0, 1280, 800], caption: ['1 · start', 12, 816], type: 'image/png' });
   const clip = readChunks(Buffer.from(out.png, 'base64'));
   assert.deepEqual([clip[1].type, clip[1].data.readUInt32BE(0), clip.filter((c) => c.type === 'fcTL').map((c) => c.data.readUInt16BE(20)).join()], ['acTL', 5, '1500,1500,1500,1500,3000']);
-  await assert.rejects(h.record('stop'), /^Error: no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, or the tab is closed or released; nothing was saved\. Start one: record <match> start$/);
+  await assert.rejects(h.record('stop'), /^Error: no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, its worker restarts, or the tab is closed or released \(release, ⏏ or Local AI agents switched off\); nothing was saved\. Start one: record <match> start$/);
   h.step({ type: 'click', target: '@e5' });
   assert.equal(h.shots.length, 5, 'no clip, no picture');
 });
@@ -6315,4 +6320,76 @@ test('record: a command on a tab whose last picture is still being taken waits f
   await pending;
   assert.equal(found, 7);
   assert.equal(await context.findTab({ type: 'click', urlMatch: 'b.test', _link: 'local' }).then((t) => t.id), 8, 'a tab with no clip waits for nothing');
+});
+
+// --- record: what the review of 4e900cf found ---------------------------------
+const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+
+test('record review: a tab Chrome replaces keeps its clip — remapTabId moves it to the new id, a step picked under the old id adds its picture of the new tab, and stop saves it all', async () => {
+  const s = swapHarness();
+  const rec = { frames: [] };
+  vm.runInContext('recordings', s.context).set(7, rec);
+  s.swap(70, 7);
+  assert.deepEqual([...vm.runInContext('recordings', s.context)].map(([id, r]) => [id, r === rec]), [[70, true]], 'the clip goes on under the new id');
+  const h = recordHarness();
+  await h.record('start');
+  // A click on a prerendered link: Chrome swaps 7 for 70 while it runs (remapTabId above), and the click's msg still names 7.
+  h.context.tabAlias.set(7, 70);
+  h.context.recordings.set(70, h.context.recordings.get(7));
+  h.context.recordings.delete(7);
+  h.tab.id = 70;
+  h.step({ type: 'click', target: '@e5' });
+  const out = await h.record('stop');
+  assert.deepEqual(h.shots.map(([id]) => id), [7, 70, 70], "the click's picture and the last one are of the new tab");
+  assert.deepEqual(JSON.parse(JSON.stringify([out.steps, out.missed])), [['1 start', '2 click @e5', '3 stop'], []]);
+  assert.equal(h.context.recordings.size, 0, 'nothing kept under either id');
+});
+
+test('record review: a picture the page does not give in 8 s (a pop-up question the step opened) is named at stop and the clip goes on; stop keeps the clip until its file is made', async () => {
+  const stuck = deferred(); // never settles: a confirm() the click opened blocks the page script shot runs first
+  const last = deferred();
+  const h = recordHarness({ shoot: (n) => (n === 2 ? stuck.promise : n === 4 ? last.promise : 'data:image/png;base64,UE5H') });
+  await h.record('start');
+  h.step({ type: 'click', target: '#delete' });
+  await settle();
+  const waiting = h.timers.filter((t) => t.ms === 8000 && !t.cleared);
+  assert.equal(waiting.length, 1, "the click's picture waits 8 s at most");
+  waiting[0].fn();
+  h.step({ type: 'dialog', accept: true });
+  const stopping = h.record('stop');
+  await settle();
+  assert.equal(h.shots.length, 4, 'the last picture is being taken');
+  assert.equal(h.context.recordings.has(7), true, 'stop keeps the clip while its last picture is taken: a stop that fails leaves it for the next');
+  last.resolve('data:image/png;base64,UE5H');
+  const out = await stopping;
+  assert.deepEqual(JSON.parse(JSON.stringify([out.steps, out.missed])), [['1 start', '3 dialog accept', '4 stop'], ['2 click "#delete": the page did not answer — most likely a pop-up question (alert, confirm) the step opened']]);
+  assert.equal(h.context.recordings.has(7), false);
+  assert.ok(h.timers.filter((t) => t.ms === 8000 && t !== waiting[0]).every((t) => t.cleared), "every other picture's 8 s is cleared once it is taken");
+});
+
+test('record review: after waiting for the picture of the step before, findTab judges the tab as it is now, not as it was picked', async () => {
+  const { context, tabs } = ownershipHarness({ driven: [7] });
+  Object.assign(context, { setTimeout: () => 0 });
+  const picture = deferred();
+  vm.runInContext('recordings', context).set(7, { q: picture.promise });
+  const msg = { type: 'click', urlMatch: 'id:7', _link: 'local' };
+  const pending = context.findTab(msg);
+  await settle();
+  tabs[0] = { ...tabs[0], url: 'https://a.test/after' }; // the step before navigated it
+  picture.resolve();
+  await pending;
+  assert.equal(msg._tabAt.url, 'https://a.test/after');
+});
+
+test('record review: captions keep no secret — an address without its query or fragment, eval and wait --js code as ***, header values as ***', async () => {
+  const h = recordHarness();
+  await h.record('start');
+  h.step({ type: 'navigate', url: 'https://a.test/reset?token=s3cret#frag' });
+  h.step({ type: 'navigate', url: 'https://a.test/plain' });
+  h.step({ type: 'eval', code: 'localStorage.s3cret' });
+  h.step({ type: 'wait', js: 'window.k === "s3cret"' });
+  h.step({ type: 'fetch', url: '/api/x#s3cret', headers: { Authorization: 'Bearer s3cret' } });
+  const out = await h.record('stop');
+  assert.deepEqual(JSON.parse(JSON.stringify(out.steps)), ['1 start', '2 nav https://a.test/reset?…', '3 nav https://a.test/plain', '4 eval ***', '5 wait --js ***', '6 fetch /api/x?… --header "Authorization: ***"', '7 stop']);
+  assert.doesNotMatch(JSON.stringify([out.steps, h.canvases]), /s3cret|frag/);
 });
