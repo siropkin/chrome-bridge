@@ -2983,8 +2983,10 @@ const ready = (async () => {
 
 
 // What `emulate <match> offline|slow` sends (slow = DevTools' "3G" preset:
-// 2 s per request, 50 kB/s each way). Kept per tab: a net capture ends with
-// Network.disable, which drops the conditions, and puts them back from here.
+// 2 s per request, 50 kB/s each way). Chrome applies them only while the
+// tab's Network domain is on (seen by hand: "offline" let every request
+// through), so emulate switches it on, and a net capture that ends leaves it
+// on while they hold.
 // emulate geo's answer, by what the page may do now (navigator.permissions).
 const GEO_NOTES = {
   granted: 'this website may read the location: the page now gets this place, not the real one; unemulate puts the real one back',
@@ -3036,9 +3038,11 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, 
       return;
     }
     if (network) {
+      if (network !== 'online') await chrome.debugger.sendCommand({ tabId }, 'Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
       await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', NETWORK_MODES[network]);
-      if (network === 'online') emulatedNet.delete(tabId);
-      else emulatedNet.set(tabId, NETWORK_MODES[network]);
+      if (network !== 'online') return void emulatedNet.set(tabId, NETWORK_MODES[network]);
+      emulatedNet.delete(tabId);
+      if (!netCollectors.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.disable');
       return;
     }
     if (geo) {
@@ -3102,7 +3106,10 @@ async function clearEmulation(tabId) {
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: false });
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.setEmulatedMedia', { features: [] });
     await chrome.debugger.sendCommand({ tabId }, 'Emulation.clearGeolocationOverride');
-    if (emulatedNet.delete(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', NETWORK_MODES.online);
+    if (emulatedNet.delete(tabId)) {
+      await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', NETWORK_MODES.online);
+      if (!netCollectors.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.disable');
+    }
     logLine('emulation cleared ' + tabId);
   } catch (e) {
     logLine('emulation clear ' + tabId + ' FAILED: ' + String(e).slice(0, 80));
@@ -3266,8 +3273,8 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
               b.body.length > 1500 ? b.body.slice(0, 1500) + ` … ${b.body.length - 1500} chars more — full body: fetch <match> <url> --out <file>` : b.body;
         }
     }
-    await chrome.debugger.sendCommand({ tabId }, 'Network.disable').catch(() => {});
-    if (emulatedNet.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.emulateNetworkConditions', emulatedNet.get(tabId)).catch(() => {});
+    // Still offline or slow: the domain stays on, or the conditions end with it.
+    if (!emulatedNet.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Network.disable').catch(() => {});
   } finally {
     netCollectors.delete(tabId);
     await detachDbg(tabId);

@@ -596,7 +596,7 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   const emuSource = source.slice(source.indexOf('const NETWORK_MODES'), source.indexOf('// --- Network capture (CDP)'));
   const sent = [];
   const context = vm.createContext({
-    URL, emulatedTabs: new Set(), emulatedDsf: new Map(), persist: () => {}, attachDbg: async () => {}, detachDbg: async () => {}, logLine: () => {}, MOBILE_UA: 'phone',
+    URL, emulatedTabs: new Set(), emulatedDsf: new Map(), netCollectors: new Map(), persist: () => {}, attachDbg: async () => {}, detachDbg: async () => {}, logLine: () => {}, MOBILE_UA: 'phone',
     chrome: {
       tabs: { get: async () => ({ id: 7, url: 'https://shop.test/stores?x=1' }) },
       debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return {}; } },
@@ -606,11 +606,13 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   const last = () => JSON.parse(JSON.stringify(sent.at(-1)));
   await context.setEmulation(7, { scheme: 'dark' });
   assert.deepEqual(last(), ['Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }]);
+  sent.length = 0;
   await context.setEmulation(7, { network: 'offline' });
-  assert.deepEqual(last(), ['Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }], ['Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]], 'the Network domain on first: Chrome applies conditions only then (seen by hand)');
   assert.equal(context.emulatedNet.size, 1);
+  sent.length = 0;
   await context.setEmulation(7, { network: 'online' });
-  assert.equal(last()[1].offline, false);
+  assert.deepEqual(sent.map(([m, p]) => m + (p ? ' ' + p.offline : '')), ['Network.emulateNetworkConditions false', 'Network.disable']);
   assert.equal(context.emulatedNet.size, 0, 'online forgets the network setting');
   await context.setEmulation(7, { network: 'slow' });
   assert.equal(last()[1].latency, 2000);
@@ -628,7 +630,7 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   net.context.emulatedNet.set(7, { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   await net.capture(false, () => {});
   const order = net.sent.map(([m]) => m);
-  assert.ok(order.lastIndexOf('Network.emulateNetworkConditions') > order.indexOf('Network.disable'), 'the tab stays offline after the capture: ' + order.join(', '));
+  assert.ok(!order.includes('Network.disable'), 'the tab stays offline after the capture: the domain stays on — ' + order.join(', '));
 });
 
 test('cloud net with blocked websites: an iframe there loses only its own requests; the tab itself going there withholds the capture (D3 review: reCAPTCHA/YouTube embeds failed every capture)', async () => {
