@@ -874,11 +874,18 @@ test('only a wall the action brought decides a verdict: one that was on the page
   const sent = 'clicked #go — the page sent 1 request and has not changed yet: wait for its result (wait <match> --text "…"), and don\'t run this step again';
   assert.equal(await verdictOf({ acted: sent, before: {}, after: {}, diff: same }), `uncertain · ${sent} — nothing in the snap changed yet`);
   // the click's own watch saw the page change where a snap lists nothing (a step's plain text): no "act again", which
-  // repeated a step that worked (comparison steps-bridge-1: "Step 1 of 3" → "Step 2 of 3", and --diff said uncertain)
-  const changed = 'the page changed, though not in the elements snap lists (a text or a look): snap <match> --text or shot <match> shows it';
-  assert.equal(await verdictOf({ before: {}, after: {}, diff: same, saw: true }), `succeeded · clicked #go — ${changed}`);
-  assert.equal(await verdictOf({ before: badge, after: badge, diff: same, saw: true }), `succeeded · clicked #go — ${changed} — ${CAPTCHA_NOTE}`);
+  // repeated a step that worked (comparison steps-bridge-1: "Step 1 of 3" → "Step 2 of 3", and --diff said act again);
+  // still uncertain, as the watch also counts a focus move alone (a form its own validation stopped: review)
+  const changed = 'the page changed outside the elements snap lists (a text, a format, or only the focus): read it (snap <match> --text, or shot <match>) before running this step again';
+  assert.equal(await verdictOf({ before: {}, after: {}, diff: same, saw: true }), `uncertain · clicked #go — ${changed}`);
+  assert.equal(await verdictOf({ before: badge, after: badge, diff: same, saw: true }), `uncertain · clicked #go — ${changed} — ${CAPTCHA_NOTE}`);
   assert.equal(await verdictOf({ before: {}, after: badge, diff: same, saw: true }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off', 'a wall the step brought still decides');
+  assert.equal(await verdictOf({ before: {}, after: {}, saw: true }), 'succeeded · clicked #go\n+ button "Saved"', 'a diff decides as before');
+  // the request watch's lines: one that says the page then changed, and the neutral one for a late request, get no "act again" after them (review)
+  const thenChanged = 'clicked #go — the page sent 1 request, 1 still waiting for an answer, and then changed';
+  assert.equal(await verdictOf({ acted: thenChanged, before: {}, after: {}, diff: same }), `uncertain · ${thenChanged} — ${changed}`);
+  const late = "clicked #go — the page sent 2 requests in the second after the step (the step's own, or the page's polling): read the page before running this step again — if nothing came of it, the app may ignore synthetic clicks (--trusted)";
+  assert.equal(await verdictOf({ acted: late, before: {}, after: {}, diff: same }), `uncertain · ${late} — nothing in the snap changed yet`);
   assert.equal(await verdictOf({ before: {}, after: {} }), 'succeeded · clicked #go\n+ button "Saved"');
   // a wall the action brought decides, with or without a diff (the diff rides along when there is one)
   assert.equal(await verdictOf({ before: {}, after: badge }), 'needs_human · clicked #go — bot wall: reCAPTCHA — hand off\n+ button "Saved"');
@@ -927,13 +934,13 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
   assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }, true]);
 });
 
-test('a synthetic click, press or hover by selector whose line has no "no observable page effect" saw the page change; a point, a frame from another website and the other commands say nothing (comparison steps-bridge-1)', () => {
+test('a synthetic click or press by selector whose line has no "no observable page effect" saw the page change; a point, a frame from another website, a hover and the other commands say nothing (comparison steps-bridge-1)', () => {
   const context = vm.createContext({});
   vm.runInContext(sourceLine('const NO_EFFECT = ') + sourceLine('const watchSaw = '), context);
   const saw = (msg, r) => vm.runInContext('watchSaw', context)(msg, r);
   assert.equal(saw({ type: 'click' }, 'clicked @e2'), true);
   assert.equal(saw({ type: 'press', key: 'Enter' }, 'pressed Enter on <input>'), true);
-  assert.equal(saw({ type: 'hover' }, 'hovered #menu'), true);
+  assert.equal(saw({ type: 'hover' }, 'hovered #menu'), false, "a hover's watch counts any change anywhere (a ticking clock): review");
   assert.equal(saw({ type: 'click' }, 'clicked @e2 — no observable page effect: the app may ignore synthetic clicks — retry with --trusted'), false);
   assert.equal(saw({ type: 'click', at: [10, 20] }, 'clicked at (10, 20) on <canvas>'), false, 'a point is not watched');
   assert.equal(saw({ type: 'click' }, 'clicked iframe — <iframe> holds a page from another website: a synthetic click stays on this page'), false);

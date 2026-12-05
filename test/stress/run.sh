@@ -1431,10 +1431,12 @@ s_refs() {
   assert_grep "ignored press says so and names --trusted" "$OUT/refs-noop-press.log" 'no observable page effect.*--trusted'
   # Comparison steps-bridge-1: a --diff click whose only effect is plain text (a
   # wizard's "Step 2 of 3"; no control or heading changes, so the diff is empty)
-  # said "uncertain … act again", and acting again skips a step.
+  # said "uncertain … act again", and acting again skips a step. It stays
+  # uncertain (the watch also counts a focus move alone), with "read it first".
   "${CLI[@]}" eval "x=refs" "const t = document.createElement('div'); t.id = 'steptext'; t.textContent = 'Step 1 of 3'; const b = document.createElement('button'); b.id = 'stepper'; b.textContent = 'Next step'; b.onclick = () => { t.textContent = 'Step 2 of 3'; }; document.body.append(t, b); 'armed'" >/dev/null 2>&1
   "${CLI[@]}" click "x=refs" '#stepper' --diff >"$OUT/refs-plaintext.log" 2>&1
-  assert_grep "a --diff click whose only effect is plain text says succeeded and names snap --text, not act again" "$OUT/refs-plaintext.log" '^succeeded · clicked #stepper — the page changed, though not in the elements snap lists.*snap <match> --text'
+  assert_grep "a --diff click whose only effect is plain text says the page changed and to read it first" "$OUT/refs-plaintext.log" '^uncertain · clicked #stepper — the page changed outside the elements snap lists.*before running this step again'
+  ! grep -q "act again" "$OUT/refs-plaintext.log" && ok "and it does not say to act again" || bad "a --diff click whose only effect is plain text still says to act again ($(head -c 200 "$OUT/refs-plaintext.log"))"
   [ "$("${CLI[@]}" eval "x=refs" "document.getElementById('steptext').textContent" 2>/dev/null)" = "Step 2 of 3" ] && ok "and the page went one step on" || bad "the plain-text step page did not go one step on"
   # Review L11: a request the page starts by itself 200 ms after a click (its
   # telemetry) is not one the click sent: the dead <p> still names --trusted,

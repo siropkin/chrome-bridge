@@ -6897,7 +6897,7 @@ async function runEval(tabId, code, world) {
 // settle, then diff-snap, appended to the action result. playwright-mcp and
 // BrowserMCP return a post-action snapshot with every action for the same
 // reason; a diff costs fewer tokens than the full snap it replaces.
-// sawChange: the page-side watch of a synthetic click, press or hover saw the page change (its line carries no "no observable page effect").
+// sawChange: the page-side watch of a synthetic click or press saw the page change (its line carries no "no observable page effect").
 async function observeDiff(tabId, actionResult, url0, doc0, wall0, sawChange = false) {
   try {
     const url = () => chrome.tabs.get(tabId).then((t) => t.url).catch(() => null);
@@ -6991,16 +6991,16 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0, sawChange = f
     } else if (now.block) {
       status = 'blocked';
       why = wall.block;
-    } else if (same && sawChange) {
-      // The watch saw the page change outside the elements a snap lists (a step's text, a colour): "act again" here
-      // repeated a step that worked (comparison steps-bridge-1: "Step 2 of 3" is plain text, and --diff said uncertain).
-      status = 'succeeded';
-      why = 'the page changed, though not in the elements snap lists (a text or a look): snap <match> --text or shot <match> shows it' + (old ? ' — ' + old : '');
     } else if (same) {
       status = 'uncertain';
-      // The click's own line already said the page sent a request and not to
-      // run the step again (backlog 5): "act again" here contradicted it.
-      why = (/don't run this step again/.test(actionResult) ? 'nothing in the snap changed yet' : 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target') + (old ? ' — ' + old : '');
+      // The step's own watch saw the page change, or its line says the page sent a request: "act again" here repeated a
+      // step that worked (comparison steps-bridge-1: "Step 2 of 3" is plain text, the diff was empty, and a second
+      // click skipped a step). Never succeeded either: the watch also counts a focus move alone (a form its own
+      // validation stopped), so the page is read first.
+      why = (sawChange || /the page sent \d+ requests?[^—]*, and then changed/.test(actionResult)
+        ? 'the page changed outside the elements snap lists (a text, a format, or only the focus): read it (snap <match> --text, or shot <match>) before running this step again'
+        : /the page sent \d+ request/.test(actionResult) ? 'nothing in the snap changed yet'
+        : 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target') + (old ? ' — ' + old : '');
     } else {
       status = 'succeeded';
       why = old;
@@ -7112,9 +7112,10 @@ function actionWatch(on, settle, W) {
 }
 const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
 const NO_EFFECT = / — no observable page effect: the app may ignore synthetic (\w+) — retry with --trusted/;
-// A synthetic click, press or hover by selector watches the page: its line without "no observable page effect" is a
-// change the watch saw (observeDiff's sawChange). A point (--at) is not watched, and a frame from another website can't be.
-const watchSaw = (msg, r) => !msg.at && ['click', 'press', 'hover'].includes(msg.type) && typeof r === 'string' && !NO_EFFECT.test(r) && !/holds a page from another website/.test(r);
+// A synthetic click or press by selector watches the page: its line without "no observable page effect" is a change
+// the watch saw (observeDiff's sawChange). A point (--at) is not watched, a frame from another website can't be, and a
+// hover's watch counts any change anywhere (a ticking clock), so it says nothing about the hover.
+const watchSaw = (msg, r) => !msg.at && ['click', 'press'].includes(msg.type) && typeof r === 'string' && !NO_EFFECT.test(r) && !/holds a page from another website/.test(r);
 async function watched(tabId, msg, run) {
   const key = '__bridgeWatch' + crypto.randomUUID().replace(/-/g, '');
   const on = await bounded(injectMain(tabId, actionWatch, [true, 0, key]).then(() => true, () => false), 300);
