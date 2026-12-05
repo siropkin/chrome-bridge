@@ -1962,7 +1962,9 @@ s_trusted() {
   # P116: pick — the person points at an element. The agent's pick waits in
   # the background while a trusted click at the button's point plays the
   # person: the answer names the button and a ref that click takes, and the
-  # page never got the person's click. A trusted Escape cancels. The click
+  # page never got the person's click (not the button, not a listener on
+  # document). An address the page rewrites keeps the pick; a trusted Escape
+  # cancels; a pick whose command is killed takes its layer off. The click
   # also proves that pick holds no tab queue: it runs while pick waits.
   local PK="pick.html?x=trusted" at pid pref
   pick_layer() { "${CLI[@]}" eval "$PK" "!!document.getElementById('bridge-pick') || !!document.querySelector('[data-bridge-pick]')" --profile "$P1" 2>/dev/null; }
@@ -1973,11 +1975,14 @@ s_trusted() {
   "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick.log" 2>&1 &
   pid=$!
   pick_wait && ok "pick shows its layer in the tab" || bad "pick showed no layer within 10 s (out/pick.log: $(head -1 "$OUT/pick.log"))"
+  "${CLI[@]}" eval "$PK" "history.replaceState(null, '', location.pathname + location.search + '#moved'); location.hash = 'part'; 1" --profile "$P1" >/dev/null 2>&1
+  sleep 1.5 # the pick looks at the tab every second
+  [ "$(pick_layer)" = true ] && ok "pick mode stays while the page rewrites its address (replaceState, a #part)" || bad "pick ended when the page rewrote its address (out/pick.log: $(head -1 "$OUT/pick.log"))"
   "${CLI[@]}" click "$PK" --at "${at:-0,0}" --trusted --profile "$P1" >"$OUT/pick-click.log" 2>&1 || bad "a trusted click runs on the tab while pick waits ($(grep -m1 ERROR "$OUT/pick-click.log" | cut -c1-200))"
   wait "$pid"
   assert_grep "pick answers with the element the person clicked, and its ref" "$OUT/pick.log" '^picked button "Save changes" @e[0-9]+ \(css: #save\)$'
-  got=$("${CLI[@]}" eval "$PK" 'window.clicks + "," + window.downs' --profile "$P1" 2>/dev/null)
-  [ "$got" = 0,0 ] && ok "the person's click in pick mode never reached the page" || bad "the click in pick mode reached the page (clicks,pointerdowns: ${got:-nothing})"
+  got=$("${CLI[@]}" eval "$PK" 'window.clicks + "," + window.downs + "," + window.seen' --profile "$P1" 2>/dev/null)
+  [ "$got" = 0,0,0 ] && ok "the person's click in pick mode never reached the page, nor its listeners on document" || bad "the click in pick mode reached the page (clicks,pointerdowns on the button, presses seen on document: ${got:-nothing})"
   sleep 2.5 # the "Sent ✓" note stays 2 s
   [ "$(pick_layer)" = false ] && ok "and no layer or mark is left on the page" || bad "pick left its layer or its mark on the page"
   pref=$(grep -o '@e[0-9]*' "$OUT/pick.log" | head -1)
@@ -1991,6 +1996,13 @@ s_trusted() {
   wait "$pid"
   assert_grep "Esc cancels a pick, and the answer says the person cancelled" "$OUT/pick-esc.log" '^ERROR: the person cancelled \(Esc\) without pointing at an element'
   [ "$(pick_layer)" = false ] && ok "and the layer is gone" || bad "Esc left the pick layer on the page"
+  "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick-kill.log" 2>&1 &
+  pid=$!
+  pick_wait || bad "the third pick showed no layer within 10 s (out/pick-kill.log: $(head -1 "$OUT/pick-kill.log"))"
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  for _ in $(seq 1 12); do [ "$(pick_layer)" = false ] && break; sleep 0.25; done
+  [ "$(pick_layer)" = false ] && ok "a pick whose command was ended (the agent's tool gave up, a Ctrl-C) takes pick mode off the page" || bad "pick mode stayed on the page after its command was ended"
   "${CLI[@]}" close "$PK" --profile "$P1" >/dev/null 2>&1
 }
 
