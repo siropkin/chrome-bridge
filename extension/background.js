@@ -2979,6 +2979,12 @@ const ready = (async () => {
 // What `emulate <match> offline|slow` sends (slow = DevTools' "3G" preset:
 // 2 s per request, 50 kB/s each way). Kept per tab: a net capture ends with
 // Network.disable, which drops the conditions, and puts them back from here.
+// emulate geo's answer, by what the page may do now (navigator.permissions).
+const GEO_NOTES = {
+  granted: 'this website may read the location: the page now gets this place, not the real one; unemulate puts the real one back',
+  denied: "this website is blocked from the location in this profile: the page gets an error, not this place, and only the person can change that (the website's settings in Chrome)",
+  prompt: "when the page asks, Chrome shows its question first, which only a person can answer (Allow); the page then gets this place, not the real one. The bridge does not allow it itself: that would let every tab of this website read the real location",
+};
 const NETWORK_MODES = {
   offline: { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
   slow: { offline: false, latency: 2000, downloadThroughput: 50000, uploadThroughput: 50000 },
@@ -3030,15 +3036,12 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, 
       return;
     }
     if (geo) {
-      // The page still has to be allowed to ask: the grant is the debugger's
-      // own and ends with it (unemulate). A Chrome that refuses the grant
-      // leaves the question to the person; the answer says so.
-      const origin = await chrome.tabs.get(tabId).then((t) => new URL(t.url).origin).catch(() => null);
-      let granted = false;
-      if (origin && /^https?:/.test(origin))
-        granted = await chrome.debugger.sendCommand({ tabId }, 'Browser.grantPermissions', { origin, permissions: ['geolocation'] }).then(() => true, () => false);
+      // The location only: the page still has to be allowed to ask, and that
+      // question stays the person's. A grant by the bridge (Browser.
+      // grantPermissions) holds for every tab of the website, which would then
+      // read the real location unasked (review of backlog 30).
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setGeolocationOverride', { latitude: geo[0], longitude: geo[1], accuracy: 10 });
-      return { granted };
+      return;
     }
     await chrome.debugger.sendCommand(
       { tabId },
@@ -5314,7 +5317,9 @@ const trustedFocusSrc = (target, key) => `(() => {
   // the check fail. The same for a component's open shadow root, whose host is
   // all that activeElement names (P97).
   try { for (let inner; (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
-  if (sel) el.focus?.();
+  // Not again when it holds the focus: a frame from another website that a
+  // click put the caret in would lose it to its <body> (review of backlog 19).
+  if (sel && el !== document.activeElement) el.focus?.();
   const parts = keyIn.includes('+') && keyIn !== '+' ? keyIn.split('+') : [];
   const base = parts.length ? parts.pop() : keyIn;
   // A ctrl/alt/meta combo is a shortcut, never text entry — no field needed
@@ -5426,28 +5431,42 @@ async function cdpKeyEvent(tabId, keyIn) {
 
 // Window-level, bubble phase, added last: every handler of the page runs first
 // and sees the event untouched; one that opened its own menu has prevented it.
-// Same-origin frames too: the event fires in the frame the point is in.
+// Same-origin frames too: the event fires in the frame the point is in. A
+// capture listener only notes the event: a menu library that stops it before
+// the window still shows in its defaultPrevented after (review of backlog 26).
 const RIGHT_GUARD_SRC = `(() => {
   const wins = [window];
   for (const f of document.querySelectorAll('iframe,frame')) { try { if (f.contentDocument) wins.push(f.contentWindow); } catch {} }
   const k = '__bridgeRightClick';
   const fn = (e) => { window[k].took = e.defaultPrevented ? 'page' : 'kept'; if (!e.defaultPrevented) e.preventDefault(); };
-  window[k] = { took: 'none', wins, fn };
-  for (const w of wins) w.addEventListener('contextmenu', fn);
+  const seen = (e) => { window[k].ev = e; };
+  window[k] = { took: 'none', wins, fn, seen };
+  for (const w of wins) { w.addEventListener('contextmenu', fn); w.addEventListener('contextmenu', seen, true); }
   return true;
 })()`;
 const RIGHT_READ_SRC = `(() => {
   const g = window.__bridgeRightClick;
   if (!g) return null;
-  for (const w of g.wins) { try { w.removeEventListener('contextmenu', g.fn); } catch {} }
+  for (const w of g.wins) { try { w.removeEventListener('contextmenu', g.fn); w.removeEventListener('contextmenu', g.seen, true); } catch {} }
   delete window.__bridgeRightClick;
-  return g.took;
+  return g.took !== 'none' || !g.ev ? g.took : g.ev.defaultPrevented ? 'page' : 'stopped';
 })()`;
 
 const rightTook = (took) =>
   took === 'page' ? ' — the page took the right click (its own menu or action): snap to see it'
   : took === 'kept' ? " — the page has no menu of its own there: Chrome's own menu was kept closed"
+  : took === 'stopped' ? " — the page stopped the right click without a menu of its own, so Chrome's own menu may be open: press <match> Escape --trusted"
   : " — the right click reached no part of this page the bridge can watch (a frame from another website?): if Chrome's own menu opened, press <match> Escape --trusted";
+
+// The guard comes off however the click ends: left on, it kept Chrome's own
+// menu closed for every right click of the person's until a reload (review).
+async function rightClickGuarded(tabId, msg, click) {
+  if (!msg.right) return (await click(), '');
+  await runEval(tabId, RIGHT_GUARD_SRC).catch(() => {});
+  let took = null;
+  try { await click(); } finally { took = await runEval(tabId, RIGHT_READ_SRC).catch(() => null); }
+  return rightTook(took);
+}
 
 async function cdpMouseClick(tabId, x, y, dbl, button = 'left') {
   const pair = async (count) => {
@@ -5705,10 +5724,8 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
           await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
           res = `hovered at (${x}, ${y}) on ${what} (trusted)`;
         } else {
-          if (msg.right) await runEval(tab.id, RIGHT_GUARD_SRC).catch(() => {});
-          await cdpMouseClick(tab.id, x, y, msg.dbl, msg.right ? 'right' : 'left');
-          res = `clicked at (${x}, ${y}) on ${what} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})`;
-          if (msg.right) res += rightTook(await runEval(tab.id, RIGHT_READ_SRC).catch(() => null));
+          const took = await rightClickGuarded(tab.id, msg, () => cdpMouseClick(tab.id, x, y, msg.dbl, msg.right ? 'right' : 'left'));
+          res = `clicked at (${x}, ${y}) on ${what} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})` + took;
         }
       } else if (msg.type === 'click') {
         let p = await point(msg.target, true, true);
@@ -5720,10 +5737,8 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         // A real right click where the page has no menu of its own opens
         // Chrome's: a menu on the person's screen. A listener that runs after
         // the page's keeps it closed and says which it was (backlog 26).
-        if (msg.right) await runEval(tab.id, RIGHT_GUARD_SRC).catch(() => {});
-        await cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl, msg.right ? 'right' : 'left');
-        res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})`;
-        if (msg.right) res += rightTook(await runEval(tab.id, RIGHT_READ_SRC).catch(() => null));
+        const took = await rightClickGuarded(tab.id, msg, () => cdpMouseClick(tab.id, p.cx, p.cy, msg.dbl, msg.right ? 'right' : 'left'));
+        res = `clicked ${msg.target} (trusted${msg.dbl ? ', double' : msg.right ? ', right' : ''})` + took;
         // A failed check is not "no modal opened": say so and leave a trace
         // (a stress run once missed this note and nothing showed why).
         res += await runEval(tab.id, modalNoteSrc(m0)).catch((e) => {
@@ -5772,8 +5787,8 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         const tabs = chars.filter((c) => c === '\t').length;
         // A single-line field can't hold one: Enter there sends its form, and
         // the rest of the text would be typed into whatever page comes next.
-        if (breaks && what === '<input>')
-          throw new Error('the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
+        if (breaks && (what === '<input>' || what.includes(' from another website')))
+          throw new Error('the text has a line break, which --trusted sends as the Enter key, and ' + (what === '<input>' ? '<input> is a single-line field' : 'the field in ' + what.split(' (')[0] + ' may be one') + ': Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
         await noFrame();
         let checked = Date.now();
         beforeDispatch();
@@ -6941,14 +6956,21 @@ async function openedTabUrl(tabId, requested) {
 // Bounded wait for a tab to reach status 'complete' — nav/open then read as
 // loaded instead of the agent paying a separate `wait` round trip (playwright
 // caps goto the same way). 8s ceiling; `loaded: false` means still loading.
-function waitForLoad(tabId, timeout = 8000, recheck = false) {
+// sameDoc (nav --back/--forward): a step back to a page the app made with
+// pushState is a new address and no load — the tab stays 'complete', and the
+// wait ended only at its 8 s cap, as "still loading" (review of backlog 21).
+function waitForLoad(tabId, timeout = 8000, recheck = false, sameDoc = false) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => { chrome.tabs.onUpdated.removeListener(onUpd); resolve(false); }, timeout);
-    const onUpd = (tid, info) => {
-      if (tid !== tabId || info.status !== 'complete') return;
+    const done = () => {
       clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(onUpd);
       resolve(true);
+    };
+    const onUpd = (tid, info) => {
+      if (tid !== tabId) return;
+      if (info.status === 'complete') return done();
+      if (sameDoc && info.url && !info.status) chrome.tabs.get(tabId).then((t) => t.status === 'complete' && done()).catch(() => {});
     };
     chrome.tabs.onUpdated.addListener(onUpd);
     // open(): a fresh tab can commit before this listener attaches (about:blank,
@@ -8680,7 +8702,7 @@ async function handle(msg) {
     } catch {} // empty/unparseable url (still-pending tab) — no opinion
     // Listener before update: a fast page can hit 'complete' before
     // tabs.update resolves, and a missed event would mean a wasted 8s wait.
-    const loaded = waitForLoad(tab.id);
+    const loaded = waitForLoad(tab.id, 8000, false, !!msg.history);
     if (msg.history) {
       // The tab's own history, as the person's Back button: a page kept in
       // Chrome's back/forward cache comes back as it was left.
@@ -8922,7 +8944,7 @@ async function handle(msg) {
 
   if (msg.type === 'emulate') {
     const tab = await findTab(msg);
-    const set = await withCdp(tab.id, () => setEmulation(tab.id, msg));
+    await withCdp(tab.id, () => setEmulation(tab.id, msg));
     if (msg.scheme) return { id: tab.id, scheme: msg.scheme };
     if (msg.network)
       return {
@@ -8930,14 +8952,10 @@ async function handle(msg) {
         network: msg.network,
         ...(msg.network !== 'online' ? { note: `the page notices on its next request (a reload, or the page's own refresh): emulate <match> online puts the tab back` } : {}),
       };
-    if (msg.geo)
-      return {
-        id: tab.id,
-        geo: msg.geo,
-        note: set?.granted
-          ? 'the page may read this location now, without a question; the permission ends with unemulate'
-          : "Chrome did not let the bridge allow location here: when the page asks, Chrome shows its question, which only a person can answer (Allow); the page then gets this location, not the real one",
-      };
+    if (msg.geo) {
+      const allowed = await runEval(tab.id, "navigator.permissions?.query({ name: 'geolocation' }).then((p) => p.state, () => null)").catch(() => null);
+      return { id: tab.id, geo: msg.geo, note: GEO_NOTES[allowed] || GEO_NOTES.prompt };
+    }
     return {
       id: tab.id,
       // dsf echoes the factor actually pinned (mobile alone = 2, plain = 1).

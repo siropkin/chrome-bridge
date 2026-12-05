@@ -579,12 +579,11 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
 test('emulate dark|light|offline|slow|online|geo: each sends its one setting for this tab, unemulate clears them all, and a net capture puts the network back after its Network.disable (backlog 22, 29, 30)', async () => {
   const emuSource = source.slice(source.indexOf('const NETWORK_MODES'), source.indexOf('// --- Network capture (CDP)'));
   const sent = [];
-  let grant = true;
   const context = vm.createContext({
     URL, emulatedTabs: new Set(), emulatedDsf: new Map(), persist: () => {}, attachDbg: async () => {}, detachDbg: async () => {}, logLine: () => {}, MOBILE_UA: 'phone',
     chrome: {
       tabs: { get: async () => ({ id: 7, url: 'https://shop.test/stores?x=1' }) },
-      debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); if (method === 'Browser.grantPermissions' && !grant) throw new Error('Not allowed'); return {}; } },
+      debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return {}; } },
     },
   });
   vm.runInContext(emuSource + '\nglobalThis.emulatedNet = emulatedNet;', context);
@@ -600,11 +599,8 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   await context.setEmulation(7, { network: 'slow' });
   assert.equal(last()[1].latency, 2000);
   sent.length = 0;
-  assert.deepEqual({ ...(await context.setEmulation(7, { geo: [38.7223, -9.1393] })) }, { granted: true });
-  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Browser.grantPermissions', { origin: 'https://shop.test', permissions: ['geolocation'] }], ['Emulation.setGeolocationOverride', { latitude: 38.7223, longitude: -9.1393, accuracy: 10 }]]);
-  grant = false;
-  assert.deepEqual({ ...(await context.setEmulation(7, { geo: [1, 2] })) }, { granted: false }, 'a refused grant still sets the location');
-  assert.equal(last()[0], 'Emulation.setGeolocationOverride');
+  await context.setEmulation(7, { geo: [38.7223, -9.1393] });
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [['Emulation.setGeolocationOverride', { latitude: 38.7223, longitude: -9.1393, accuracy: 10 }]], 'the location only: no grant, which would hold for every tab of the website (review of backlog 30)');
   sent.length = 0;
   await context.clearEmulation(7);
   const methods = sent.map(([m]) => m);
@@ -829,6 +825,7 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
   assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
 });
 
+const rightSource = source.slice(source.indexOf('const rightTook ='), source.indexOf('async function cdpMouseClick(')); // rightTook, rightClickGuarded
 const trustedInputSource = source.slice(source.indexOf('const LENT_FOCUS ='), source.indexOf('// Key press on the focused element')); // inFront and trustedInput
 const uploadSource = source.slice(source.indexOf('// Files are local paths (the CLI)'), source.indexOf('const shotFallbackQ ='));
 const trustedRouteSource = source.slice(source.indexOf("  if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type))"), source.indexOf("  if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type))"));
@@ -908,7 +905,7 @@ function cdpActionHarness({ pause = 'queue' } = {}) {
       throw new Error('unexpected eval: ' + payload);
     },
   });
-  vm.runInContext(trustedInputSource + '\n' + uploadSource + '\nasync function routeTrusted(msg) {\n' + trustedRouteSource + '\n}', context);
+  vm.runInContext(rightSource + '\n' + trustedInputSource + '\n' + uploadSource + '\nasync function routeTrusted(msg) {\n' + trustedRouteSource + '\n}', context);
   return {
     context, entered, gate, commands, resolutions, state,
     mutations: () => commands.filter(({ method }) => method.startsWith('Input.') || method === 'DOM.setFileInputFiles' || method === 'Runtime.callFunctionOn'),
@@ -1104,6 +1101,9 @@ test('trusted type refuses a line break for a single-line <input> before any key
   assert.equal(refused, 'the text has a line break, which --trusted sends as the Enter key, and <input> is a single-line field: Enter there sends its form, and the rest of the text would go to whatever comes next. Nothing was typed — type one line, then press <match> Enter --trusted');
   assert.deepEqual(none, []);
   assert.deepEqual(await run('query', { field: '<input>' }), ['typed 5 chars into <input> (trusted)', ['q', 'u', 'e', 'r', 'y']], 'an <input> still takes text on one line');
+  const [frameRefused, frameNone] = await run('a\nb', { field: '<iframe> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)' });
+  assert.match(frameRefused, /^the text has a line break, .* and the field in <iframe> from another website may be one: Enter there sends its form/);
+  assert.deepEqual(frameNone, [], 'a field in another website\'s frame is not read: a line break is refused there too (review of backlog 19)');
   // The tab went somewhere off-limits with the Enter: no key after it. (runCommand's catch then names where the tab is.)
   assert.deepEqual(await run('a\nbc', { off: (keys) => keys.includes('Enter') }), ['typing stopped after 2 of 4 chars', ['a', 'Enter']]);
   assert.deepEqual((await run('a\nbc'))[1], ['a', 'Enter', 'b', 'c']);
@@ -1119,6 +1119,14 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   // backlog 19: another website's frame holds the focus — the keys go to its focused field.
   assert.equal(focused({ tagName: 'IFRAME', contentDocument: null }), '<iframe> from another website (the keys go to the field focused in it: snap cannot read it, so check with shot)');
   assert.throws(() => focused({ tagName: 'IFRAME', contentDocument: { activeElement: null } }), /no text field focused/, 'a frame of the same site is looked into, as before');
+  // Aimed at that frame by its @ref: no focus() on the frame that already holds it (the field in it would lose the caret).
+  let focusCalls = 0;
+  const frame = { tagName: 'IFRAME', contentDocument: null, scrollIntoView: () => {}, focus: () => focusCalls++ };
+  const aimed = (active) => vm.runInContext(vm.runInContext('trustedFocusSrc', context)('#pay', ''), vm.createContext({ shadowOf: () => null, deepQuery: () => frame, document: { activeElement: active } }));
+  assert.match(aimed(frame), /^<iframe> from another website/);
+  assert.equal(focusCalls, 0, 'the frame keeps the caret a click put in it (review of backlog 19)');
+  aimed({ tagName: 'BODY' });
+  assert.equal(focusCalls, 1, 'a frame without the focus is given it, as before');
   // P97: the caret in a component's open shadow root. activeElement is the host; the field is the root's own activeElement.
   assert.equal(focused({ tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'INPUT' } } }), '<input>');
   assert.equal(focused({ tagName: 'MY-APP', shadowRoot: { activeElement: { tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'DIV', isContentEditable: true } } } } }), '<div contenteditable>', 'a component inside a component');
@@ -5242,6 +5250,25 @@ test('hover and drag watch every root their elements sit in: a change inside a w
   assert.ok(got.length === 3 && got[0] === shadow && got[1] === frameDoc && got[2] === document, 'the shadow root, the frame\'s document, the page');
 });
 
+test('nav --back to a page an app made with pushState ends at the new address, not at the 8 s cap; a real load still waits for complete (review of backlog 21)', async () => {
+  const fn = source.slice(source.indexOf('function waitForLoad('), source.indexOf('// What a needs_human verdict tells'));
+  const run = async (events, sameDoc, status) => {
+    const listeners = new Set();
+    const context = vm.createContext({
+      setTimeout: (f, ms) => setTimeout(f, ms === 8000 ? 60 : ms), clearTimeout,
+      chrome: { tabs: { onUpdated: { addListener: (f) => listeners.add(f), removeListener: (f) => listeners.delete(f) }, get: async () => ({ status }) } },
+    });
+    vm.runInContext(fn, context);
+    const p = context.waitForLoad(7, 8000, false, sameDoc);
+    for (const e of events) for (const f of [...listeners]) f(7, e);
+    return [await p, listeners.size];
+  };
+  assert.deepEqual(await run([{ url: 'https://app.test/inbox' }], true, 'complete'), [true, 0], 'pushState entry: done at the address');
+  assert.deepEqual(await run([{ url: 'https://app.test/inbox' }], false, 'complete'), [false, 0], 'plain nav ignores a bare address change, as before');
+  assert.deepEqual(await run([{ status: 'loading', url: 'https://a.test/1' }], true, 'loading'), [false, 0], 'a real load is not done at loading');
+  assert.deepEqual(await run([{ status: 'loading', url: 'https://a.test/1' }, { status: 'complete' }], true, 'complete'), [true, 0]);
+});
+
 test('nav --back/--forward: the tab goes through its own history and the answer names where it came to; with nowhere to go it says so, and a cloud link gets no address of an off-limits page (backlog 21)', async () => {
   const start = source.indexOf("  if (msg.type === 'navigate') {\n    const tab = await findTab(msg);");
   const block = source.slice(start, source.indexOf("  if (msg.type === 'close') {", start));
@@ -5277,13 +5304,12 @@ test('nav --back/--forward: the tab goes through its own history and the answer 
 });
 
 test('click --right --trusted: a right mouse button goes out between a guard and its read, and the answer says whether the page took it or Chrome\'s own menu was kept closed (backlog 26)', async () => {
-  for (const [took, said] of [['page', /\(trusted, right\) — the page took the right click \(its own menu or action\): snap to see it$/], ['kept', /\(trusted, right\) — the page has no menu of its own there: Chrome's own menu was kept closed$/], ['none', /a frame from another website\?\): if Chrome's own menu opened, press <match> Escape --trusted$/]]) {
+  for (const [took, said] of [['page', /\(trusted, right\) — the page took the right click \(its own menu or action\): snap to see it$/], ['kept', /\(trusted, right\) — the page has no menu of its own there: Chrome's own menu was kept closed$/], ['none', /a frame from another website\?\): if Chrome's own menu opened, press <match> Escape --trusted$/], ['stopped', /\(trusted, right\) — the page stopped the right click without a menu of its own, so Chrome's own menu may be open: press <match> Escape --trusted$/]]) {
     const h = cdpActionHarness({ pause: 'never' });
     const order = [];
     const { runEval } = h.context;
     Object.assign(h.context, {
       RIGHT_GUARD_SRC: 'guard', RIGHT_READ_SRC: 'read',
-      rightTook: vm.runInContext(source.slice(source.indexOf('const rightTook ='), source.indexOf('async function cdpMouseClick(')) + '; rightTook', vm.createContext({})),
       cdpMouseClick: async (_tabId, _x, _y, dbl, button) => order.push('mouse ' + button + (dbl ? ' dbl' : '')),
       runEval: async (tabId, payload) => (payload === 'guard' ? (order.push('guard'), true) : payload === 'read' ? (order.push('read'), took) : runEval(tabId, payload)),
     });
@@ -5291,6 +5317,17 @@ test('click --right --trusted: a right mouse button goes out between a guard and
     assert.match(out, said);
     assert.deepEqual(order, ['guard', 'mouse right', 'read']);
   }
+  // The click fails (the debugging bar cancelled, the page gone): the guard still comes off.
+  const failing = cdpActionHarness({ pause: 'never' });
+  const seen = [];
+  const { runEval: ev0 } = failing.context;
+  Object.assign(failing.context, {
+    RIGHT_GUARD_SRC: 'guard', RIGHT_READ_SRC: 'read',
+    cdpMouseClick: async () => { seen.push('mouse'); throw new Error('Detached while handling command.'); },
+    runEval: async (tabId, payload) => (payload === 'guard' || payload === 'read' ? (seen.push(payload), 'none') : ev0(tabId, payload)),
+  });
+  await assert.rejects(runCdpAction(failing.context, { ...cdpActionMessage('click', false), right: true }));
+  assert.deepEqual(seen, ['guard', 'mouse', 'read'], 'the guard is read off after a failed click (review of backlog 26)');
   const left = cdpActionHarness({ pause: 'never' });
   const order = [];
   left.context.cdpMouseClick = async (_tabId, _x, _y, _dbl, button = 'left') => order.push(button);
