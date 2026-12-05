@@ -2988,6 +2988,24 @@ test('Ask me first: a stored switch that can\'t be read keeps every local comman
   assert.equal((await slow.run({ type: 'click', urlMatch: 'x', target: '@e1' })).error, ASK_FIRST);
 });
 
+test('Ask me first: a command that comes while the switch is still being read waits for the read — a person who never touched it is not told it couldn\'t be read', async () => {
+  for (const [stored, want] of [[undefined, { id: 1, ok: true, result: 'ok' }], [true, { id: 1, ok: false, error: ASK_FIRST }]]) {
+    let answer;
+    const h = askFirstHarness({ askStored: new Promise((r) => { answer = r; }) });
+    await h.flush();
+    h.context.connect(h.context.links.get('local')); // a seat taken before the read answered (an extreload's new worker)
+    await h.flush();
+    const s = h.sockets.at(-1);
+    await s.open();
+    const done = s.recv({ id: 1, type: 'snap', urlMatch: 'x' });
+    await h.flush();
+    assert.deepEqual(s.sent.filter((m) => m.id !== undefined), [], `stored ${stored}: no answer while the read is pending`);
+    answer(stored);
+    await done;
+    assert.deepEqual(s.sent.filter((m) => m.id !== undefined), [want], `stored ${stored}`);
+  }
+});
+
 test('Ask me first: switching Local AI agents off takes a waiting question\'s ? off the toolbar icon, and none shows while it is off (review of 34)', async () => {
   const h = askFirstHarness({ localAsk: true });
   await h.flush();

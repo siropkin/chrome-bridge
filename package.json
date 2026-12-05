@@ -1,6 +1,6 @@
 {
   "name": "chrome-bridge",
-  "version": "1.36.142",
+  "version": "1.36.143",
   "description": "Claude.ai, Claude Code and other AI agents work in your own Chrome, logged in as you. You see each step and can take a tab back.",
   "type": "module",
   "private": true,

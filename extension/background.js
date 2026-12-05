@@ -182,7 +182,8 @@ const ASK_FREE = new Set(['ping', 'probe']);
 // The stored switch, read once: 'pending', then 'ok' — or 'failed' (the read
 // threw, or gave no answer in 5 s, as the boot watchdog waits). Until it is
 // 'ok' every local command is refused: a switch that can't be read must not
-// open the gate (review of 34). Setting it in the popup makes it 'ok'.
+// open the gate (review of 34). Setting it in the popup makes it 'ok'. A
+// command that comes while it is 'pending' waits for it (onmessage).
 let askRead = 'pending';
 const askReady = Promise.race([
   chrome.storage.local.get('localAsk').then(async ({ localAsk: on }) => {
@@ -668,6 +669,12 @@ async function connect(link) {
       logLine('seat taken — another live connection holds this profile id (SW reconnect race, or a cloned Chrome profile dir); standing down, the keepalive re-probes');
       return;
     }
+    // The stored Ask me first switch still being read (a worker's first
+    // milliseconds: a command the server sends as an extreload's new seat is
+    // taken): wait for it (5 s at most), so a person who never touched it is
+    // not told it couldn't be read. Every later check of this command
+    // (assertLinkOn, open's) sees the settled read: it never goes back to pending.
+    if (link.id === 'local' && askRead === 'pending') await askReady;
     // Switched off while this socket was still open, or Ask me first and no
     // Allow yet: run nothing.
     const refused = link.enabled && !link.enabled() ? LOCAL_OFF_ERROR : link.id === 'local' && askFirstRefusal(msg);
