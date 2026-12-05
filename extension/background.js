@@ -2448,6 +2448,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   // document, and info.url never fires for it.
   if (info.url || info.status === 'loading') {
     shotBaselines.delete(tabId);
+    dialogShowing.delete(tabId); // a navigation drops the page's question
     navSeq.set(tabId, (navSeq.get(tabId) || 0) + 1);
     tabActivity.delete(tabId);
     pillBusy.delete(tabId);
@@ -2785,6 +2786,9 @@ async function detachDbg(tabId) {
     return cdpRefs.set(tabId, n);
   }
   cdpRefs.delete(tabId);
+  // The session that saw a question open is gone: nothing hears it close now,
+  // and a stale one ended later commands at 3 s with no look (review).
+  dialogShowing.delete(tabId);
   logLine('dbg -' + tabId + ' (detaching)');
   try {
     await chrome.debugger.detach({ tabId });
@@ -3259,11 +3263,17 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   if (c.ws && method.startsWith('Network.webSocket')) {
     if (method === 'Network.webSocketCreated') c.wsUrls.set(params.requestId, params.url);
     else if (method === 'Network.webSocketFrameSent' || method === 'Network.webSocketFrameReceived') {
+      const out = method === 'Network.webSocketFrameSent';
+      const d = params.response?.payloadData || '';
+      // What the page sent stays on this computer for a cloud capture, as a
+      // request's body does: a socket's first frame can carry its sign-in token (review).
+      const hidden = out && c.publicOnly;
       if ((c.wsFrames.length || 0) < 200)
         c.wsFrames.push({
           url: c.wsUrls.get(params.requestId) || '(closed socket)',
-          dir: method === 'Network.webSocketFrameSent' ? '→' : '←',
-          data: params.response?.opcode === 2 ? '(binary ' + (params.response?.payloadData?.length || 0) + 'B)' : (params.response?.payloadData || '').slice(0, 300),
+          dir: out ? '→' : '←',
+          sent: hidden,
+          data: hidden ? `(sent, ${params.response?.opcode === 2 ? bytesOf(d).length : new TextEncoder().encode(d).length} B — not shown to Cloud AI apps)` : params.response?.opcode === 2 ? '(binary ' + d.length + 'B)' : d.slice(0, 300),
         });
     }
     return;
@@ -3273,7 +3283,10 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   // cookies and had none). Kept for the local HAR alone: a cloud HAR is a
   // download link, and cookies never leave this computer through Cloud Bridge.
   if (method === 'Network.requestWillBeSentExtraInfo' || method === 'Network.responseReceivedExtraInfo') {
-    if (c.har && !c.publicOnly) (method === 'Network.requestWillBeSentExtraInfo' ? c.xreq : c.xres).set(params.requestId, params);
+    if (c.har && !c.publicOnly) {
+      const m = method === 'Network.requestWillBeSentExtraInfo' ? c.xreq : c.xres;
+      m.set(params.requestId, { headers: params.headers, n: (m.get(params.requestId)?.n || 0) + 1 });
+    }
     return;
   }
   // Another extension's own files (27 of 30 entries in one capture, backlog 9):
@@ -3293,14 +3306,10 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     else if (i.type && i.type !== 'other') init = ' ⟵ ' + i.type;
     // req/wallTime/initiator ride the entry for the HAR export (--har) — the
     // payloads are already in this event, keeping them costs nothing.
-    // A redirect's hops share the requestId: the wire's headers kept so far
-    // are the hop before's, and the HAR gave a 302's as the final answer's
-    // when that one sent none (served from the cache: review L8).
-    if (params.redirectResponse) {
-      c.xreq.delete(params.requestId);
-      c.xres.delete(params.requestId);
-    }
-    c.set(params.requestId, { t: Date.now(), wall: params.wallTime, method: params.request.method, url: params.request.url, type: params.type, frame: params.frameId, init, req: params.request, initObj: params.initiator });
+    // A redirect's hops share the requestId (hops counts them): the HAR gave
+    // a 302's wire headers as the final answer's when that one sent none
+    // (served from the cache: review L8).
+    c.set(params.requestId, { t: Date.now(), wall: params.wallTime, method: params.request.method, url: params.request.url, type: params.type, frame: params.frameId, init, req: params.request, initObj: params.initiator, hops: (c.get(params.requestId)?.hops || 0) + 1 });
   } else if (method === 'Network.responseReceived') {
     const r = c.get(params.requestId);
     if (r) { r.status = params.response.status; r.mime = params.response.mimeType; r.res = params.response; }
@@ -3462,7 +3471,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
   // list off as a full capture.
   // A cloud capture shows no sent body (above): one line says so, or "↳ sent:"
   // missing reads as "the page sent nothing" (the owner's decision, 2026-12-05).
-  if (publicOnly && [...c.values()].some((r) => (har || (bodyFilter && r.url.includes(bodyFilter) && (!filter || r.url.includes(filter)))) && (r.req?.hasPostData || sentText(r.req) != null)))
+  if (publicOnly && (c.wsFrames.some((f) => f.sent) || [...c.values()].some((r) => (har || (bodyFilter && r.url.includes(bodyFilter) && (!filter || r.url.includes(filter)))) && (r.req?.hasPostData || sentText(r.req) != null))))
     lines.push(SENT_STAYS_LOCAL);
   if (c.detached) lines.push('⚠ capture cut short — debugger detached mid-capture');
   // The --ws frame section rides the same output, grouped per connection.
@@ -3513,11 +3522,12 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
         version: '1.2',
         creator: { name: 'chrome-bridge', version: chrome.runtime.getManifest().version },
         entries: [...c].map(([id, r]) => {
-          // The wire's headers, when Chrome sent them, are the whole set.
-          const reqH = c.xreq.get(id)?.headers || r.req?.headers;
-          // Its own status only: a hop's that came in after the redirect is not the answer's.
-          const xres = c.xres.get(id);
-          const resH = (xres && (xres.statusCode == null || xres.statusCode === r.res?.status) && xres.headers) || r.res?.headers;
+          // The wire's headers, when Chrome sent them, are the whole set. The
+          // last hop's only when there is one of them for each hop: Chrome
+          // sends them apart, in no fixed order with the hops (review).
+          const xq = c.xreq.get(id), xs = c.xres.get(id);
+          const reqH = (xq?.n === r.hops && xq.headers) || r.req?.headers;
+          const resH = (xs?.n === r.hops - 1 + (r.res ? 1 : 0) && xs.headers) || r.res?.headers;
           const sent = publicOnly ? null : sentText(r.req);
           return {
           startedDateTime: r.wall != null ? new Date(r.wall * 1000).toISOString() : new Date(r.t).toISOString(),
@@ -4927,7 +4937,6 @@ function pageErrorTap(drain) {
     // ownKeys trap runs); an array is read by index, as far as the text goes.
     const fmt = (a) => {
       if (typeof a === 'string') return a;
-      if (a instanceof Error) return String(a);
       let out = '';
       const seen = [];
       const walk = (v) => {
@@ -4955,6 +4964,8 @@ function pageErrorTap(drain) {
         seen.pop();
       };
       try {
+        // In the try: a Proxy's getPrototypeOf, an Error's own toString, run page code (review).
+        if (a instanceof Error) return String(a);
         walk(a);
       } catch {
         return '(' + typeof a + ')';
@@ -4974,20 +4985,22 @@ function pageErrorTap(drain) {
       if (s.ring.length > 20) s.ring.shift();
       keep(l);
     };
+    // Never in the page's way: whatever the record does (a page that replaced
+    // __bridgeErrs.all), the page's own line still prints (review).
     for (const k of ['warn', 'info', 'log']) {
       const was = console[k];
       console[k] = function (...a) {
-        keep(line(k, a));
+        try { keep(line(k, a)); } catch {}
         return was.apply(this, a);
       };
     }
     const orig = console.error;
     console.error = function (...a) {
-      push('error', a);
+      try { push('error', a); } catch {}
       return orig.apply(this, a);
     };
-    addEventListener('error', (e) => e.message && push('pageerror', [e.message]));
-    addEventListener('unhandledrejection', (e) => push('unhandledrejection', [e.reason instanceof Error ? String(e.reason) : fmt(e.reason)]));
+    addEventListener('error', (e) => { try { if (e.message) push('pageerror', [e.message]); } catch {} });
+    addEventListener('unhandledrejection', (e) => { try { push('unhandledrejection', [e.reason]); } catch {} });
     return null;
   }
   if (!drain) return null;
@@ -5906,7 +5919,8 @@ async function inFront(tab, msg, or, fn) {
 }
 
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
-  const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
+  // Its reads before a dispatch: held behind a question, nothing was sent (notActed).
+  const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s), notActed);
   // Right before each dispatch, so a frame that arrived while aiming counts (cloud links only).
   const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT).catch((e) => {
     throw Object.assign(e, { unsent: e.message.slice(0, -FRAME_UNDER_INPUT.length).trim() });
@@ -5938,7 +5952,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
     try {
       if ((msg.type === 'click' || msg.type === 'hover') && msg.at) {
         const [x, y] = msg.at;
-        const what = await runEval(tab.id, pointAtSrc(x, y, 'look'));
+        const what = await runEval(tab.id, pointAtSrc(x, y, 'look')).catch(notActed);
         suppression = await removeBannerForCapture(tab.id);
         await noFrame();
         beforeDispatch();
@@ -5984,7 +5998,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
         await cdpDrag(tab.id, p1.cx, p1.cy, p2.cx, p2.cy);
         res = `dragged ${msg.from} onto ${msg.to} (trusted)`;
       } else if (msg.type === 'press') {
-        const what = await runEval(tab.id, trustedFocusSrc(msg.target, msg.key));
+        const what = await runEval(tab.id, trustedFocusSrc(msg.target, msg.key)).catch(notActed);
         await noFrame();
         beforeDispatch();
         await cdpKeyEvent(tab.id, msg.key);
@@ -5998,7 +6012,7 @@ async function trustedInput(tab, msg, beforeDispatch = () => {}) {
           throw new Error('another type is still running on this page (its reply was likely lost to a timeout) — readback with eval, wait for it to finish, then type only the remainder');
         await runEval(tab.id, 'window.__bridgeTyping = true').catch(() => {});
         typing = true;
-        const what = await runEval(tab.id, trustedFocusSrc(msg.target));
+        const what = await runEval(tab.id, trustedFocusSrc(msg.target)).catch(notActed);
         const delay = Math.min(25, 15000 / (msg.value.length || 1));
         // A line break is the Enter key (P61; Puppeteer and Playwright type it
         // the same way). Sent as a character it has no key and Chrome inserts
@@ -6578,11 +6592,15 @@ async function injectMain(tabId, func, args, patient) {
 // script until someone answers it: every command that runs one waited out the
 // server's 70 s and failed (found by hand: snap behind an alert a timer
 // opened). The normal path costs one timer. A script that has not answered
-// within QUESTION_LOOK_MS is looked into: a question a debugger session saw
-// open is named at once; otherwise a tiny script in the extension's own world
-// tells a page that is only slow (an await: it runs it) from one that runs
-// none, which is answered after two such looks. No debugger here: dialog
-// attaches its own, and says when Chrome lets it answer only through nav.
+// within QUESTION_LOOK_MS is looked into: a page still loading is waited for
+// as before (a command's script runs once the page is parsed); otherwise a tiny
+// script in the extension's own world, run at once (injectImmediately: not at
+// the page's document_idle, which a loading page read as "runs no script" and
+// sent the agent to nav away from a POST in flight: review), tells a page that
+// is only slow (an await: it runs it) from one that runs none. A question a
+// debugger session saw open is named at the first such look; one it did not
+// see, after two. No debugger here: dialog attaches its own, and says when
+// Chrome lets it answer only through nav.
 // The command's own script stays queued in the page and runs once it is free.
 const QUESTION_LOOK_MS = 3000;
 async function notBehindQuestion(tabId, run) {
@@ -6594,24 +6612,40 @@ async function notBehindQuestion(tabId, run) {
     const r = await Promise.race([run, new Promise((done) => (t = setTimeout(done, QUESTION_LOOK_MS, LOOK)))]);
     clearTimeout(t);
     if (r !== LOOK) return r;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    const alive = tab?.status === 'loading' || !!tab?.pendingUrl || (await Promise.race([chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func: () => true }).then(() => true, () => true), new Promise((done) => setTimeout(done, 1000, false))]));
+    if (alive) {
+      blocked = 0;
+      continue;
+    }
     // Known only while a session is on the tab: it hears the question close too.
     const seen = (cdpRefs.get(tabId) || 0) > 0 && dialogShowing.get(tabId);
-    if (!seen) {
-      const alive = await Promise.race([chrome.scripting.executeScript({ target: { tabId }, func: () => true }).then(() => true, () => true), new Promise((done) => setTimeout(done, 1000, false))]);
-      if (alive) {
-        blocked = 0;
-        continue;
-      }
-      if (++blocked < 2) continue;
-    }
-    const e = new Error(seen
-      ? `the page shows a pop-up question ${quoteQ(seen.message)} (${seen.type}) and runs no script until it is answered, so this command has not finished (it runs once the question is answered) — ${DIALOG_NEXT(seen.type)}`
-      : `the page has run no script for ${Math.round((Date.now() - t0) / 1000)} s, so this command has not finished: most likely the page shows a pop-up question (alert, confirm, prompt) — ${DIALOG_NEXT()}, and this command then runs — or a script is busy there (the page's own, or this command's): wait, or reload the page: nav <match> <its url>`);
+    if (!seen && ++blocked < 2) continue;
+    const e = new Error();
+    e.held = { seen, s: Math.round((Date.now() - t0) / 1000) };
+    e.message = heldSays(e.held, true);
     // What a step that made the page ask says beside its answer (watchedRun).
     e.question = seen ? `the page asked ${quoteQ(seen.message)} (${seen.type})` : 'the page opened what looks like a pop-up question (it has run no script since the step)';
     throw e;
   }
 }
+// acted: the held script is the command's own work (an action, an eval, a
+// read): it still runs once the page is free. Not: a read an action makes
+// before it acts (the --diff baseline, --trusted's aim), so the action itself
+// was never sent and "it then runs" was false (review).
+function heldSays({ seen, s }, acted) {
+  const runs = acted ? 'so this command has not finished: it runs once the page is free (snap <match> before running it again)' : 'so this command stopped before it acted: nothing was done (run it again once the page is free)';
+  return seen
+    ? `the page shows a pop-up question ${quoteQ(seen.message)} (${seen.type}) and runs no script until it is answered, ${runs} — ${DIALOG_NEXT(seen.type)}`
+    : `the page has run no script for ${s} s, ${runs}. Most likely the page shows a pop-up question (alert, confirm, prompt) — ${DIALOG_NEXT()} — or a script is busy there (the page's own, or this command's): wait, or reload the page: nav <match> <its url>`;
+}
+const notActed = (e) => {
+  if (e?.held) {
+    e.message = heldSays(e.held, false);
+    e.notActed = true;
+  }
+  throw e;
+};
 
 // --- snap --text ---------------------------------------------------------------
 // The page's visible text, for what the tree leaves out (paragraphs, messages,
@@ -6889,7 +6923,7 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
       await waitForLoad(tabId, 8000, true);
       const offLimits = await offLimitsLanding(tabId);
       if (offLimits) return `succeeded · ${acted()} — navigated to ${offLimits}`;
-      const wall = await runEval(tabId, WALL_SRC).catch(() => ({}));
+      const wall = await runEval(tabId, WALL_SRC).catch((e) => { if (e?.held) throw e; return {}; });
       // A pushState route or a #hash link changes the address and keeps the
       // document, with the badge frame it had: only a new document's walls
       // are all new.
@@ -6969,6 +7003,9 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
   } catch (e) {
     // The action worked; only the observation failed. Don't turn a success
     // into an error — but never claim the verdict either.
+    // A question holds the page after the step: the step ran, and its read
+    // waits (it said "has not finished", cut at 120 characters: review).
+    if (e?.held) return `uncertain · ${actionResult.replace(NO_EFFECT, '')} — ${e.question} and waits for an answer, so what the step did can't be read yet — ${DIALOG_NEXT(e.held.seen?.type)}, then snap <match>`;
     return 'uncertain · ' + actionResult + ' — observation unavailable: ' + String(e).slice(0, 120) + ' — re-snap; refs expired on navigation';
   }
 }
@@ -6985,15 +7022,15 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0) {
 // functions are wrapped for the action's time only, and put back after it
 // (a page that replaced one meanwhile keeps its own). A function, run through
 // injectMain: a strict CSP can't refuse it, so no debugger.
-// on: install, null. off: read and put back, { dialogs, copy, reqs, pending,
-// changed } — changed: the page's nodes moved after the action's own check.
+// on: install, null. off: read and put back, { dialogs, copy, reqs, late,
+// pending, changed } — changed: the page's nodes moved after the action's own check.
 // settle: ms to wait for the requests to answer and the page to change.
 // W: a name the worker makes for each step, kept off the page's own property
 // lists: a page that set __bridgeWatch before the step made the install a
 // no-op and chose what the read said, a new tab's address included (review).
 function actionWatch(on, settle, W) {
   if (on) {
-    const w = { dialogs: [], copy: [], reqs: 0, pending: 0, muts: 0, undo: [] };
+    const w = { dialogs: [], copy: [], reqs: 0, late: 0, pending: 0, muts: 0, undo: [] };
     Object.defineProperty(window, W, { value: w, configurable: true, enumerable: false });
     const wrap = (obj, key, make) => {
       if (!obj || typeof obj[key] !== 'function') return;
@@ -7011,6 +7048,10 @@ function actionWatch(on, settle, W) {
     // event (a handler's own fetch starts in it or right after): a page's
     // polling, telemetry and beacons in those seconds turned a dead control's
     // "retry with --trusted" into "don't run this step again" (review L11).
+    // late: one in the 1.5 s after it, counted apart. A hidden tab runs timers
+    // at most once a second, so a handler's setTimeout, debounce, lazy import()
+    // or IndexedDB read sends its request late there, and the rule alone told a
+    // control that worked to retry (review).
     // ponytail: a page-wide click listener's own fetch still counts.
     let at = -Infinity;
     const mark = () => { at = performance.now(); };
@@ -7018,7 +7059,13 @@ function actionWatch(on, settle, W) {
       addEventListener(t, mark, true);
       w.undo.push(() => removeEventListener(t, mark, true));
     }
-    const sent = (p) => { if (performance.now() - at > 100) return; w.reqs++; w.pending++; Promise.resolve(p).catch(() => {}).finally(() => { w.pending--; }); };
+    const sent = (p) => {
+      const ms = performance.now() - at;
+      if (ms > 100) return void (ms <= 1500 && w.late++);
+      w.reqs++;
+      w.pending++;
+      Promise.resolve(p).catch(() => {}).finally(() => { w.pending--; });
+    };
     wrap(window, 'fetch', (was) => function (...a) { const p = was.apply(this, a); sent(p); return p; });
     if (window.XMLHttpRequest) wrap(XMLHttpRequest.prototype, 'send', (was) => function (...a) { sent(new Promise((r) => this.addEventListener('loadend', r, { once: true }))); return was.apply(this, a); });
     if (navigator.clipboard) for (const k of ['writeText', 'write']) wrap(navigator.clipboard, k, (was) => function (...a) { const p = was.apply(this, a); p.then(() => w.copy.push('ok'), (e) => w.copy.push(e?.name || 'refused')); return p; });
@@ -7048,7 +7095,7 @@ function actionWatch(on, settle, W) {
     clearTimeout(w.stop);
     for (const u of w.undo) u();
     delete window[W];
-    return { dialogs: w.dialogs, copy: w.copy, reqs: w.reqs, pending: w.pending, changed: w.muts > muts0, newTab: w.newTab || null };
+    return { dialogs: w.dialogs, copy: w.copy, reqs: w.reqs, late: w.late, pending: w.pending, changed: w.muts > muts0, newTab: w.newTab || null };
   };
   if (!settle || !w.reqs) return out();
   return new Promise((r) => {
@@ -7058,14 +7105,16 @@ function actionWatch(on, settle, W) {
   });
 }
 const bounded = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(undefined), ms))]);
-const NO_EFFECT = / — no observable page effect: the app may ignore synthetic \w+ — retry with --trusted/;
+const NO_EFFECT = / — no observable page effect: the app may ignore synthetic (\w+) — retry with --trusted/;
 async function watched(tabId, msg, run) {
   const key = '__bridgeWatch' + crypto.randomUUID().replace(/-/g, '');
   const on = await bounded(injectMain(tabId, actionWatch, [true, 0, key]).then(() => true, () => false), 300);
   // A kept answer (dialog before the step) is for this step's question only:
   // after it, a question on another page or a later step must not be answered
   // by it (review: a missed click left "accept" for any question for 60 s).
-  const ahead = dialogAhead.get(tabId);
+  // One still being set up is not this step's (its dialog call has not
+  // answered): ended by the step, it was lost and its attach never let go (review).
+  const ahead = dialogAhead.get(tabId)?.setting ? null : dialogAhead.get(tabId);
   if (ahead) ahead.step = true; // used up during the step, it still ends with it (below)
   // Tabs this step opens: the tab that was in front of the window stays in front (backlog 11).
   const opens = msg.type === 'click' || msg.type === 'press';
@@ -7103,7 +7152,7 @@ async function watched(tabId, msg, run) {
 async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   // A question no session saw open: the page's own scripts stopped after the
   // step began (on: it ran the watch's install just before), so it is the step's.
-  let result = await raceDialog(tabId, on ? run().catch((e) => { if (e?.question) return { waitingDialog: e.question }; throw e; }) : run());
+  let result = await raceDialog(tabId, on ? run().catch((e) => { if (e?.question && !e.notActed) return { waitingDialog: e.question }; throw e; }) : run());
   if (result?.waitingDialog) {
     // The page waits for an answer: no script runs in it until then.
     (msg._notes ||= []).push(`${result.waitingDialog} and waits for an answer, so the step may not be finished — ${DIALOG_NEXT(dialogShowing.get(tabId)?.type)}`);
@@ -7155,6 +7204,9 @@ async function watchedRun(tabId, msg, run, on, created, front, key, step) {
   if (noEffect && seen.reqs) {
     const pending = seen.pending ? `, ${seen.pending} still waiting for an answer` : '';
     result = result.replace(NO_EFFECT, seen.changed ? ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending}, and then changed` : ` — the page sent ${seen.reqs} request${seen.reqs === 1 ? '' : 's'}${pending} and has not changed yet: wait for its result (wait <match> --text "…"), and don't run this step again`);
+  } else if (noEffect && seen.late) {
+    // Its own or the page's: never "retry" alone, which sends a working control's request twice.
+    result = result.replace(NO_EFFECT, (_, what) => ` — the page sent ${seen.late} request${seen.late === 1 ? '' : 's'} in the second after the step (the step's own, or the page's polling): read the page before running this step again — if nothing came of it, the app may ignore synthetic ${what} (--trusted)`);
   }
   return result;
 }
@@ -7237,9 +7289,10 @@ async function actAndVerify(tabId, msg, run0) {
   return await withSnap(tabId, async () => {
     check();
     const url0 = (await chrome.tabs.get(tabId)).url;
-    const doc0 = await docId(tabId); // tells a same-URL commit from a dropped navigation
-    const wall0 = await runEval(tabId, WALL_SRC).catch(() => ({})); // the walls already there: only one the action brings decides its verdict (observeDiff)
-    await runEval(tabId, SNAP_SRC(null, false, false)); // pre-action baseline, read last: what the page does by itself after it shows as the action's diff
+    // Bounded: a page held by a question answers no script, this one included (the read below then says so).
+    const doc0 = await bounded(docId(tabId), QUESTION_LOOK_MS); // tells a same-URL commit from a dropped navigation
+    const wall0 = await runEval(tabId, WALL_SRC).catch((e) => (e?.held ? notActed(e) : {})); // the walls already there: only one the action brings decides its verdict (observeDiff)
+    await runEval(tabId, SNAP_SRC(null, false, false)).catch(notActed); // pre-action baseline, read last: what the page does by itself after it shows as the action's diff
     check();
     const result = await run(check);
     if (msg._dialogWaits) return result;
@@ -8207,9 +8260,11 @@ async function cmdDialog(tab, msg) {
       dialogShowing.delete(tab.id);
       // "No dialog is showing" + a BLOCKED renderer = a native dialog CDP
       // can't touch. Distinguish it from the honest no-dialog case with a
-      // short probe: a blocked renderer can't run any script.
+      // short probe: a blocked renderer can't run any script. Run at once: at
+      // the page's document_idle, a page still loading read as a question
+      // showing, and nav dropped a form it was sending (review).
       const alive = await Promise.race([
-        chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => true }).then((r) => !!r?.[0]?.result?.value, () => false),
+        chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, func: () => true }).then((r) => !!r?.[0]?.result?.value, () => false),
         new Promise((r) => setTimeout(() => r(null), 1500)),
       ]);
       if (alive === null)
@@ -8231,7 +8286,7 @@ async function dialogAheadFor(tab, msg) {
     // In the map before the first await: a second dialog at the same moment
     // joins this one. Set after the attach, it attached again and replaced it:
     // the first answer was lost and one debugger share never let go (review L1).
-    ahead = { answers: [], timer: null, focus: false };
+    ahead = { answers: [], timer: null, focus: false, setting: true }; // setting: no step takes it before its answer is in (watched)
     dialogAhead.set(tab.id, ahead);
     ahead.ready = (async () => {
       try {
@@ -8253,6 +8308,9 @@ async function dialogAheadFor(tab, msg) {
     })();
   }
   await ahead.ready;
+  ahead.setting = false;
+  // Dropped while it was set up (the session ended, the tab closed): "kept" would be false.
+  if (dialogAhead.get(tab.id) !== ahead) throw new Error(`this answer was not kept: the debugger session on tab ${tab.id} ended while it was set up — run dialog again`);
   clearTimeout(ahead.timer);
   // Its own entry only: one an external detach or a closed tab dropped left its
   // timer running, and it ended the next answer given within the minute (review L2).
@@ -8333,7 +8391,7 @@ async function cmdUpload(tab, msg) {
           await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.setInterceptFileChooserDialog', { enabled: true });
           let chooserTimer;
           try {
-            const look = (again) => runEval(tab.id, trustedPointSrc(msg.target, true, false, again)).then((s) => JSON.parse(s));
+            const look = (again) => runEval(tab.id, trustedPointSrc(msg.target, true, false, again)).then((s) => JSON.parse(s), notActed);
             let point = await look();
             if (!point.inBanner) suppression = await removeBannerForCapture(tab.id);
             point = await aimedStill(point, look); // throws when the page keeps moving

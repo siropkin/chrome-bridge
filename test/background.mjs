@@ -555,7 +555,7 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], 
   const bodies = [];
   const sent = [];
   const context = vm.createContext({
-    URL, setTimeout, emulatedNet: new Map(), atob, TextDecoder,
+    URL, setTimeout, emulatedNet: new Map(), atob, TextDecoder, TextEncoder,
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
       debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return postData[params.requestId] || { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
@@ -570,8 +570,8 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], 
     listener({ tabId: 7 }, 'Network.loadingFinished', { requestId: id, encodedDataLength: 10 });
   };
   // Starts a capture, lets it attach, plays the requests, returns its result.
-  const capture = async (publicOnly, play, bodyFilter = '/') => {
-    const run = context.captureNetwork(7, 60, undefined, bodyFilter, true, false, publicOnly);
+  const capture = async (publicOnly, play, bodyFilter = '/', ws = false) => {
+    const run = context.captureNetwork(7, 60, undefined, bodyFilter, true, ws, publicOnly);
     await new Promise((r) => setTimeout(r, 10));
     play(request, (method, params) => listener({ tabId: 7 }, method, params));
     return run;
@@ -764,6 +764,7 @@ function actionQueue({ baseline = async () => {} } = {}) {
     chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) } },
     runEval: baseline, SNAP_SRC: () => '', WALL_SRC: '', observeDiff: async (_tabId, result) => result,
     watched: (_tabId, _msg, run) => run(),
+    bounded: (p) => p, notActed: (e) => { throw e; }, QUESTION_LOOK_MS: 3000,
   });
   vm.runInContext(queueSource, context);
   return context;
@@ -823,13 +824,27 @@ test('queued action checks again after baseline and never retroactively cancels 
 function verdictOf({ before, after, diff = '+ button "Saved"', acted = 'clicked #go', url = 'https://example.test/', newDoc = false }) {
   const context = vm.createContext({
     chrome: { tabs: { get: async () => ({ url }) } },
-    runEval: async (_tabId, src) => (src === 'WALL' ? after : src === 'SNAP' ? diff : null),
+    runEval: async (_tabId, src) => { if (src === 'WALL' && after instanceof Error) throw after; return src === 'WALL' ? after : src === 'SNAP' ? diff : null; },
     WALL_SRC: 'WALL', SNAP_SRC: () => 'SNAP', SETTLE_SRC: 'SETTLE', HAND_OFF_BOT: 'hand off', HAND_OFF_LOGIN: 'hand off',
     waitForLoad: async () => {}, offLimitsLanding: async () => null, docId: async () => (newDoc ? 'doc2' : 'doc'),
     setTimeout,
   });
-  vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')), context);
+  vm.runInContext(source.slice(source.indexOf('async function observeDiff('), source.indexOf('// --diff sequences (baseline snap')) + sourceLine('const NO_EFFECT = ') + sourceLine('const DIALOG_NEXT = '), context);
   return context.observeDiff(7, acted, 'https://example.test/', 'doc', before);
+}
+const sourceLine = (start) => '\n' + source.slice(source.indexOf(start), source.indexOf('\n', source.indexOf(start)));
+// A page script held behind the page's own question, as notBehindQuestion throws it, and notActed, from the worker.
+function heldWorker() {
+  const context = vm.createContext({});
+  vm.runInContext(source.slice(source.indexOf('function heldSays('), source.indexOf('// --- snap --text')) + sourceLine('const quoteQ = ') + sourceLine('const DIALOG_NEXT = '), context);
+  const held = (seen = { type: 'confirm', message: 'Sure?' }) => {
+    const e = new Error();
+    e.held = { seen, s: 8 };
+    e.message = context.heldSays(e.held, true);
+    e.question = seen ? `the page asked "${seen.message}" (${seen.type})` : 'the page opened what looks like a pop-up question (it has run no script since the step)';
+    return e;
+  };
+  return { held, notActed: vm.runInContext('notActed', context) };
 }
 const CAPTCHA_NOTE = 'the page embeds reCAPTCHA, as it did before this step: if a challenge stands in the way, wait <match> --human';
 const BLOCK_NOTE = "the page's text names a rate limit or a block, as it did before this step: if this step was refused too, repeating it will not help";
@@ -879,6 +894,14 @@ test('an address that changed inside the same document keeps its old walls old; 
   assert.equal(await verdictOf({ before: limit, after: limit, url, newDoc: true }), 'blocked · clicked #go — rate limit / bot wall');
 });
 
+test('a step whose page then holds a question says the step ran and its result waits for an answer — not "observation unavailable: … has not finished" cut at 120 characters (review)', async () => {
+  const { held } = heldWorker();
+  const WAITS = 'uncertain · clicked #go — the page asked "Sure?" (confirm) and waits for an answer, so what the step did can\'t be read yet — answer it: dialog <match> accept or dialog <match> dismiss, then snap <match>';
+  assert.equal(await verdictOf({ acted: 'clicked #go — no observable page effect: the app may ignore synthetic clicks — retry with --trusted', before: {}, after: held() }), WAITS, 'the page asked: the click did something, no "retry"');
+  assert.equal(await verdictOf({ before: {}, after: held(), url: 'https://example.test/next', newDoc: true }), WAITS, 'the new page asks as it loads: said at once, not after a second held read');
+  assert.match(await verdictOf({ before: {}, after: new Error('boom') }), /^uncertain · clicked #go — observation unavailable: Error: boom — re-snap/, 'any other failure: as before');
+});
+
 test('a --diff action reads the walls before it acts, and hands them to the verdict', async () => {
   const order = [];
   const context = vm.createContext({
@@ -888,11 +911,30 @@ test('a --diff action reads the walls before it acts, and hands them to the verd
     SNAP_SRC: () => 'SNAP', WALL_SRC: 'WALL',
     observeDiff: async (...args) => args,
     watched: (_tabId, _msg, run) => run(),
+    bounded: (p) => p, notActed: (e) => { throw e; }, QUESTION_LOOK_MS: 3000,
   });
   vm.runInContext(queueSource, context);
   const args = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { order.push('act'); return 'clicked'; });
   assert.deepEqual(order, ['WALL', 'SNAP', 'act'], 'the baseline is read last: what the page does by itself after it shows as the action\'s diff');
   assert.deepEqual(JSON.parse(JSON.stringify(args)), [7, 'clicked', 'https://example.test/', null, { captcha: 'reCAPTCHA' }]); // null: the stub chrome has no scripting to read a document id with
+});
+
+test('a --diff action whose page holds a question before it acts says nothing was done, never that it then runs, and does not wait 70 s on the document id (review)', async () => {
+  const { held, notActed } = heldWorker();
+  for (const at of ['WALL', 'SNAP']) {
+    let acted = false;
+    const context = vm.createContext({
+      ownershipSeq: new Map(), tabOwner: new Map(), drivenTabs: new Set([7]), humanReclaimed: new Map(),
+      chrome: { tabs: { get: async () => ({ url: 'https://example.test/' }) }, scripting: { executeScript: () => new Promise(() => {}) } }, // a held page answers no script
+      runEval: async (_tabId, src) => { if (src === at) throw held(); return src === 'WALL' ? {} : ''; },
+      SNAP_SRC: () => 'SNAP', WALL_SRC: 'WALL', observeDiff: async () => 'observed', watched: (_tabId, _msg, run) => run(),
+      notActed, setTimeout, QUESTION_LOOK_MS: 20,
+    });
+    vm.runInContext(queueSource + sourceLine('const bounded = '), context);
+    const e = await context.actAndVerify(7, { diff: true, deadlineAt: Date.now() + 285_000 }, async () => { acted = true; return 'clicked'; }).catch((x) => x);
+    assert.equal(e.message, 'the page shows a pop-up question "Sure?" (confirm) and runs no script until it is answered, so this command stopped before it acted: nothing was done (run it again once the page is free) — answer it: dialog <match> accept or dialog <match> dismiss', at);
+    assert.equal(acted, false);
+  }
 });
 
 const rightSource = source.slice(source.indexOf('const rightTook ='), source.indexOf('async function cdpMouseClick(')); // rightTook, rightClickGuarded
@@ -1590,6 +1632,21 @@ for (const action of cdpActions) {
   });
 }
 
+test('a trusted step whose aim is held behind the page\'s question says nothing was done and sends nothing (review: it said the command then runs, and a step said "clicked")', async () => {
+  const { held, notActed } = heldWorker();
+  for (const action of cdpActions.filter((a) => a !== 'upload')) {
+    const harness = cdpActionHarness({ pause: 'never' });
+    const { runEval } = harness.context;
+    harness.context.notActed = notActed;
+    harness.context.runEval = async (tabId, payload) => { if (/^(point|focus):/.test(payload)) throw held(false); return runEval(tabId, payload); };
+    const e = await runCdpAction(harness.context, cdpActionMessage(action, false)).catch((x) => x);
+    assert.match(e.message, /^the page has run no script for 8 s, so this command stopped before it acted: nothing was done \(run it again once the page is free\)\. Most likely the page shows a pop-up question/, action);
+    assert.equal(e.notActed, true, action);
+    assert.deepEqual(harness.mutations(), [], action);
+    assertCdpCleanup(harness);
+  }
+});
+
 for (const action of cdpActions) {
   for (const reason of ['remarked', 'expired']) {
     test(`${action} --diff refuses ${reason} work after the blocked CDP queue`, async () => {
@@ -1854,7 +1911,7 @@ function pillHarness({ pause, gone = false } = {}) {
     navSeq: new Map(), ownershipSeq: new Map(), drivenTabs: new Set([7]),
     tabActivity: new Map([[7, ['old-origin secret']]]), pillBusy: new Map([[7, 'old note']]),
     shotBaselines: new Map(), bannerSuppressed: new Set(), cdpRefs: new Map(), dbgSince: new Map(),
-    tabStatus: new Map(), pillInject, injectBanner,
+    tabStatus: new Map(), pillInject, injectBanner, dialogShowing: new Map(),
     persist() {}, stopTick() {},
     chrome: {
       tabs: { onUpdated: { addListener: (handler) => { onUpdated = handler; } } },
@@ -1890,9 +1947,11 @@ test('navigation clears history and queued or pending pill writes cannot reach a
   const first = context.pillWrite(7, ['old note', ['old-origin secret']]);
   await entered.promise;
   const following = context.pillWrite(7, ['queued old note', ['old-origin secret']]);
+  context.dialogShowing.set(7, { type: 'alert', message: 'Hi' });
   navigate();
   assert.equal(context.tabActivity.has(7), false);
   assert.equal(context.pillBusy.has(7), false);
+  assert.equal(context.dialogShowing.has(7), false, 'a navigation drops the page\'s question (review: a stale one ended later commands at 3 s)');
   gate.resolve();
   await Promise.all([first, following]);
   assert.equal(writes.length, 0);
@@ -2181,6 +2240,19 @@ test('the console tap writes a logged object as about 300 characters at most, wi
   assert.ok(big.length <= 300 && big.startsWith('log [0,1,2,'), big);
   assert.ok(reads < 200, `a 100,000-item array is read only as far as the text goes (${reads} reads)`);
   assert.ok(date.startsWith('info "1970-01-01T00:00:00.000Z" xxx') && date.length === 300, 'a date as JSON gave it, and the line still ends at 300');
+});
+
+test('the console tap never throws into the page: an object whose prototype trap or toString throws is named by its kind, and a record the page broke still lets its own line print (review)', () => {
+  const printed = [];
+  const page = vm.createContext({ console: { error: (...a) => printed.push(['error', ...a]), warn() {}, info() {}, log: (...a) => printed.push(['log', ...a]) }, addEventListener: () => {} });
+  page.window = page;
+  vm.runInContext(errorTapSource, page);
+  page.pageErrorTap(false);
+  vm.runInContext('globalThis.trap = new Proxy({}, { getPrototypeOf() { throw new Error("trap"); } }); globalThis.bad = Object.assign(new Error("x"), { toString() { throw new Error("toString"); } }); console.log("a", trap); console.error(bad)', page);
+  assert.deepEqual([...vm.runInContext('__bridgeErrs.all', page)], ['log a (object)', 'error (object)']);
+  assert.equal(printed.length, 2, 'the page\'s own lines printed');
+  vm.runInContext('__bridgeErrs.all = null; __bridgeErrs.ring = null; console.log("still"); console.error("still")', page);
+  assert.deepEqual(printed.slice(2).map((p) => p.join(' ')), ['log still', 'error still']);
 });
 
 const waitJsSrc = vm.runInNewContext(source.slice(source.indexOf('const waitJsSrc ='), source.indexOf('// Post-action settle')) + '; waitJsSrc');
@@ -5251,6 +5323,15 @@ test('dialog: every attach switches Page events on (bounded), so a question that
   assert.match(attach, /await chrome\.debugger\.attach\(\{ tabId \}, '1\.3'\);[\s\S]*?Promise\.race\(\[chrome\.debugger\.sendCommand\(\{ tabId \}, 'Page\.enable'\)\.catch\(\(\) => \{\}\), new Promise\(\(r\) => setTimeout\(r, 500\)\)\]\)/);
 });
 
+test('dialog: a question a session saw is forgotten when the last share of that session lets go, as nothing then hears it close (review: a stale one ended later commands at 3 s with no look)', async () => {
+  const context = vm.createContext({ cdpRefs: new Map([[7, 2]]), dialogShowing: new Map([[7, { type: 'alert', message: 'Hi' }]]), logLine() {}, chrome: { debugger: { detach: async () => {} }, tabs: { get: async () => ({}) } } });
+  vm.runInContext(source.slice(source.indexOf('async function detachDbg('), source.indexOf('// A worker that died mid-command')), context);
+  await context.detachDbg(7);
+  assert.equal(context.dialogShowing.has(7), true, 'a share is left: the session still hears it close');
+  await context.detachDbg(7);
+  assert.equal(context.dialogShowing.has(7), false);
+});
+
 function dialogWorker(extra = {}) {
   let onEvent;
   const sent = [];
@@ -5292,6 +5373,22 @@ test('dialog: two answers given ahead at the same moment share one session, and 
   const failed = dialogWorker({ attachDbg: async () => { throw new Error('another debugger holds tab 7'); }, runEval: async () => 'visible' });
   await assert.rejects(failed.context.dialogAheadFor({ id: 7 }, { accept: true }), /another debugger/);
   assert.equal(failed.context.dialogAhead.has(7), false, 'a failed attach leaves no answer behind');
+});
+
+test('dialog: a step that starts while an answer given ahead is still being set up leaves it alone, and an answer dropped during its setup is not said to be kept (review: the step ended it, the answer was lost and its attach never let go)', async () => {
+  let attach;
+  const { context } = dialogWorker({ attachDbg: () => new Promise((r) => (attach = r)), runEval: async () => 'visible' });
+  const kept = context.dialogAheadFor({ id: 7 }, { accept: true });
+  const step = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  step.context.dialogAhead = context.dialogAhead;
+  await step.context.watched(7, { type: 'click', target: '#x' }, async () => 'clicked #x');
+  assert.deepEqual([step.events.filter(([e]) => e === 'endAhead').length, context.dialogAhead.get(7).step], [0, undefined], 'not the step\'s');
+  attach();
+  assert.match(await kept, /is kept for the next one/);
+  assert.equal(context.dialogAhead.get(7).setting, false);
+  await context.endDialogAhead(7);
+  const dropped = dialogWorker({ attachDbg: async () => {}, runEval: async () => { dropped.context.dialogAhead.delete(7); return 'visible'; } }); // what onDetach does
+  await assert.rejects(dropped.context.dialogAheadFor({ id: 7 }, { accept: true }), /^Error: this answer was not kept: the debugger session on tab 7 ended while it was set up — run dialog again$/);
 });
 
 test('dialog: the minute of a kept answer ends that answer only — one an external detach dropped leaves no timer that ends the next one early (review L2)', async () => {
@@ -5343,18 +5440,18 @@ test('dialog: a question with no answer given ahead ends a step that waits on it
 
 test('a page script behind the page\'s own question box answers within seconds and names it, with dialog as the way out; a page that is only slow is waited for, and a patient read never looks (found by hand: snap behind an alert a timer opened waited 70 s and failed)', async () => {
   const line = (start) => source.slice(source.indexOf(start), source.indexOf('\n', source.indexOf(start)));
-  const harness = ({ session = false, alive = false } = {}) => {
+  const harness = ({ session = false, alive = false, tab = { url: 'https://x.test/', status: 'complete' } } = {}) => {
     const probes = [];
     const context = vm.createContext({
       setTimeout: (fn, ms, ...a) => setTimeout(fn, ms / 100, ...a), clearTimeout, // 3 s looks take 30 ms here
       cdpRefs: new Map(session ? [[7, 1]] : []), dialogShowing: new Map([[7, { type: 'confirm', message: 'Leave this page?' }]]),
       chrome: {
         scripting: { executeScript: (inj) => {
-          if (inj.world === 'MAIN') return inj.args?.[0] === 'slow' ? new Promise((r) => setTimeout(() => r([{ result: 'done' }]), 120)) : new Promise(() => {});
+          if (inj.world === 'MAIN') return inj.args?.[0] === 'slow' ? new Promise((r) => setTimeout(() => r([{ result: 'done' }]), 200)) : new Promise(() => {});
           probes.push(inj);
           return alive ? Promise.resolve([{ result: true }]) : new Promise(() => {});
         } },
-        tabs: { get: async () => ({ url: 'https://x.test/' }) },
+        tabs: { get: async () => tab },
       },
     });
     vm.runInContext(source.slice(source.indexOf('async function injectMain('), source.indexOf('// --- snap --text')) + '\n' + line('const quoteQ = ') + '\n' + line('const DIALOG_NEXT = '), context);
@@ -5362,16 +5459,26 @@ test('a page script behind the page\'s own question box answers within seconds a
   };
   const blocked = harness();
   const e = await blocked.context.injectMain(7, () => 1, ['snap']).catch((x) => x);
-  assert.match(e.message, /^the page has run no script for \d+ s, so this command has not finished: most likely the page shows a pop-up question \(alert, confirm, prompt\) — answer it: dialog <match> accept or dialog <match> dismiss, and this command then runs — or a script is busy there \(the page's own, or this command's\): wait, or reload the page: nav <match> <its url>$/);
+  assert.match(e.message, /^the page has run no script for \d+ s, so this command has not finished: it runs once the page is free \(snap <match> before running it again\)\. Most likely the page shows a pop-up question \(alert, confirm, prompt\) — answer it: dialog <match> accept or dialog <match> dismiss — or a script is busy there \(the page's own, or this command's\): wait, or reload the page: nav <match> <its url>$/);
   assert.equal(blocked.probes.length, 2, 'two looks that found the page running no script, a question no session saw (its old entry is not trusted without one)');
+  assert.deepEqual(blocked.probes.map((p) => p.injectImmediately), [true, true], 'a look runs at once, not at the page\'s document_idle (review: a page still loading read as one that runs no script)');
   assert.equal(e.question, 'the page opened what looks like a pop-up question (it has run no script since the step)');
   const known = harness({ session: true });
   const k = await known.context.injectMain(7, () => 1, ['snap']).catch((x) => x);
-  assert.equal(k.message, 'the page shows a pop-up question "Leave this page?" (confirm) and runs no script until it is answered, so this command has not finished (it runs once the question is answered) — answer it: dialog <match> accept or dialog <match> dismiss');
-  assert.deepEqual([known.probes.length, k.question], [0, 'the page asked "Leave this page?" (confirm)'], 'a session saw it open: named at the first look');
+  assert.equal(k.message, 'the page shows a pop-up question "Leave this page?" (confirm) and runs no script until it is answered, so this command has not finished: it runs once the page is free (snap <match> before running it again) — answer it: dialog <match> accept or dialog <match> dismiss');
+  assert.deepEqual([known.probes.length, k.question], [1, 'the page asked "Leave this page?" (confirm)'], 'a session saw it open: named at the first look that finds the page running no script');
   const slow = harness({ alive: true });
   assert.equal((await slow.context.injectMain(7, () => 1, ['slow']))[0].result, 'done', 'a script that only waits (an await) is waited for');
   assert.ok(slow.probes.length >= 2);
+  // review: an entry no closing event cleared ended a command at 3 s with no look.
+  const stale = harness({ session: true, alive: true });
+  assert.equal((await stale.context.injectMain(7, () => 1, ['slow']))[0].result, 'done', 'a question a session saw, on a page that runs scripts: waited for');
+  // review: a page still loading runs a command's script once it is parsed; it never reads as held.
+  for (const tab of [{ status: 'loading' }, { status: 'complete', pendingUrl: 'https://x.test/next' }]) {
+    const loading = harness({ tab });
+    assert.equal((await loading.context.injectMain(7, () => 1, ['slow']))[0].result, 'done', JSON.stringify(tab));
+    assert.equal(loading.probes.length, 0);
+  }
   const patient = harness();
   assert.equal(await Promise.race([patient.context.injectMain(7, () => 1, ['snap'], true), new Promise((r) => setTimeout(() => r('still waiting'), 150))]), 'still waiting');
   assert.equal(patient.probes.length, 0);
@@ -5384,6 +5491,10 @@ test('a page script behind the page\'s own question box answers within seconds a
   const before = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
   before.context.injectMain = async (_tabId, _func, args) => { if (args?.[0]) throw new Error('no script'); return [{ result: null }]; };
   await assert.rejects(before.context.watched(7, { type: 'click', target: '#del' }, async () => stuck()), /no script/, 'a page that ran no script before the step: the question was not the step\'s');
+  // review: --trusted's aim held behind a question that opened after the watch went in: the click was never sent, so no "clicked".
+  const aimed = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
+  const { notActed } = heldWorker();
+  await assert.rejects(aimed.context.watched(7, { type: 'click', target: '#del', trusted: true }, async () => notActed(Object.assign(new Error('held'), { question: e.question, held: e.held }))), (x) => x.notActed === true && /stopped before it acted/.test(x.message));
   assert.match(source, /if \(!step\.read\) injectMain\(tabId, actionWatch, \[false, 0, key\], true\)/, 'the last read of a step waits for the page, however long, to take its wrappers down');
 });
 
@@ -5411,7 +5522,7 @@ test('action watch: what a page asked and got, a copy Chrome refused and request
   await page.fetch('/api/save');
   assert.equal(page.document.execCommand('copy'), false);
   const seen = actionWatch(false, 0, 'W1');
-  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, pending: 1, changed: false, newTab: null }, 'a download, a non-web address and a named frame of the page open no tab');
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), { dialogs: [{ type: 'confirm', message: 'Delete item 42?', answer: false, ms: 0 }], copy: ['refused'], reqs: 1, late: 0, pending: 1, changed: false, newTab: null }, 'a download, a non-web address and a named frame of the page open no tab');
   assert.equal(page.confirm, confirm, 'put back after it');
   assert.equal(page.fetch, fetch);
   assert.equal(page.document.execCommand, execCommand);
@@ -5436,7 +5547,12 @@ test('action watch: only a request that starts within about 100 ms of an input e
   page.fetch('/api/save-after-await');
   now = 1300;
   page.fetch('/telemetry'); // a beacon of its own timer
-  assert.equal(actionWatch(false, 0, 'W2').reqs, 2);
+  now = 2400;
+  page.fetch('/api/save-later'); // a handler's setTimeout on a hidden tab, which runs timers once a second
+  now = 2600;
+  page.fetch('/poll'); // past the 1.5 s: the page's
+  const read = actionWatch(false, 0, 'W2');
+  assert.deepEqual([read.reqs, read.late], [2, 2], 'the ones after the first 100 ms are counted apart (review: the rule alone told a working control on a hidden tab to retry)');
 });
 
 function watchedWorker(seen, { hidden = true, said = null, tabs = {} } = {}) {
@@ -5506,6 +5622,9 @@ test('action watch: a click that sent a request is never told to retry (backlog 
   assert.match(await slow.context.watched(7, { type: 'click' }, async () => 'clicked #load' + NO), /^clicked #load — the page sent 1 request and has not changed yet/);
   const none = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
   assert.equal(await none.context.watched(7, { type: 'click' }, async () => 'clicked #x' + NO), 'clicked #x' + NO, 'no request: the warning stands');
+  // Only requests after the first 100 ms (a hidden tab's timers): its own or the page's, so never "retry" alone (review).
+  const late = watchedWorker({ dialogs: [], copy: [], reqs: 0, late: 2, pending: 0, changed: false });
+  assert.equal(await late.context.watched(7, { type: 'press' }, async () => 'pressed Enter on <input> — no observable page effect: the app may ignore synthetic keys — retry with --trusted'), 'pressed Enter on <input> — the page sent 2 requests in the second after the step (the step\'s own, or the page\'s polling): read the page before running this step again — if nothing came of it, the app may ignore synthetic keys (--trusted)');
   const clean = watchedWorker({ dialogs: [], copy: [], reqs: 1, pending: 1, changed: false });
   await clean.context.watched(7, { type: 'click' }, async () => 'clicked #x');
   assert.equal(clean.calls[1][1], 0, 'a click that already shows an effect waits for nothing');
@@ -5690,6 +5809,24 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
 });
 
+test('net --ws for a Cloud AI app shows a frame the page sent by its size only, and says so (review: a graphql-ws connection_init carries a bearer token, and README promised nothing the page sent)', async () => {
+  const init = '{"type":"connection_init","payload":{"Authorization":"Bearer sécret"}}';
+  const play = (_request, send) => {
+    send('Network.webSocketCreated', { requestId: 'w1', url: 'wss://example.com/graphql' });
+    send('Network.webSocketFrameSent', { requestId: 'w1', response: { opcode: 1, payloadData: init } });
+    send('Network.webSocketFrameReceived', { requestId: 'w1', response: { opcode: 1, payloadData: '{"type":"connection_ack"}' } });
+    send('Network.webSocketFrameSent', { requestId: 'w1', response: { opcode: 2, payloadData: 'AAEC' } });
+  };
+  const SAYS = "what the page sent is not shown to Cloud AI apps (it can hold a password); the command line's net shows it";
+  const cloud = (await netHarness().capture(true, play, undefined, true)).lines;
+  assert.doesNotMatch(cloud, /Bearer/);
+  assert.ok(cloud.endsWith(`\n  → (sent, ${Buffer.byteLength(init)} B — not shown to Cloud AI apps)\n  ← {"type":"connection_ack"}\n  → (sent, 3 B — not shown to Cloud AI apps)`), cloud);
+  assert.equal(cloud.split('\n').filter((l) => l === SAYS).length, 1);
+  const local = (await netHarness().capture(false, play, undefined, true)).lines;
+  assert.ok(local.includes('  → ' + init), 'the command line shows it');
+  assert.ok(!local.includes(SAYS));
+});
+
 test('net: a redirect\'s hops share one requestId, and the HAR gives the final answer its own headers, never the 302\'s (review L8: a cached final answer showed the redirect\'s Location and Set-Cookie)', async () => {
   const play = (_request, send) => {
     send('Network.requestWillBeSentExtraInfo', { requestId: 'r1', headers: { cookie: 'hop=1' } });
@@ -5704,11 +5841,21 @@ test('net: a redirect\'s hops share one requestId, and the HAR gives the final a
     send('Network.responseReceivedExtraInfo', { requestId: 'r2', statusCode: 302, headers: { Location: '/b' } });
     send('Network.responseReceived', { requestId: 'r2', response: { status: 200, mimeType: 'application/json', headers: { 'X-Final': '1' } } });
     send('Network.loadingFinished', { requestId: 'r2', encodedDataLength: 10 });
+    // the second hop's wire headers before the hop itself, the answer's after its own notice (review: they were dropped)
+    send('Network.requestWillBeSentExtraInfo', { requestId: 'r3', headers: { cookie: 'hop=1' } });
+    send('Network.requestWillBeSent', { requestId: 'r3', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/c', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+    send('Network.responseReceivedExtraInfo', { requestId: 'r3', statusCode: 302, headers: { Location: '/d' } });
+    send('Network.requestWillBeSentExtraInfo', { requestId: 'r3', headers: { cookie: 'hop=2' } });
+    send('Network.requestWillBeSent', { requestId: 'r3', wallTime: 1, type: 'Fetch', redirectResponse: { status: 302, headers: {} }, request: { url: 'https://example.com/d', method: 'GET', headers: { Accept: '*/*' } }, initiator: { type: 'other' } });
+    send('Network.responseReceived', { requestId: 'r3', response: { status: 200, mimeType: 'application/json', headers: {} } });
+    send('Network.responseReceivedExtraInfo', { requestId: 'r3', statusCode: 200, headers: { 'Set-Cookie': 'final=1' } });
+    send('Network.loadingFinished', { requestId: 'r3', encodedDataLength: 10 });
   };
   const out = await netHarness().capture(false, play, 'nothing');
-  const [doc, api] = JSON.parse(JSON.stringify(out.har.log.entries));
+  const [doc, api, late] = JSON.parse(JSON.stringify(out.har.log.entries));
   assert.deepEqual([doc.request.url, doc.request.headers, doc.response.headers, doc.response.cookies], ['https://example.com/new', [{ name: 'Accept', value: 'text/html' }], [{ name: 'Content-Type', value: 'text/html' }], []]);
   assert.deepEqual(api.response.headers, [{ name: 'X-Final', value: '1' }]);
+  assert.deepEqual([late.request.headers, late.response.cookies], [[{ name: 'cookie', value: 'hop=2' }], [{ name: 'final', value: '1' }]]);
 });
 
 test('net: what a page sent is read as UTF-8, from postDataEntries split mid-character and from a getRequestPostData answer that comes as base64 (review L7: Cyrillic, emoji and accents came out garbled)', async () => {
