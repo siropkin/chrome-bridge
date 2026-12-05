@@ -333,7 +333,8 @@ emulate <match> <w> <h> [mobile] [dsf=N]   CDP device view (no window resize); d
                                   'dark' or 'light': the page's colour-scheme setting, for
                                   this tab only; 'offline' or 'slow' (2 s a request, 50 kB/s):
                                   this tab's network, seen on its next request (a reload);
-                                  'online' undoes only that; 'geo <lat> <lon>': the location
+                                  'online' undoes only that (on a tab with nothing emulated
+                                  it says so and attaches nothing); 'geo <lat> <lon>': the location
                                   the page gets when it asks (if Chrome still asks the person
                                   first, the answer says so)
 unemulate <match>                 clear every emulation + detach debugger

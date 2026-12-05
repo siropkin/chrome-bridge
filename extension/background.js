@@ -9327,6 +9327,11 @@ async function handle(msg) {
 
   if (msg.type === 'emulate') {
     const tab = await findTab(msg);
+    // Nothing emulated on the tab: no session of ours holds network
+    // conditions (they end with it), so online has nothing to undo. Said at
+    // once: attaching for it showed Chrome's bar for nothing (Part 3 review).
+    // Not by emulatedNet, which a restarted worker forgets.
+    if (msg.network === 'online' && !emulatedTabs.has(tab.id)) return { id: tab.id, network: 'online', note: "this tab's network was not emulated (no emulate offline or slow is on it), so it is online already: nothing changed" };
     await withCdp(tab.id, () => setEmulation(tab.id, msg));
     if (msg.scheme) {
       // A page hears of the change ('change' on its matchMedia) only when

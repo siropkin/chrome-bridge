@@ -634,6 +634,25 @@ test('emulate dark|light|offline|slow|online|geo: each sends its one setting for
   assert.ok(!order.includes('Network.disable'), 'the tab stays offline after the capture: the domain stays on — ' + order.join(', '));
 });
 
+test('emulate online on a tab with nothing emulated answers at once that its network was not emulated, with no debugger (Chrome\'s bar showed to undo nothing); a tab under emulation goes through setEmulation as before (Part 3 review)', async () => {
+  const start = source.indexOf("  if (msg.type === 'emulate') {\n    const tab = await findTab(msg);");
+  const block = source.slice(start, source.indexOf("  if (msg.type === 'unemulate') {", start));
+  const ran = [];
+  const context = vm.createContext({
+    emulatedTabs: new Set(), findTab: async () => ({ id: 7 }),
+    withCdp: async (tabId, fn) => { ran.push(['cdp', tabId]); return fn(); },
+    setEmulation: async (tabId, msg) => { ran.push(['set', msg.network]); },
+  });
+  vm.runInContext('async function emulate(msg) {\n' + block + '\n}', context);
+  assert.deepEqual({ ...(await context.emulate({ type: 'emulate', urlMatch: 'x', network: 'online' })) }, { id: 7, network: 'online', note: "this tab's network was not emulated (no emulate offline or slow is on it), so it is online already: nothing changed" });
+  assert.deepEqual(ran, [], 'no debugger');
+  // Offline, and online on a tab under any emulation (the worker may have forgotten which since a restart): as before.
+  await context.emulate({ type: 'emulate', urlMatch: 'x', network: 'offline' });
+  context.emulatedTabs.add(7);
+  assert.deepEqual({ ...(await context.emulate({ type: 'emulate', urlMatch: 'x', network: 'online' })) }, { id: 7, network: 'online' });
+  assert.deepEqual(ran, [['cdp', 7], ['set', 'offline'], ['cdp', 7], ['set', 'online']]);
+});
+
 test('cloud net with blocked websites: an iframe there loses only its own requests; the tab itself going there withholds the capture (D3 review: reCAPTCHA/YouTube embeds failed every capture)', async () => {
   const embed = (request) => {
     request('1', 'https://example.com/api/items');

@@ -1048,6 +1048,14 @@ s_misc() {
   [ "$up" = up ] && ok "emulate online: the page's request goes through" || bad "emulate online: the page's request still fails (${up:-no answer: $(grep -v '^⚠ extension' "$OUT/08-online.err")})"
   [ "$("${CLI[@]}" eval "$M" "matchMedia('(prefers-color-scheme: dark)').matches" 2>/dev/null)" = true ] && ok "online keeps dark" || bad "online ended dark too"
   "${CLI[@]}" unemulate "$M" >/dev/null 2>&1
+  # online with nothing emulated says so at once and attaches no debugger (Part 3 review: Chrome's bar showed to undo nothing).
+  # The worker's log after its last line before the command: a "dbg +<this tab>" there is an attach.
+  local swlast eid; swlast=$("${CLI[@]}" swlogs --profile "$P1" 2>/dev/null | tail -1)
+  eid=$("${CLI[@]}" tabs "$M" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+  "${CLI[@]}" emulate "$M" online >"$OUT/08-online-none.log" 2>&1
+  assert_grep "emulate online on a tab with nothing emulated says so" "$OUT/08-online-none.log" "network was not emulated \(no emulate offline or slow is on it\)"
+  "${CLI[@]}" swlogs --profile "$P1" 2>/dev/null | awk -v l="$swlast" '{ a[NR] = $0; if ($0 == l) k = NR } END { for (i = k + 1; i <= NR; i++) print a[i] }' >"$OUT/08-online-none-sw.log"
+  assert_ngrep "and attaches no debugger" "$OUT/08-online-none-sw.log" "dbg \\+$eid( |\$)"
   # nav --back/--forward (backlog 21): the tab's own history, and the answer names the page
   # by id: at x=hist the tab no longer matches $M, and every step after this one found no tab
   local HID; HID="id:$("${CLI[@]}" tabs "$M" | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)"
