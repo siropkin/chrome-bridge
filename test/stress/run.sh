@@ -699,8 +699,14 @@ s_focus() {
   assert_grep "a scroll on a hidden tab says once that the page may hold loading back" "$L" '^⚠ this tab is in the background, where pages often hold back what loads as you scroll'
   "${CLI[@]}" scroll "$LZ" '#end' --profile "$P1" >"$L" 2>&1
   grep -q 'this tab is in the background' "$L" && bad "the hidden-tab line came twice on one tab" || ok "and only once a tab"
-  "${CLI[@]}" scroll "$LZ" '#list' --until 'Item 437' --profile "$P1" >"$L" 2>&1 || bad "scroll --until on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"
-  assert_grep "scroll --until loads a lazy list to the row asked for, in one command" "$L" '^scrolled #list [0-9]* times until "Item 437" showed'
+  # Linux draws a background tab's frames 1 to 4 a second, and the list loads on a frame: there the 20 s of one
+  # command end with "run the same command again to go on" (CI, 1.36.114), and the check follows that answer.
+  local runs=1
+  until "${CLI[@]}" scroll "$LZ" '#list' --until 'Item 437' --profile "$P1" >"$L" 2>&1; do
+    [ "$(uname)" = Linux ] && [ $runs -lt 3 ] && grep -q 'run the same command again to go on' "$L" || { bad "scroll --until on a hidden tab runs ($(grep -m1 ERROR "$L" | cut -c1-200))"; break; }
+    runs=$((runs+1))
+  done
+  assert_grep "scroll --until loads a lazy list to the row asked for, in one command (on Linux: in $runs)" "$L" '^scrolled #list [0-9]* times until "Item 437" showed'
   [ "$("${CLI[@]}" eval "$LZ" 'document.visibilityState' --profile "$P1" 2>/dev/null)" = hidden ] && ok "and the tab is hidden again after it" || bad "the tab is hidden again after scroll --until"
   "${CLI[@]}" close "$LZ" --profile "$P1" >/dev/null 2>&1
 }
