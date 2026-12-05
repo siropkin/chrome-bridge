@@ -7000,6 +7000,8 @@ async function observeDiff(tabId, actionResult, url0, doc0, wall0, sawChange = f
       why = (sawChange || /the page sent \d+ requests?[^—]*, and then changed/.test(actionResult)
         ? 'the page changed outside the elements snap lists (a text, a format, or only the focus): read it (snap <match> --text, or shot <match>) before running this step again'
         : /the page sent \d+ request/.test(actionResult) ? 'nothing in the snap changed yet'
+        // select's line reads the selection back from the page, and no snap lists a selection: acting again changed nothing (review LOW).
+        : /^selected "/.test(actionResult) ? 'a selection shows in no snap: the words above are read back from the page — go on with the step that uses it (the page\'s Bold, Link or Copy)'
         : 'no observable change after the action — the event dispatched; verify via console/net/shot, or act again with a different target') + (old ? ' — ' + old : '');
     } else {
       status = 'succeeded';

@@ -6208,6 +6208,12 @@ test('select: a text that runs across nodes becomes the selection, an editor is 
   assert.throws(() => page({ ...field2('checkbox'), value: 'on' }).run(), /^Error: #ed is an input of type checkbox: it holds no text to select$/);
 });
 
+test('select --diff: a selection shows in no snap, so the empty diff says to go on with the step that uses it, never to act again (review LOW)', async () => {
+  const v = await verdictOf({ acted: 'selected "world" in #ed', before: {}, after: {}, diff: '(no changes since last snap)' });
+  assert.match(v, /^uncertain · selected "world" in #ed — a selection shows in no snap: the words above are read back from the page — go on with the step that uses it/);
+  assert.doesNotMatch(v, /act again/);
+});
+
 test('shot to a .pdf: Chrome prints the page as it is, background on, with the pill out of the print and back after; a cloud link is refused (backlog 23)', async () => {
   const sent = [];
   const banner = [];
