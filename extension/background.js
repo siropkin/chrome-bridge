@@ -8081,7 +8081,9 @@ async function dialogAheadFor(tab, msg) {
   }
   await ahead.ready;
   clearTimeout(ahead.timer);
-  ahead.timer = setTimeout(() => endDialogAhead(tab.id), DIALOG_AHEAD_MS);
+  // Its own entry only: one an external detach or a closed tab dropped left its
+  // timer running, and it ended the next answer given within the minute (review L2).
+  ahead.timer = setTimeout(() => dialogAhead.get(tab.id) === ahead && endDialogAhead(tab.id), DIALOG_AHEAD_MS);
   ahead.answers.push({ accept: msg.accept !== false, ...(msg.text ? { text: msg.text } : {}) });
   const n = ahead.answers.length;
   return `no question is showing on tab ${tab.id}, so this answer (${msg.accept === false ? 'dismiss' : 'accept'}${msg.text ? ' with ' + quoteQ(msg.text) : ''}) is kept for the ${n === 1 ? 'next one' : 'question after the ' + (n - 1) + ' answer' + (n === 2 ? '' : 's') + ' given before it'} the page asks during your next step (within ${DIALOG_AHEAD_MS / 1000} s; the step ends it, used or not): now run the step that makes it ask (click <match> …)${ahead.focus ? ". The tab is hidden, so focus emulation is on until then (the page counts as in front and seen, and Chrome's debugging bar shows)" : ''}`;

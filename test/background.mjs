@@ -5205,6 +5205,19 @@ test('dialog: two answers given ahead at the same moment share one session, and 
   assert.equal(failed.context.dialogAhead.has(7), false, 'a failed attach leaves no answer behind');
 });
 
+test('dialog: the minute of a kept answer ends that answer only — one an external detach dropped leaves no timer that ends the next one early (review L2)', async () => {
+  const timers = [];
+  const { context, detached } = dialogWorker({ attachDbg: async () => {}, runEval: async () => 'visible', setTimeout: (fn) => timers.push(fn), clearTimeout: () => {} });
+  await context.dialogAheadFor({ id: 7 }, { accept: true });
+  context.dialogAhead.delete(7); // what onDetach and a closed tab do
+  await context.dialogAheadFor({ id: 7 }, { accept: false });
+  await timers[0](); // the dropped answer's minute is up
+  assert.equal(context.dialogAhead.has(7), true, 'the answer given after it stays');
+  assert.deepEqual(detached, []);
+  await timers[1]();
+  assert.deepEqual([context.dialogAhead.has(7), detached], [false, [7]], 'its own minute ends it');
+});
+
 test('dialog: a question with no answer given ahead ends a step that waits on it, instead of the 70 s cap', async () => {
   const { context, fire } = dialogWorker();
   const step = context.raceDialog(7, new Promise(() => {})); // a click whose handler waits on the question
