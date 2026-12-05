@@ -5172,10 +5172,11 @@ function dialogWorker(extra = {}) {
     logLine() {},
     errText: (e) => String(e?.message || e),
     detachDbg: async (tabId) => { detached.push(tabId); },
+    focusLent: new Map(),
     chrome: { debugger: { onEvent: { addListener: (fn) => { onEvent = fn; } }, sendCommand: async (target, method, params) => { sent.push([target.tabId, method, params]); } } },
     ...extra,
   });
-  const state = vm.runInContext(source.slice(source.indexOf('const dialogShowing = new Map();'), source.indexOf('// File upload: eval can\'t touch')) + '\n({ dialogShowing, dialogAhead, dialogSaid, dialogWaiters, raceDialog, dialogAheadFor, endDialogAhead })', context);
+  const state = vm.runInContext(source.slice(source.indexOf('const dialogShowing = new Map();'), source.indexOf('// File upload: eval can\'t touch')) + '\n({ dialogShowing, dialogAhead, dialogSaid, dialogWaiters, raceDialog, dialogAheadFor, endDialogAhead, focusLent })', context);
   return { context: state, sent, detached, fire: (tabId, method, params) => onEvent({ tabId }, method, params) };
 }
 
@@ -5216,6 +5217,27 @@ test('dialog: the minute of a kept answer ends that answer only — one an exter
   assert.deepEqual(detached, []);
   await timers[1]();
   assert.deepEqual([context.dialogAhead.has(7), detached], [false, [7]], 'its own minute ends it');
+});
+
+test('dialog: a kept answer that ends leaves the focus emulation on for what else needs it — the step still running, a trusted step that lent it, an emulate focus given after it (review L3: the rest of a --trusted type went to a hidden page)', async () => {
+  const focusOff = (sent) => sent.filter(([, m]) => m === 'Emulation.setFocusEmulationEnabled').length;
+  const { context, sent, detached, fire } = dialogWorker();
+  context.dialogAhead.set(7, { answers: [{ accept: true }], timer: null, focus: true, step: true });
+  fire(7, 'Page.javascriptDialogOpening', { type: 'confirm', message: 'Delete item 42?' });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual([context.dialogAhead.has(7), focusOff(sent), detached.length], [true, 0, 0], 'used up during a step: the step ends it when it ends, not the question');
+  context.focusLent.set(7, 1);
+  await context.endDialogAhead(7);
+  assert.deepEqual([focusOff(sent), detached], [0, [7]], 'a trusted step lent focus too: it switches it off itself');
+  context.focusLent.clear();
+  context.dialogAhead.set(7, { answers: [], timer: null, focus: true });
+  await context.endDialogAhead(7);
+  assert.equal(focusOff(sent), 1, 'alone, it switches its own focus emulation off');
+  // emulate <match> focus while an answer is kept: the emulation owns the focus from then on
+  const emu = vm.createContext({ URL, emulatedTabs: new Set([7]), emulatedDsf: new Map(), netCollectors: new Map(), persist: () => {}, attachDbg: async () => {}, detachDbg: async () => {}, logLine: () => {}, dialogAhead: new Map([[7, { answers: [{ accept: true }], focus: true }]]), chrome: { debugger: { sendCommand: async () => ({}) } } });
+  vm.runInContext(source.slice(source.indexOf('const NETWORK_MODES'), source.indexOf('// --- Network capture (CDP)')), emu);
+  await emu.setEmulation(7, { focus: true });
+  assert.equal(emu.dialogAhead.get(7).focus, false);
 });
 
 test('dialog: a question with no answer given ahead ends a step that waits on it, instead of the 70 s cap', async () => {
@@ -5558,6 +5580,7 @@ test('action watch: a failed step takes the page\'s wrappers down, and a kept an
   kept.context.dialogAhead.set(7, { answers: [{ accept: true }] });
   await kept.context.watched(7, { type: 'click' }, async () => 'clicked #x');
   assert.deepEqual(JSON.parse(JSON.stringify(kept.events)).filter((e) => e[0] === 'endAhead'), [['endAhead', 7]], 'an answer the step did not use is dropped with it');
+  assert.equal(kept.context.dialogAhead.get(7).step, true, 'held by the step: a question that uses it up mid-step leaves the end to the step (review L3)');
   const none = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false });
   await none.context.watched(7, { type: 'click' }, async () => 'clicked #x');
   assert.equal(none.events.length, 0, 'no kept answer: nothing to end');

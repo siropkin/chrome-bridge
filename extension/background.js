@@ -3111,6 +3111,10 @@ async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, 
       // On Linux (P74, xvfb) trusted input lands too, but a page that is
       // changing draws 1 to 4 frames a second: perf says so (PERF_LINUX_BG).
       await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+      // The emulation owns it now: a kept dialog answer that switched it on
+      // must not switch it off when it ends (review L3).
+      const ahead = dialogAhead.get(tabId);
+      if (ahead) ahead.focus = false;
       return;
     }
     if (scheme) {
@@ -6909,6 +6913,7 @@ async function watched(tabId, msg, run) {
   // after it, a question on another page or a later step must not be answered
   // by it (review: a missed click left "accept" for any question for 60 s).
   const ahead = dialogAhead.get(tabId);
+  if (ahead) ahead.step = true; // used up during the step, it still ends with it (below)
   // Tabs this step opens: the tab that was in front of the window stays in front (backlog 11).
   const opens = msg.type === 'click' || msg.type === 'press';
   const created = [];
@@ -7969,14 +7974,17 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   chrome.debugger
     .sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept: answer.accept, ...(answer.text ? { promptText: answer.text } : {}) })
     .catch((e) => logLine('dialog answer failed: ' + errText(e)));
-  if (!ahead.answers.length) endDialogAhead(tabId);
+  // A step that holds it ends it when the step ends (watched): ended here, its
+  // focus emulation went off under a --trusted step that was still typing (review L3).
+  if (!ahead.answers.length && !ahead.step) endDialogAhead(tabId);
 });
 async function endDialogAhead(tabId) {
   const ahead = dialogAhead.get(tabId);
   if (!ahead) return;
   dialogAhead.delete(tabId);
   clearTimeout(ahead.timer);
-  if (ahead.focus) await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+  // A trusted step that lent focus switches it off itself, when it ends.
+  if (ahead.focus && !focusLent.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
   await detachDbg(tabId);
 }
 // A command that waits on the page (a click whose handler asks a question)
