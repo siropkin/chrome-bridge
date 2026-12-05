@@ -45,6 +45,8 @@ detect_profiles() {
     # connect order picks P1 by default, and any reload/restart reshuffles it
     echo " $profs " | grep -qF " $STRESS_P1 " || { echo "STRESS_P1=$STRESS_P1 is not connected (have: $profs)" >&2; return 1; }
     P1=$STRESS_P1; P2=$(echo "$profs" | tr ' ' '\n' | grep -vxF "$STRESS_P1" | head -1)
+    # STRESS_P2= (set, empty): one profile, as in CI — the other connected one is a person's, and nothing is sent to it
+    [ -n "${STRESS_P2+x}" ] && P2=$STRESS_P2
   else
     P1=$(echo "$profs" | awk '{print $1}'); P2=$(echo "$profs" | awk '{print $2}')
   fi
