@@ -5522,12 +5522,33 @@ test('net: the HAR holds what a page sent and the cookies on the wire, --body pr
   assert.equal(save.response.status, 500);
   assert.doesNotMatch(out.lines, /chrome-extension/);
   assert.match(out.lines, /POST 200 \/api\/load 10B \d+ms\n  ↳ sent: \{"cart":"C-1","qty":3\}\n  ↳ BODY-p1/);
-  assert.match(out.lines, /POST 500 \/api\/save\n  ↳ (?:sent: .*\n  ↳ )?\(no body: the page never read this answer, so Chrome holds none to give\)/);
+  assert.match(out.lines, /POST 500 \/api\/save\n  ↳ (?:sent: .*\n  ↳ )?\(no body: this answer was still loading when the capture ended, or the page never read it, so Chrome holds none to give\)/);
   assert.doesNotMatch(out.lines, /sid=/, 'cookies stay in the file: the lines never print them');
   // A cloud capture's HAR is a download link: no cookies ride it.
   const cloud = JSON.parse(JSON.stringify((await netHarness().capture(true, play, 'api')).har.log.entries[0]));
   assert.deepEqual([cloud.request.cookies, cloud.response.cookies, cloud.request.postData], [[], [], undefined], 'no cookies and no sent body ride a cloud HAR');
   assert.ok(!cloud.request.headers.some((h) => /cookie/i.test(h.name)));
+});
+
+test('net: a redirect\'s hops share one requestId, and the HAR gives the final answer its own headers, never the 302\'s (review L8: a cached final answer showed the redirect\'s Location and Set-Cookie)', async () => {
+  const play = (_request, send) => {
+    send('Network.requestWillBeSentExtraInfo', { requestId: 'r1', headers: { cookie: 'hop=1' } });
+    send('Network.requestWillBeSent', { requestId: 'r1', wallTime: 1, type: 'Document', request: { url: 'https://example.com/old', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+    send('Network.responseReceivedExtraInfo', { requestId: 'r1', statusCode: 302, headers: { Location: '/new', 'Set-Cookie': 'moved=1' } });
+    send('Network.requestWillBeSent', { requestId: 'r1', wallTime: 1, type: 'Document', redirectResponse: { status: 302, headers: {} }, request: { url: 'https://example.com/new', method: 'GET', headers: { Accept: 'text/html' } }, initiator: { type: 'other' } });
+    send('Network.responseReceived', { requestId: 'r1', response: { status: 200, mimeType: 'text/html', headers: { 'Content-Type': 'text/html' } } }); // from the cache: no ExtraInfo of its own
+    send('Network.loadingFinished', { requestId: 'r1', encodedDataLength: 10 });
+    // a 302 ExtraInfo that comes in after the redirect has been followed
+    send('Network.requestWillBeSent', { requestId: 'r2', wallTime: 1, type: 'Fetch', request: { url: 'https://example.com/a', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+    send('Network.requestWillBeSent', { requestId: 'r2', wallTime: 1, type: 'Fetch', redirectResponse: { status: 302, headers: {} }, request: { url: 'https://example.com/b', method: 'GET', headers: {} }, initiator: { type: 'other' } });
+    send('Network.responseReceivedExtraInfo', { requestId: 'r2', statusCode: 302, headers: { Location: '/b' } });
+    send('Network.responseReceived', { requestId: 'r2', response: { status: 200, mimeType: 'application/json', headers: { 'X-Final': '1' } } });
+    send('Network.loadingFinished', { requestId: 'r2', encodedDataLength: 10 });
+  };
+  const out = await netHarness().capture(false, play, 'nothing');
+  const [doc, api] = JSON.parse(JSON.stringify(out.har.log.entries));
+  assert.deepEqual([doc.request.url, doc.request.headers, doc.response.headers, doc.response.cookies], ['https://example.com/new', [{ name: 'Accept', value: 'text/html' }], [{ name: 'Content-Type', value: 'text/html' }], []]);
+  assert.deepEqual(api.response.headers, [{ name: 'X-Final', value: '1' }]);
 });
 
 test('net: what a page sent is read as UTF-8, from postDataEntries split mid-character and from a getRequestPostData answer that comes as base64 (review L7: Cyrillic, emoji and accents came out garbled)', async () => {

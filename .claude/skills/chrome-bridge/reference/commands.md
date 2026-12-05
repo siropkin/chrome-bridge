@@ -246,8 +246,9 @@ net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                   --ws appends WebSocket frames (→ sent / ← received, 200 per
                                   capture) — chat/streaming apps are invisible without them;
                                   --body s appends response bodies for URLs containing s (≤8)
-                                  and what the page sent (↳ sent:); an answer the page never
-                                  read has none, and says so;
+                                  and what the page sent (↳ sent:); an answer still loading
+                                  when the capture ends, or one the page never read, has
+                                  none, and says so;
                                   --har out.har also saves the capture as HAR 1.2 (DevTools/
                                   Burp open it; bodies land in the file, not the lines) — the
                                   HAR carries full request/response headers incl. cookies and

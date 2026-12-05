@@ -3235,7 +3235,7 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   // cookies and had none). Kept for the local HAR alone: a cloud HAR is a
   // download link, and cookies never leave this computer through Cloud Bridge.
   if (method === 'Network.requestWillBeSentExtraInfo' || method === 'Network.responseReceivedExtraInfo') {
-    if (c.har && !c.publicOnly) (method === 'Network.requestWillBeSentExtraInfo' ? c.xreq : c.xres).set(params.requestId, params.headers);
+    if (c.har && !c.publicOnly) (method === 'Network.requestWillBeSentExtraInfo' ? c.xreq : c.xres).set(params.requestId, params);
     return;
   }
   // Another extension's own files (27 of 30 entries in one capture, backlog 9):
@@ -3255,6 +3255,13 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     else if (i.type && i.type !== 'other') init = ' ⟵ ' + i.type;
     // req/wallTime/initiator ride the entry for the HAR export (--har) — the
     // payloads are already in this event, keeping them costs nothing.
+    // A redirect's hops share the requestId: the wire's headers kept so far
+    // are the hop before's, and the HAR gave a 302's as the final answer's
+    // when that one sent none (served from the cache: review L8).
+    if (params.redirectResponse) {
+      c.xreq.delete(params.requestId);
+      c.xres.delete(params.requestId);
+    }
     c.set(params.requestId, { t: Date.now(), wall: params.wallTime, method: params.request.method, url: params.request.url, type: params.type, frame: params.frameId, init, req: params.request, initObj: params.initiator });
   } else if (method === 'Network.responseReceived') {
     const r = c.get(params.requestId);
@@ -3339,7 +3346,9 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
       // An answer the page never read has no loadingFinished (a fetch whose
       // script checks r.ok only): ask for its body once now — a small one has
       // arrived — and say so when Chrome holds none (backlog 8: no body and no
-      // word, and the agent pressed Save a second time to see it).
+      // word, and the agent pressed Save a second time to see it). One still
+      // loading (a stream, a long poll, a big download) looks the same here,
+      // so the note names both (review L8).
       for (const [id, r] of c)
         if (r.res && r.size === undefined && !r.error && !r.bodyP) {
           askBody(c, tabId, id, r);
@@ -3363,7 +3372,7 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
             // tail read as the whole list (the entries past 1500 chars looked
             // absent from the API).
             r.body =
-              !b ? (r.unread ? '(no body: the page never read this answer, so Chrome holds none to give)' : '(body unavailable)') :
+              !b ? (r.unread ? '(no body: this answer was still loading when the capture ended, or the page never read it, so Chrome holds none to give)' : '(body unavailable)') :
               b.base64Encoded ? '(binary body)' :
               b.body.length > 1500 ? b.body.slice(0, 1500) + ` … ${b.body.length - 1500} chars more — full body: fetch <match> <url> --out <file>` : b.body;
         }
@@ -3462,8 +3471,10 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
         creator: { name: 'chrome-bridge', version: chrome.runtime.getManifest().version },
         entries: [...c].map(([id, r]) => {
           // The wire's headers, when Chrome sent them, are the whole set.
-          const reqH = c.xreq.get(id) || r.req?.headers;
-          const resH = c.xres.get(id) || r.res?.headers;
+          const reqH = c.xreq.get(id)?.headers || r.req?.headers;
+          // Its own status only: a hop's that came in after the redirect is not the answer's.
+          const xres = c.xres.get(id);
+          const resH = (xres && (xres.statusCode == null || xres.statusCode === r.res?.status) && xres.headers) || r.res?.headers;
           const sent = publicOnly ? null : sentText(r.req);
           return {
           startedDateTime: r.wall != null ? new Date(r.wall * 1000).toISOString() : new Date(r.t).toISOString(),

@@ -532,8 +532,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     300 chars each, 200 per capture — chat/streaming apps);
                                     --body s also captures JSON/text response bodies for URLs
                                     containing s (≤8, 1500 chars each; implies --filter s),
-                                    and what the page sent (↳ sent:); an answer the page never
-                                    read has none, and says so;
+                                    and what the page sent (↳ sent:); an answer still loading
+                                    when the capture ends, or one the page never read, has
+                                    none, and says so;
                                     --har out.har saves the capture as HAR 1.2 (DevTools/Burp
                                     open it; text/JSON bodies land in the file, not the lines) —
                                     the HAR carries full headers incl. cookies/tokens: owner-only
