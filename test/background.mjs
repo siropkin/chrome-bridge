@@ -6214,6 +6214,23 @@ test('select --diff: a selection shows in no snap, so the empty diff says to go 
   assert.doesNotMatch(v, /act again/);
 });
 
+test("type into an editor reads its text back by what it holds, not by its end: a selection the text replaced sits mid-text (review LOW)", async () => {
+  const worker = vm.createContext({ DEEPQ: '', FILE_INPUT_GUARD: '' });
+  vm.runInContext(source.slice(source.indexOf('// Per-char typing:'), source.indexOf('`;', source.indexOf('const typeSrc')) + 3) + '\nglobalThis.typeSrc = typeSrc;', worker);
+  const run = (el) => {
+    const ctx = vm.createContext({
+      mustQuery: () => el, JSON, String, Error, setTimeout, window: {}, KeyboardEvent: class {}, InputEvent: class {}, Event: class {},
+      document: { visibilityState: 'visible', execCommand: (_c, _u, ch) => (el.pre += ch) },
+    });
+    return vm.runInContext(worker.typeSrc('#ed', 'world'), ctx);
+  };
+  const editor = (post) => ({ isContentEditable: true, isConnected: true, pre: 'Hello ', post, scrollIntoView() {}, focus() {}, dispatchEvent() {}, get innerText() { return this.pre + this.post; } });
+  assert.equal(await run(editor(' friend')), 'typed 5 chars into #ed', 'the word it replaced was mid-text');
+  assert.equal(await run(editor('')), 'typed 5 chars into #ed');
+  const rewritten = { ...editor(''), get innerText() { return 'HELLO'; } };
+  assert.match(await run(rewritten), /WARNING readback is "HELLO" \(framework rewrote the value; consider fill\)$/);
+});
+
 test('shot to a .pdf: Chrome prints the page as it is, background on, with the pill out of the print and back after; a cloud link is refused (backlog 23)', async () => {
   const sent = [];
   const banner = [];

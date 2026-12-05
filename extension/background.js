@@ -4623,7 +4623,8 @@ const typeSrc = (target, text) => `(async () => {
   }
   el.dispatchEvent(new Event('change', { bubbles: true }));
   const got = el.isContentEditable ? el.innerText : el.value;
-  const warn = got !== undefined && !String(got).endsWith(text) ? ' — WARNING readback is ' + JSON.stringify(String(got).slice(0, 40)) + ' (framework rewrote the value; consider fill)' : '';
+  // An editor takes the text at its caret (execCommand), which need not be its end: a selection the text replaced sits mid-text (review LOW).
+  const warn = got !== undefined && !(el.isContentEditable ? String(got).includes(text) : String(got).endsWith(text)) ? ' — WARNING readback is ' + JSON.stringify(String(got).slice(0, 40)) + ' (framework rewrote the value; consider fill)' : '';
   return 'typed ' + text.length + ' chars into ' + sel + warn;
   } finally {
     window.__bridgeTyping = false;
