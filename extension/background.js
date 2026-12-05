@@ -4446,8 +4446,15 @@ const selectSrc = (target, text) => `(() => {
     const v = el.value, i = want === null ? 0 : v.indexOf(want);
     if (i < 0) throw new Error(JSON.stringify(want) + ' is not in the value of ' + sel + ' (' + quote(v) + ')');
     const end = want === null ? v.length : i + want.length;
+    // An email or number field takes no range (setSelectionRange throws a raw
+    // DOM error there: Part 3 review), only select() of the whole value; a
+    // checkbox, a date and the like hold no text to select.
+    const ranged = el.selectionStart !== null;
+    if (!ranged && !/^(email|number)$/.test(el.type)) throw new Error(sel + ' is an input of type ' + el.type + ': it holds no text to select');
+    if (!ranged && (i > 0 || end < v.length)) throw new Error('part of ' + sel + ' cannot be selected: in a field of type ' + el.type + ' Chrome selects only the whole value — select <match> ' + sel + ' (no text) selects all of it');
     el.focus({ preventScroll: true });
-    el.setSelectionRange(i, end);
+    if (ranged) el.setSelectionRange(i, end);
+    else el.select();
     return 'selected ' + quote(v.slice(i, end)) + ' in ' + sel;
   }
   let host = el;

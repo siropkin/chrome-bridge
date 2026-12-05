@@ -107,7 +107,8 @@ select <match> <@ref|css> [text] [--diff]
                                   select the element's text, or the first place [text]
                                   shows in it (also across bold/links), as a person's drag
                                   does — then click the page's Bold, Link or Copy. A field
-                                  gets its own selection; an editor is focused first
+                                  gets its own selection (an email or number field: its
+                                  whole value only); an editor is focused first
 clear <match> <@ref|css> [--diff]   empty an input/textarea/contenteditable — the path when
                                   synthetic select-all+Backspace fails (editor-owned models:
                                   Editor.js & co) or the tab must stay in the background

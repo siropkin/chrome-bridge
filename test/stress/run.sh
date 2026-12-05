@@ -1083,6 +1083,13 @@ s_misc() {
   "${CLI[@]}" select "$M" h1 "nothing moves" >"$OUT/08-select.log" 2>&1
   assert_grep "select answers what it selected" "$OUT/08-select.log" '^selected "nothing moves" in h1$'
   [ "$("${CLI[@]}" eval "$M" 'getSelection().toString()' 2>/dev/null)" = "nothing moves" ] && ok "select: the page's selection is the word" || bad "select: the page's selection is not the word"
+  # Part 3 review: an email field takes its whole value only (a part threw a raw DOM error), and a part is refused in words
+  "${CLI[@]}" eval "$M" "document.body.insertAdjacentHTML('beforeend', '<input id=\"mail\" type=\"email\" value=\"ann@example.com\">'); 1" >/dev/null 2>&1
+  "${CLI[@]}" select "$M" '#mail' >"$OUT/08-select.log" 2>&1
+  assert_grep "select on an email field selects its whole value" "$OUT/08-select.log" '^selected "ann@example\.com" in #mail$'
+  "${CLI[@]}" select "$M" '#mail' example >"$OUT/08-select.log" 2>&1 && bad "select of a part of an email field must fail" || true
+  assert_grep "and a part of it is refused in words that name what works" "$OUT/08-select.log" 'part of #mail cannot be selected: in a field of type email Chrome selects only the whole value — select <match> #mail \(no text\) selects all of it'
+  "${CLI[@]}" eval "$M" "document.getElementById('mail').remove(); 1" >/dev/null 2>&1
   # resize + back: it changes the person's real window (and a maximized or
   # fullscreen one comes back as a normal one), so locally it is skipped.
   if [ -z "${CI:-}${STRESS_RESIZE:-}" ]; then

@@ -5731,6 +5731,17 @@ test('select: a text that runs across nodes becomes the selection, an editor is 
   assert.equal(page(field).run('world'), 'selected "world" in #ed');
   assert.deepEqual(field.range, [6, 11]);
   assert.throws(() => page({ tagName: 'SELECT' }).run('x'), /is a <select>: choose an option with fill <match> #ed <option text>$/);
+  // Part 3 review: an email or number field has no ranges (setSelectionRange threw a raw DOM error): the whole value is
+  // selected with select(), a part is refused in words that name what works; a checkbox holds no text at all.
+  const field2 = (type) => ({ tagName: 'INPUT', type, value: type === 'email' ? 'ann@example.com' : '42', selectionStart: null, setSelectionRange() { throw new Error("Failed to execute 'setSelectionRange' on 'HTMLInputElement'"); }, select() { this.all = true; } });
+  const mail = field2('email');
+  const p2 = page(mail);
+  assert.equal(p2.run(), 'selected "ann@example.com" in #ed');
+  assert.equal(mail.all, true);
+  assert.deepEqual(p2.focused, ['INPUT']);
+  assert.equal(page(field2('number')).run('42'), 'selected "42" in #ed', 'the whole value named as the text is the whole field');
+  assert.throws(() => page(field2('email')).run('example'), /^Error: part of #ed cannot be selected: in a field of type email Chrome selects only the whole value — select <match> #ed \(no text\) selects all of it$/);
+  assert.throws(() => page({ ...field2('checkbox'), value: 'on' }).run(), /^Error: #ed is an input of type checkbox: it holds no text to select$/);
 });
 
 test('shot to a .pdf: Chrome prints the page as it is, background on, with the pill out of the print and back after; a cloud link is refused (backlog 23)', async () => {
