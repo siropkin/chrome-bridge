@@ -2167,8 +2167,9 @@ test('the console tap writes a logged object as about 300 characters at most, wi
   vm.runInContext('globalThis.state = { user: { name: "Ann", tags: ["a", 1, null, undefined] }, get total() { ran.push("getter"); return 1; }, toJSON() { ran.push("toJSON"); return {}; } }; state.self = state;', Object.assign(page, { ran }));
   let reads = 0;
   page.big = new Proxy(Array.from({ length: 100000 }, (_, i) => i), { get(t, k) { reads++; return t[k]; }, getOwnPropertyDescriptor(t, k) { reads++; return Reflect.getOwnPropertyDescriptor(t, k); } });
-  vm.runInContext('console.log("state", state); console.log(big); console.info(new Date(0), "x".repeat(400))', page);
-  const [state, big, date] = vm.runInContext('__bridgeErrs.all', page);
+  vm.runInContext('console.log("state", state); console.log(big); console.info(new Date(0), "x".repeat(400)); console.log(new Uint8Array(5e7))', page);
+  const [state, big, date, bytes] = vm.runInContext('__bridgeErrs.all', page);
+  assert.ok(bytes.startsWith('log [0,0,0,') && bytes.length <= 300, 'a typed array is read by index, not by listing its 50 million keys');
   assert.equal(state, 'log state {"user":{"name":"Ann","tags":["a",1,null,undefined]},"total":(getter),"toJSON":function,"self":[Circular]}');
   assert.deepEqual(ran, [], 'no getter and no toJSON of the page ran');
   assert.ok(big.length <= 300 && big.startsWith('log [0,1,2,'), big);

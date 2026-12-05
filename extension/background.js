@@ -4900,9 +4900,10 @@ function pageErrorTap(drain) {
         if (v instanceof Date) return void (out += Number.isNaN(Date.prototype.getTime.call(v)) ? 'Invalid Date' : JSON.stringify(Date.prototype.toISOString.call(v)));
         if (typeof Node === 'function' && v instanceof Node) return void (out += '<' + String(v.nodeName).toLowerCase() + '>');
         seen.push(v);
-        const arr = Array.isArray(v);
+        // A typed array by index too: Object.keys listed every one of its millions of items.
+        const arr = Array.isArray(v) || ArrayBuffer.isView(v);
         const keys = arr ? null : Object.keys(v);
-        const n = arr ? Object.getOwnPropertyDescriptor(v, 'length').value : keys.length;
+        const n = !arr ? keys.length : Array.isArray(v) ? Object.getOwnPropertyDescriptor(v, 'length').value : v.length;
         out += arr ? '[' : '{';
         for (let i = 0; i < n && out.length < 300; i++) {
           const k = arr ? String(i) : keys[i];
