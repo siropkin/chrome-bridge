@@ -664,6 +664,8 @@ async function connect(link) {
     try {
       s.send(JSON.stringify({ id: msg.id, ...reply }));
     } catch {} // the socket closed mid-command: onclose reconnects
+    // A recorded tab's picture of this step: after the answer, so it adds no time to the command.
+    if (reply.ok) recordStep(msg);
   };
   s.onclose = (ev) => {
     if (link.rpc) {
@@ -2127,6 +2129,7 @@ const ACT_VERBS = {
   resize: ['resizing window', 'resized window'],
   fetch: ['fetching', 'fetched'],
   cookies: ['reading cookies', 'read cookies'],
+  record: ['starting a clip', 'started a clip'],
 };
 function activityPhrases(msg) {
   if (msg.type === 'note') {
@@ -2141,6 +2144,7 @@ function activityPhrases(msg) {
   if (msg.type === 'wait' && msg.pixel) return { ing: 'watching for pixel changes', done: 'saw pixels change' };
   if (msg.type === 'wait' && msg.js) return { ing: 'waiting for a page condition', done: 'saw the page condition' };
   if (msg.type === 'emulate' && msg.focus) return { ing: 'emulating focus', done: 'emulated focus' };
+  if (msg.type === 'record' && msg.action === 'stop') return { ing: 'saving the clip', done: 'saved the clip' };
   let v = ACT_VERBS[msg.type] || [msg.type, msg.type];
   // dialog's --text answer stays OUT of the pill, mirroring the server's
   // summarize() redaction — a prompt answer can be a password or a 2FA code,
@@ -2358,6 +2362,7 @@ async function releaseTab(tabId, opts = {}) {
   }
   tabActivity.delete(tabId); // else a re-mark resurrects the stale history ring
   shotBaselines.delete(tabId); // else a later session's first --diff compares against a previous session's pixels
+  recordings.delete(tabId); // a clip ends with the claim, unsaved: the tab is the person's again
   // pillSeq/inflight deliberately STAY: they're per-command bookkeeping, not
   // markers. A command in flight at release time decrements its OWN count in
   // onmessage's finally — deleting the counter here unpairs that math, so the
@@ -2479,6 +2484,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   emulatedNet.delete(tabId);
   emulatedDsf.delete(tabId); // the pin died with the tab (declared below — listeners run post-eval)
   shotBaselines.delete(tabId); // full-png baselines must not outlive their tab
+  recordings.delete(tabId); // a clip's pictures too
   saidOnce.delete(tabId);
   dialogAhead.delete(tabId); // its timer then finds nothing to end
   dialogShowing.delete(tabId);
@@ -5189,6 +5195,14 @@ async function boxRects(tabId, boxes) {
   });
   return { rects, view: { w: page.w, h: page.h } };
 }
+// One line of text in `room` px of canvas c, in its current font: text that is
+// wider ends in an ellipsis (a legend line here, a clip's caption for record).
+function fitText(c, text, room) {
+  let t = String(text).replace(/\s+/g, ' ').trim();
+  if (c.measureText(t).width <= room) return t;
+  while (t.length > 1 && c.measureText(t + '…').width > room) t = t.slice(0, -1);
+  return t + '…';
+}
 // area: the part of the page the picture holds, in the rects' coordinates
 // (CSS px of the viewport); the picture's width over the area's is its scale.
 // how: what to do about a box that is not in it. capped: the default --max
@@ -5247,13 +5261,7 @@ async function drawBoxes(b64, msg, rects, area, how, capped) {
     c.restore();
     if (legend) {
       const left = 12 * u;
-      // one line each: text that is wider than the picture ends in an ellipsis
-      const fit = (text, room) => {
-        let t = String(text).replace(/\s+/g, ' ').trim();
-        if (c.measureText(t).width <= room) return t;
-        while (t.length > 1 && c.measureText(t + '…').width > room) t = t.slice(0, -1);
-        return t + '…';
-      };
+      const fit = (text, room) => fitText(c, text, room);
       let y = H + 12 * u;
       c.textBaseline = 'middle';
       if (title) {
@@ -7671,8 +7679,16 @@ async function askGate(msg) {
   if (msg.type === 'wait' && Number.isFinite(q.ends)) msg.timeout = Math.max(1000, Math.min(Number(msg.timeout) || Infinity, q.ends - Date.now()));
 }
 
+// tabId -> the clip `record` is taking of that tab (see "record <match>" below).
+const recordings = new Map();
+
 async function findTab(msg) {
   const tab = pickTab(msg, await chrome.tabs.query({}));
+  // A clip's picture of the step before is still being taken: wait for it (5 s
+  // at most), so it shows that step and not this one (a batch sends the next
+  // line at once).
+  const rec = recordings.get(tab.id);
+  if (rec) await Promise.race([rec.q, new Promise((r) => setTimeout(r, 5000))]);
   // Allowed for one tab on one website (askGate): the person said yes to that.
   if (msg._askAt && (tab.id !== msg._askAt.tabId || hostOf(tab.url) !== msg._askAt.host)) {
     const now = tab.id !== msg._askAt.tabId ? `"${msg.urlMatch}" now matches another tab` : `the tab went to ${hostOf(tab.url) || 'a page with no website'}`;
@@ -8434,6 +8450,183 @@ async function cmdShot(tab, msg) {
   }
 }
 
+// --- record <match> start|stop: a clip of a tab's steps (backlog 33) -----------
+// Round 2's steps job: the agent took a screenshot per step and joined them with
+// ffmpeg, which happened to be installed. `start` takes a picture of the tab now
+// and one after every command on it that can change the page (not readOnly in
+// the registry) and succeeded; `stop` takes a last one and answers one animated
+// PNG (APNG: Chrome, Firefox and GitHub play it), 1.5 s a picture and 3 s on the
+// last, each step written in a bar under its picture. A picture is shot's own
+// viewport capture (cmdShot: the debugger, the pill out of it, the 1280 px cap),
+// taken after the step's answer went out (recordStep), one at a time per tab and
+// in order; the next command on the tab waits for it in findTab. The command
+// line only, like cookies: the CLI writes the file.
+// ponytail: the worker's memory only — a reload, an update, a release or a
+// closed tab ends the clip unsaved (stop says it is gone); storage.session if a
+// clip must outlive a worker restart. No video, no timer, no frame diffing.
+const CLIP_MAX = 100; // pictures: past it the newest takes the last one's place
+const CLIP_BYTES = 16 * 1024 * 1024; // stop's answer is one WebSocket frame, and the server takes 32 MB of base64
+const CLIP_W = 1280; // px, the widest a clip is
+const CLIP_BAR = 32; // px, the caption bar under each picture
+const NO_CLIP = "no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, or the tab is closed or released; nothing was saved. Start one: record <match> start";
+
+// The step as the agent wrote it, without the tab's <match> (every picture is of
+// the one tab): the replay line history keeps, where typed text, a dialog's
+// answer and upload paths are "***" — a clip goes into pull requests.
+function clipStep(msg) {
+  const C = globalThis.BridgeCommands;
+  const line = (C.replayLine(msg) ?? msg.type).replace(/^# secret · /, '').replace(' ' + C.shellq(msg.urlMatch), '');
+  return line.length > 90 ? line.slice(0, 89) + '…' : line;
+}
+
+// One picture of the tab, captioned, into the clip; one that can't be taken goes
+// into rec.missed with why, and stop says so (a step never goes missing silently).
+async function clipPicture(tabId, rec, step) {
+  const n = ++rec.n;
+  try {
+    const shot = await cmdShot(await chrome.tabs.get(tabId), {});
+    const bmp = await pngBitmap(String(shot?.data ?? shot).split(',').pop());
+    let png;
+    try {
+      // Every picture is the first one's size: scaled to its width, and cut or
+      // padded at the bottom (Chrome's debugging bar comes and goes, and takes
+      // its height from the viewport).
+      if (!rec.w) [rec.w, rec.h] = [Math.min(bmp.width, CLIP_W), Math.round(bmp.height * Math.min(1, CLIP_W / bmp.width))];
+      const oc = new OffscreenCanvas(rec.w, rec.h + CLIP_BAR);
+      const c = oc.getContext('2d');
+      c.fillStyle = '#fff';
+      c.fillRect(0, 0, rec.w, rec.h);
+      c.drawImage(bmp, 0, 0, rec.w, Math.round((bmp.height * rec.w) / bmp.width));
+      c.fillStyle = 'rgb(17, 24, 39)';
+      c.fillRect(0, rec.h, rec.w, CLIP_BAR);
+      c.fillStyle = '#fff';
+      c.font = '15px Arial, Helvetica, sans-serif';
+      c.textBaseline = 'middle';
+      c.fillText(fitText(c, `${n} · ${step}`, rec.w - 24), 12, rec.h + CLIP_BAR / 2);
+      png = new Uint8Array(await (await oc.convertToBlob({ type: 'image/png' })).arrayBuffer());
+    } finally {
+      bmp.close();
+    }
+    // Full: the newest picture takes the last one's place, so the clip keeps its start and its end.
+    if (rec.frames.length >= CLIP_MAX || (rec.frames.length > 1 && rec.bytes + png.length > CLIP_BYTES)) {
+      rec.bytes -= rec.frames.pop().png.length;
+      rec.left++;
+    }
+    rec.frames.push({ png, step: `${n} ${step}` });
+    rec.bytes += png.length;
+  } catch (e) {
+    rec.missed.push(`${n} ${step}: ${errText(e)}`);
+  }
+}
+
+// After a command's answer went out (the local link's onmessage): the picture of
+// that step, queued behind the tab's pictures before it.
+function recordStep(msg) {
+  const rec = recordings.get(msg._tabId);
+  if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false) return;
+  const step = clipStep(msg);
+  rec.q = rec.q.then(() => clipPicture(msg._tabId, rec, step));
+}
+
+async function cmdRecord(msg) {
+  if (cloudLink(msg._link)) throw new Error('record is for the command line only: it saves the clip to a file on this computer');
+  const tab = await findTab(msg);
+  if (msg.action === 'start') {
+    const again = recordings.has(tab.id);
+    const rec = { frames: [], n: 0, w: 0, h: 0, bytes: 0, left: 0, missed: [] };
+    recordings.set(tab.id, rec);
+    await (rec.q = clipPicture(tab.id, rec, 'start'));
+    if (!rec.frames.length) {
+      recordings.delete(tab.id);
+      throw new Error('no clip started: the first picture could not be taken — ' + rec.missed[0].slice('1 start: '.length));
+    }
+    return `${again ? 'started over: the clip this tab was recording is gone. ' : ''}recording id:${tab.id} — a picture now and after every step on this tab that can change the page, each taken as shot takes it (the debugger attaches). Save it: record <match> stop <file.png>`;
+  }
+  if (msg.action !== 'stop') throw new Error('usage: record <match> <start|stop file.png>');
+  const rec = recordings.get(tab.id);
+  if (!rec) throw new Error(NO_CLIP);
+  recordings.delete(tab.id);
+  await (rec.q = rec.q.then(() => clipPicture(tab.id, rec, 'stop')));
+  const delays = rec.frames.map((_, i) => (i === rec.frames.length - 1 ? 3000 : 1500));
+  return { png: b64FromBytes(apng(rec.frames.map((f) => f.png), delays)), steps: rec.frames.map((f) => f.step), left: rec.left, missed: rec.missed };
+}
+
+// Same-size PNGs → one animated PNG. The first picture's chunks stay as they are,
+// with acTL (the number of pictures; plays forever) after IHDR and an fcTL before
+// its first IDAT; every other picture adds an fcTL and its IDAT data, unchanged,
+// as fdAT chunks. fcTL and fdAT share one sequence. delays: ms each picture shows.
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function apng(pngs, delays) {
+  const chunksOf = (png) => {
+    const v = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    const out = [];
+    for (let at = 8; at + 12 <= png.length; at += 12 + v.getUint32(at)) out.push({ type: String.fromCharCode(...png.subarray(at + 4, at + 8)), data: png.subarray(at + 8, at + 8 + v.getUint32(at)) });
+    return out;
+  };
+  const parts = [pngs[0].subarray(0, 8)];
+  const chunk = (type, data) => {
+    const b = new Uint8Array(12 + data.length);
+    const v = new DataView(b.buffer);
+    v.setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+    b.set(data, 8);
+    v.setUint32(8 + data.length, crc32(b.subarray(4, 8 + data.length)));
+    parts.push(b);
+  };
+  let seq = 0;
+  const numbered = (size) => {
+    const d = new Uint8Array(size);
+    new DataView(d.buffer).setUint32(0, seq++);
+    return d;
+  };
+  const first = chunksOf(pngs[0]);
+  const ihdr = first[0].data;
+  const fcTL = (i) => {
+    const d = numbered(26);
+    d.set(ihdr.subarray(0, 8), 4); // width and height: IHDR's
+    new DataView(d.buffer).setUint16(20, delays[i]);
+    new DataView(d.buffer).setUint16(22, 1000); // the delay in ms; x, y, dispose and blend stay 0
+    chunk('fcTL', d);
+  };
+  for (const c of first) {
+    if (c.type === 'IEND') break;
+    if (c.type === 'IDAT' && !seq) fcTL(0);
+    chunk(c.type, c.data);
+    if (c.type === 'IHDR') {
+      const d = new Uint8Array(8);
+      new DataView(d.buffer).setUint32(0, pngs.length);
+      chunk('acTL', d);
+    }
+  }
+  for (let i = 1; i < pngs.length; i++) {
+    const cs = chunksOf(pngs[i]);
+    if (cs[0].data.join() !== ihdr.join()) throw new Error(`picture ${i + 1} of the clip is not the size or kind of the first`);
+    fcTL(i);
+    for (const c of cs) {
+      if (c.type !== 'IDAT') continue;
+      const d = numbered(4 + c.data.length);
+      d.set(c.data, 4);
+      chunk('fdAT', d);
+    }
+  }
+  chunk('IEND', new Uint8Array(0));
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+
 // Cloud links stay on the public web (decision cloud-private-net, S1): an AI app,
 // or a page prompt-injecting it, opened http://127.0.0.1:9333/log (the local
 // agent's commands), a router at 192.168.1.1 or file:///. Literal addresses and
@@ -9139,6 +9332,8 @@ async function handle(msg) {
   }
 
   if (msg.type === 'cookies') return cmdCookies(msg);
+
+  if (msg.type === 'record') return cmdRecord(msg);
 
   if (msg.type === 'shot') {
     const tab = await findTab(msg);

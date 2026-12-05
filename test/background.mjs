@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { webcrypto } from 'node:crypto';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { mac, nonce } from '../localauth.mjs';
 
 const source = fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
@@ -1942,7 +1943,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   const cleanup = deferred();
   Object.assign(context, {
     netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), dialogAhead: new Map(), tabOwner: new Map([[7, 'local']]),
-    failedSinceOk: new Map(), emulatedTabs: new Set([7]), cdpRefs: new Map(),
+    failedSinceOk: new Map(), emulatedTabs: new Set([7]), cdpRefs: new Map(), recordings: new Map([[7, { frames: [] }]]),
     stopTick() {}, clearEmulation() {},
     withCdp: () => cleanup.promise,
     chrome: { ...context.chrome, action: { setBadgeText: async (o) => { badges.push(o); } } },
@@ -1957,6 +1958,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   assert.equal(context.ownershipSeq.get(7), 1);
   assert.equal(context.drivenTabs.has(7), false);
   assert.equal(context.tabOwner.has(7), false, 'release drops the link ownership with the driven state');
+  assert.equal(context.recordings.has(7), false, 'and a clip it was recording, unsaved (backlog 33)');
   assert.equal(context.humanReclaimed.has(7), true);
   // null, not '': an empty per-tab value hid the global pairing-code badge on released tabs (review).
   assert.deepEqual(JSON.parse(JSON.stringify(badges)), [{ tabId: 7, text: null }]);
@@ -2455,7 +2457,9 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
   const badge = [];
   const intervals = [];
   const ask = askFakes();
+  const stepped = []; // record's pictures asked for: [type, replies the local socket had sent by then]
   const context = vm.createContext({
+    recordStep: (msg) => stepped.push([msg.type, sockets[0].sent.length]),
     WS_URL: 'ws://127.0.0.1:9333/ws', BOOT_TS_P: Promise.resolve(123), PROFILE_ID: profileId, PROFILE_ID_STORED: idStored, PROFILE_NAME: profileId ? 'oak' : '', INSTALL_TYPE: 'dev',
     idReady, installReady: Promise.resolve(), WebSocket: FakeWS, crypto: { randomUUID: () => 'req-1', getRandomValues: (a) => webcrypto.getRandomValues(a), subtle: webcrypto.subtle }, atob,
     setTimeout: (fn, ms) => timers.push({ fn, ms }), clearTimeout() {},
@@ -2486,7 +2490,7 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
   vm.runInContext(linksSource + '\nthis.links = links; this.linkOpen = linkOpen; this.cloudState = cloudState; this.cloudPair = cloudPair; this.cloudSignOut = cloudSignOut; this.cloudHeartbeatCheck = cloudHeartbeatCheck; this.connect = connect; this.setLocal = (on) => { localOn = on; }; this.localAuthState = () => localAuth;', context);
   const flush = () => new Promise((r) => setImmediate(r));
   const fire = (ms) => timers.splice(0).filter((t) => t.ms === ms || (timers.push(t), false)).forEach((t) => t.fn());
-  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, session, created, intervals, badge, ask, updateAvailable: (d) => updateAvailable(d), reloads, views, drivenTabs };
+  return { context, sockets, timers, handled, painted, logs, flush, fire, alarm: () => alarm(), storage, session, created, intervals, badge, ask, updateAvailable: (d) => updateAvailable(d), reloads, views, drivenTabs, stepped };
 }
 
 test('a web-page tab Chrome refuses as "another extension\'s page" is named a stuck tab with its remedy, not sent hunting for an extension (found live, 2026-11-10)', async () => {
@@ -3301,7 +3305,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   let replaced, closed;
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
-  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce'].map((name) => [name, new Map()]));
+  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
@@ -3310,8 +3314,10 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   replaced(91, 90);
   assert.deepEqual([remapped, JSON.parse(JSON.stringify(events.pendingSwaps))], [[[90, 9]], [[91, 90]]]);
   // A closed tab: its old ids must not name whatever comes next, and its line is dropped.
+  maps.recordings.set(71, { frames: [] });
   closed(71);
   assert.deepEqual([[...state.tabAlias], [...state.emulationLost]], [[[8, 80]], [80]]);
+  assert.equal(maps.recordings.has(71), false, 'a clip goes with its tab (backlog 33)');
   // Stored with the rest and read back at boot.
   const boot = source.slice(source.indexOf('function persist() {'), source.indexOf('async function setEmulation('));
   for (const line of [
@@ -5744,4 +5750,166 @@ test('perf --load: the tab reloads in front and the answer gives the load, the p
     'layout shift 0.080 (1: at 900 ms 0.080 <div#banner>)',
     'slowest files: 640 ms /img/hero.jpg (210 KB) · 120 ms /app.js (51 KB)',
   ].join('\n'));
+});
+
+// --- record (backlog 33): a clip of a tab's steps as one animated PNG ----------
+const recordSource = source.slice(source.indexOf('// --- record <match> start|stop'), source.indexOf('// Cloud links stay on the public web'));
+// A PNG's CRC, worked out bit by bit (not the worker's table), and the chunks of a file.
+const crcBits = (bytes) => {
+  let c = ~0;
+  for (const b of bytes) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; }
+  return ~c >>> 0;
+};
+const pngChunk = (type, data) => {
+  const b = Buffer.alloc(12 + data.length);
+  b.writeUInt32BE(data.length);
+  b.write(type, 4, 'latin1');
+  data.copy(b, 8);
+  b.writeUInt32BE(crcBits(b.subarray(4, 8 + data.length)), 8 + data.length);
+  return b;
+};
+// A w×1 RGB picture of one colour, its IDAT in two chunks as an encoder may write it.
+const tinyPng = (w, rgb) => {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const z = deflateSync(Buffer.from([0, ...Array.from({ length: w }, () => rgb).flat()]));
+  return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', ihdr), pngChunk('sRGB', Buffer.from([0])), pngChunk('IDAT', z.subarray(0, 3)), pngChunk('IDAT', z.subarray(3)), pngChunk('IEND', Buffer.alloc(0))]));
+};
+const readChunks = (buf) => {
+  const out = [];
+  for (let at = 8; at < buf.length; ) {
+    const len = buf.readUInt32BE(at);
+    out.push({ type: buf.toString('latin1', at + 4, at + 8), data: buf.subarray(at + 8, at + 8 + len), crcOk: buf.readUInt32BE(at + 8 + len) === crcBits(buf.subarray(at + 4, at + 8 + len)) });
+    at += 12 + len;
+  }
+  return out;
+};
+
+test('record: the clip is one animated PNG — the first picture as it is with acTL after IHDR, fcTL and fdAT numbered in one sequence, every CRC good, 1.5 s a picture and 3 s on the last (backlog 33)', () => {
+  const context = vm.createContext({});
+  vm.runInContext(recordSource, context);
+  const frames = [tinyPng(2, [255, 0, 0]), tinyPng(2, [0, 255, 0]), tinyPng(2, [0, 0, 255])];
+  const out = Buffer.from(context.apng(frames, [1500, 1500, 3000]));
+  assert.deepEqual([...out.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10], 'the PNG signature');
+  const chunks = readChunks(out);
+  assert.deepEqual(chunks.map((c) => c.type), ['IHDR', 'acTL', 'sRGB', 'fcTL', 'IDAT', 'IDAT', 'fcTL', 'fdAT', 'fdAT', 'fcTL', 'fdAT', 'fdAT', 'IEND']);
+  assert.ok(chunks.every((c) => c.crcOk), "every chunk's CRC is good");
+  assert.deepEqual(chunks[0].data, readChunks(Buffer.from(frames[0]))[0].data, "the first picture's IHDR");
+  assert.deepEqual([chunks[1].data.readUInt32BE(0), chunks[1].data.readUInt32BE(4)], [3, 0], 'acTL: 3 pictures, played again and again');
+  assert.deepEqual(chunks.filter((c) => ['fcTL', 'fdAT'].includes(c.type)).map((c) => c.data.readUInt32BE(0)), [0, 1, 2, 3, 4, 5, 6], 'one sequence, from 0, no gap');
+  const fctl = (d) => [d.readUInt32BE(4), d.readUInt32BE(8), d.readUInt32BE(12), d.readUInt32BE(16), d.readUInt16BE(20), d.readUInt16BE(22), d[24], d[25]];
+  assert.deepEqual(chunks.filter((c) => c.type === 'fcTL').map((c) => fctl(c.data)), [[2, 1, 0, 0, 1500, 1000, 0, 0], [2, 1, 0, 0, 1500, 1000, 0, 0], [2, 1, 0, 0, 3000, 1000, 0, 0]], 'whole pictures at 0,0; 1.5 s, 1.5 s, then 3 s');
+  // Each picture's pixels arrive unchanged.
+  const pixels = (datas) => [...inflateSync(Buffer.concat(datas))];
+  const fdat = chunks.filter((c) => c.type === 'fdAT').map((c) => c.data.subarray(4));
+  assert.deepEqual(pixels(chunks.filter((c) => c.type === 'IDAT').map((c) => c.data)), [0, 255, 0, 0, 255, 0, 0]);
+  assert.deepEqual(pixels(fdat.slice(0, 2)), [0, 0, 255, 0, 0, 255, 0]);
+  assert.deepEqual(pixels(fdat.slice(2)), [0, 0, 0, 255, 0, 0, 255]);
+  assert.throws(() => context.apng([frames[0], tinyPng(3, [0, 0, 0])], [1500, 3000]), /^Error: picture 2 of the clip is not the size or kind of the first$/);
+});
+
+function recordHarness({ shoot = () => 'data:image/png;base64,UE5H', bitmaps = () => ({ width: 2560, height: 1600 }) } = {}) {
+  const shots = [];
+  const canvases = [];
+  const context = vm.createContext({
+    recordings: new Map(),
+    cloudLink: (l) => l === 'cloud',
+    findTab: async (msg) => { msg._tabId = 7; return { id: 7 }; },
+    chrome: { tabs: { get: async (id) => ({ id }) } },
+    cmdShot: async (tab, msg) => { shots.push([tab.id, JSON.stringify(msg)]); return shoot(shots.length); },
+    pngBitmap: async () => ({ ...bitmaps(shots.length), close() {} }),
+    OffscreenCanvas: class {
+      constructor(w, h) { this.drawn = { size: [w, h] }; canvases.push(this.drawn); }
+      getContext() { return { fillRect() {}, drawImage: (_bmp, ...at) => { this.drawn.image = at; }, fillText: (text, x, y) => { this.drawn.caption = [text, x, y]; } }; }
+      async convertToBlob(o) { this.drawn.type = o.type; return { arrayBuffer: async () => tinyPng(2, [canvases.length, 0, 0]).buffer }; }
+    },
+    fitText: (_c, text) => text,
+    b64FromBytes: (b) => Buffer.from(b).toString('base64'),
+    errText: (e) => String(e?.message ?? e),
+  });
+  vm.runInContext(commandsSource, context); // the worker's importScripts('commands.js')
+  vm.runInContext(recordSource, context);
+  const step = (msg) => context.recordStep({ urlMatch: 'a.test', _tabId: 7, ...msg });
+  const record = (action, more = {}) => context.cmdRecord({ type: 'record', urlMatch: 'a.test', action, _link: 'local', ...more });
+  return { context, shots, canvases, step, record };
+}
+
+test('record: start takes a picture; a step that can change the page adds one, a read and another tab\'s step none; pictures go one at a time in order; stop answers the clip with its steps, typed text as *** (backlog 33)', async () => {
+  const later = deferred();
+  const h = recordHarness({ shoot: (n) => (n === 2 ? later.promise : 'data:image/png;base64,UE5H') });
+  assert.equal(await h.record('start'), 'recording id:7 — a picture now and after every step on this tab that can change the page, each taken as shot takes it (the debugger attaches). Save it: record <match> stop <file.png>');
+  assert.deepEqual(h.shots, [[7, '{}']], "shot's own capture, its defaults: the viewport, png, 1280 px");
+  for (const type of ['snap', 'shot', 'measure', 'console', 'note']) h.step({ type });
+  h.step({ type: 'click', target: '@e5' });
+  h.step({ type: 'fill', target: '#name', value: 'hunter2' });
+  h.step({ type: 'click', target: '@e9', _tabId: 8 });
+  h.step({ type: 'navigate', url: 'https://a.test/next' });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(h.shots.length, 2, 'the fill waits for the click\'s picture, which is still being taken');
+  later.resolve('data:image/png;base64,UE5H');
+  const out = await h.record('stop');
+  assert.deepEqual(JSON.parse(JSON.stringify(out.steps)), ['1 start', '2 click @e5', '3 fill "#name" -- "***"', '4 nav https://a.test/next', '5 stop']);
+  assert.deepEqual(h.canvases.map((c) => c.caption[0]), ['1 · start', '2 · click @e5', '3 · fill "#name" -- "***"', '4 · nav https://a.test/next', '5 · stop'], 'in order, the value never written');
+  assert.doesNotMatch(JSON.stringify(out), /hunter2/);
+  assert.deepEqual([out.left, out.missed.length], [0, 0]);
+  // At most 1280 px wide, the bar under the picture, a png.
+  assert.deepEqual(JSON.parse(JSON.stringify(h.canvases[0])), { size: [1280, 832], image: [0, 0, 1280, 800], caption: ['1 · start', 12, 816], type: 'image/png' });
+  const clip = readChunks(Buffer.from(out.png, 'base64'));
+  assert.deepEqual([clip[1].type, clip[1].data.readUInt32BE(0), clip.filter((c) => c.type === 'fcTL').map((c) => c.data.readUInt16BE(20)).join()], ['acTL', 5, '1500,1500,1500,1500,3000']);
+  await assert.rejects(h.record('stop'), /^Error: no clip is recording in this tab — a clip lives in the extension's memory only, so it is gone once the extension reloads or updates, or the tab is closed or released; nothing was saved\. Start one: record <match> start$/);
+  h.step({ type: 'click', target: '@e5' });
+  assert.equal(h.shots.length, 5, 'no clip, no picture');
+});
+
+test('record: every picture is the first one\'s size; a second start starts over and says so; a picture that can\'t be taken is named at stop; a start without one starts nothing; a cloud link is refused (backlog 33)', async () => {
+  const sizes = { 1: [2560, 1600], 2: [800, 600], 4: [2560, 1500], 5: [1000, 1000] };
+  const h = recordHarness({ bitmaps: (n) => ({ width: sizes[n][0], height: sizes[n][1] }), shoot: (n) => { if (n === 3) throw new Error('CDP screenshot failed: gone'); return 'data:image/png;base64,UE5H'; } });
+  await h.record('start');
+  assert.match(await h.record('start'), /^started over: the clip this tab was recording is gone\. recording id:7 — /);
+  h.step({ type: 'scroll', target: 'down' });
+  h.step({ type: 'press', key: 'Enter' });
+  const out = await h.record('stop');
+  assert.deepEqual(h.canvases.map((c) => c.size.join('x') + ' ' + c.image.join(',')), ['1280x832 0,0,1280,800', '800x632 0,0,800,600', '800x632 0,0,800,469', '800x632 0,0,800,800'], "the new clip's first picture, narrower than 1280 px, keeps its width; later ones are scaled to it and padded or cut at the bottom");
+  assert.deepEqual(JSON.parse(JSON.stringify([out.steps, out.missed])), [['1 start', '3 press Enter', '4 stop'], ['2 scroll down: CDP screenshot failed: gone']]);
+  const none = recordHarness({ shoot: () => { throw new Error('Cannot attach to this target'); } });
+  await assert.rejects(none.record('start'), /^Error: no clip started: the first picture could not be taken — Cannot attach to this target$/);
+  await assert.rejects(none.record('stop'), /^Error: no clip is recording in this tab/);
+  await assert.rejects(h.record('start', { _link: 'cloud' }), /^Error: record is for the command line only/);
+  await assert.rejects(h.record('pause'), /^Error: usage: record <match> <start\|stop file\.png>$/);
+});
+
+test('record: a clip holds 100 pictures, the first 99 and the last, and says how many were left out (backlog 33)', async () => {
+  const h = recordHarness();
+  await h.record('start');
+  for (let i = 0; i < 101; i++) h.step({ type: 'click', target: '@e' + i });
+  const out = await h.record('stop');
+  assert.deepEqual([out.steps.length, out.steps[98], out.steps[99], out.left], [100, '99 click @e97', '103 stop', 3]);
+});
+
+test('record: a step\'s picture is asked for after its answer went out, and only when the command worked (backlog 33)', async () => {
+  const h = linksHarness({ handle: (msg) => { if (msg.type === 'click') throw new Error('element not found: #a'); return 'ok'; } });
+  await h.flush();
+  await h.sockets[0].open();
+  await h.sockets[0].recv({ id: 1, type: 'fill', urlMatch: 'x', target: '#a', value: 'v' });
+  await h.sockets[0].recv({ id: 2, type: 'click', urlMatch: 'x', target: '#a' });
+  assert.deepEqual(h.stepped, [['fill', 1]], "the fill's after its answer; the failed click's none");
+});
+
+test('record: a command on a tab whose last picture is still being taken waits for it, 5 s at most, so that picture shows its own step (backlog 33)', async () => {
+  const { context } = ownershipHarness({ driven: [7] });
+  const picture = deferred();
+  const timers = [];
+  Object.assign(context, { setTimeout: (_fn, ms) => timers.push(ms) });
+  vm.runInContext('recordings', context).set(7, { q: picture.promise });
+  let found = null;
+  const pending = context.findTab({ type: 'click', urlMatch: 'a.test', _link: 'local' }).then((tab) => { found = tab.id; });
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  assert.deepEqual([found, timers], [null, [5000]]);
+  picture.resolve();
+  await pending;
+  assert.equal(found, 7);
+  assert.equal(await context.findTab({ type: 'click', urlMatch: 'b.test', _link: 'local' }).then((t) => t.id), 8, 'a tab with no clip waits for nothing');
 });

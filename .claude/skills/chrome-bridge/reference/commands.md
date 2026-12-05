@@ -209,6 +209,20 @@ shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--c
                                       --box @e7 --label "New button" --box "#total" --label "Updated sum"
                                   The page is not touched (the boxes are drawn on the saved picture);
                                   an element outside the capture is an error that names it; not with --diff
+record <match> <start|stop file.png>
+                                  a clip of the tab's steps for a person or a pull request:
+                                  start takes a picture now, then one after every command on
+                                  the tab that can change the page and worked (taken after
+                                  its answer, with the step in a bar under it: "3 · click @e5",
+                                  typed text as ***); stop takes a last one and saves one
+                                  animated PNG (plays in Chrome, Firefox, GitHub; 1.5 s a
+                                  picture, 3 s on the last; ≤1280 px wide; ≤100 pictures —
+                                  the first 99 and the last). The answer lists them:
+                                  saved clip.png · 4 pictures: 1 start · 2 click @e5 · …
+                                  Each picture is a viewport shot through the debugger
+                                  (Chrome's bar shows). In the extension's memory only: an
+                                  extension reload or update, a release or a closed tab ends
+                                  it unsaved. The command line only
 fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]
                                   in-page fetch riding the logged-in session — login-walled
                                   JSON/feeds answer it without eval plumbing; binary needs

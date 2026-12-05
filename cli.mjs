@@ -498,6 +498,19 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     The page is not touched (the boxes are drawn on the
                                     saved picture); an element outside the capture is an
                                     error that names it; not with --diff
+  record <match> <start|stop file.png>
+                                    a clip of the tab's steps, for a person or a pull
+                                    request: start takes a picture now and one after every
+                                    command on the tab that can change the page and worked
+                                    (each written in a bar under it: "3 · click @e5", typed
+                                    text as ***); stop takes a last one and saves them as
+                                    one animated PNG (it plays in Chrome, Firefox and on
+                                    GitHub; 1.5 s a picture, 3 s on the last, at most 1280
+                                    px wide and 100 pictures: the first 99 and the last).
+                                    Each picture is a viewport shot, so Chrome's debugging
+                                    bar shows. The clip is kept in the extension's memory
+                                    only: an extension reload or update, a release or a
+                                    closed tab ends it unsaved. The command line only
   net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
                                     capture network for N ms, capped at 30s (CDP, one line per
                                     request, each naming its initiator: ⟵ script:line);
@@ -670,7 +683,8 @@ function usageOf(word) {
 }
 
 // Words agents reach for that are another command here.
-const OTHER_WORDS = { text: 'snap <match> --text', screenshot: 'shot', goto: 'nav' };
+// null: no guess — reload is two edits from record and from upload, which do something else.
+const OTHER_WORDS = { text: 'snap <match> --text', screenshot: 'shot', goto: 'nav', reload: null };
 
 function editDistance(a, b) {
   let row = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -1256,6 +1270,31 @@ async function runCommand(cmdName, args) {
       if (!args[0] || args.length > 2) fail('usage: cookies <match> [name]');
       print(await cmd({ type: 'cookies', urlMatch: args[0], ...(args.length > 1 ? { name: args[1] } : {}) }));
       break;
+
+    // A clip of a tab's steps (backlog 33): the extension takes the pictures and
+    // makes the animated PNG; this side checks the file name before anything
+    // runs, and writes the file. The command line only, like cookies.
+    case 'record': {
+      const [match, how, file, ...extra] = args;
+      if (!match || !['start', 'stop'].includes(how) || extra.length || (how === 'start') !== (file === undefined)) fail('usage: record <match> <start|stop file.png> — record <match> start, then the steps, then record <match> stop <file.png>');
+      if (how === 'stop') {
+        fileName(file, 'record <match> stop <file.png>');
+        if (!/\.png$/i.test(file)) fail(`the clip is an animated PNG: give a file name that ends in .png (record <match> stop ${file.replace(/\.[^./\\]*$/, '')}.png)`);
+      }
+      const out = await cmd({ type: 'record', urlMatch: match, action: how });
+      if (how === 'start') {
+        print(out);
+        break;
+      }
+      fs.mkdirSync(dirname(file), { recursive: true });
+      fs.writeFileSync(file, Buffer.from(out.png, 'base64'));
+      print(
+        `saved ${file} · ${out.steps.length} picture${out.steps.length === 1 ? '' : 's'}: ${out.steps.join(' · ')}` +
+          (out.left ? `\n${out.left} more were left out: a clip holds at most 100 pictures (or 16 MB), its first ones and the last` : '') +
+          (out.missed.length ? `\nno picture of: ${out.missed.join(' · ')}` : '')
+      );
+      break;
+    }
 
     // Where a download went (backlog 24): the newest files in the folder Chrome
     // saves to, with their full paths. Read from disk, so no extension

@@ -236,6 +236,18 @@ A picture a reviewer reads in five seconds: full resolution, with what changed b
 4. Don't view the full-resolution file in your own context to check it: the `boxed:` line is the check, or hand the picture to a subagent.
 5. Into the pull request or issue: GitHub has no API for attachments, its comment box is the uploader. `<repo>/recipes/github.com.md` → "put a local image into a pull request or issue text (nothing is posted)" gets the link with `upload` and posts nothing.
 
+## A clip of the steps
+
+For a person who wants to see what you did, or a pull request that shows a flow: one animated PNG with each step written under its picture, made in Chrome, no second program.
+
+1. `record <match> start` — a picture now. Then do the job as usual: after every command on that tab that can change the page and worked (`click`, `fill`, `nav`, `press`, `scroll`, `wait`, …) a picture is taken, after its answer, so the command takes no longer. Reads (`snap`, `shot`, `measure`) add none, nor does a failed step.
+2. `record <match> stop clip.png` — a last picture, and the file. The answer is the list: `saved clip.png · 5 pictures: 1 start · 2 click @e5 · 3 fill "#email" -- "***" · 4 press Enter · 5 stop`. That list is the check; there is no need to open the file.
+   - It plays in Chrome, Firefox and on GitHub: 1.5 s a picture and 3 s on the last, at most 1280 px wide. Typed text, a dialog's answer and upload paths are `***` in the bars, as in `history`; what the page shows is in the picture.
+   - At most 100 pictures (or 16 MB): past that the clip keeps the first ones and the last, and the answer says how many were left out. A step whose picture could not be taken is named under the list.
+   - Each picture is a viewport shot through the debugger, as `shot` takes it, so Chrome's debugging bar shows while you record, in a background tab too.
+   - The clip lives in the extension's memory only: an extension reload or update, `release`, ⏏ or a closed tab ends it unsaved (`stop` then says so). A second `start` starts over.
+3. Into a pull request: as any image, [A screenshot for a PR](#a-screenshot-for-a-pr) step 5.
+
 ## Before a screenshot people will see
 
 Four habits, each run once on a page with a late-loading line, two animations, a fixed header, a fixed bottom bar and a dialog (verified 2026-12-02, Chrome 158 on macOS, chrome-bridge 1.36.42).

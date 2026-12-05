@@ -808,6 +808,32 @@ s_boxes() {
   [ -n "$n0" ] && [ "$n0" = "$n1" ] && ok "the page has the same $n0 nodes after every boxed shot, the refused ones included" || bad "the page changed under the boxed shots (nodes: ${n0:-?} before, ${n1:-?} after)"
   "${CLI[@]}" shot "$U" "$OUT/box-after.png" --max 0 --profile "$P1" >"$L" 2>&1
   pxok "a plain shot after them holds no red: nothing was left on the page" "$OUT/box-after.png" "$W" nored
+  # backlog 33: record — a picture at start, one after each click, one at
+  # stop, saved as one animated PNG (acTL: its frame count) with the steps in
+  # the answer. The pictures are shot's capture, so a hidden tab takes them too.
+  rm -f "$OUT/record.png"
+  "${CLI[@]}" record "$U" start --profile "$P1" >"$L" 2>&1
+  assert_grep "record start takes the first picture and names the way to save" "$L" '^recording id:[0-9]+ — a picture now .*Save it: record <match> stop <file\.png>$'
+  "${CLI[@]}" click "$U" '#save' --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" click "$U" '#total' --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" record "$U" stop "$OUT/record.png" --profile "$P1" >"$L" 2>&1
+  assert_grep "record stop lists each step it has a picture of" "$L" "^saved $OUT/record\.png · 4 pictures: 1 start · 2 click .*save.* · 3 click .*total.* · 4 stop$"
+  assert_ngrep "record stop missed no picture" "$L" 'no picture of|ERROR'
+  r=$(node -e '
+    const b = require("fs").readFileSync(process.argv[1]);
+    if (b.readUInt32BE(0) !== 0x89504e47) { console.log("not a PNG"); process.exit(); }
+    let frames = 0, actl = -1;
+    for (let o = 8; o + 8 <= b.length; o += 12 + b.readUInt32BE(o)) {
+      const t = b.toString("latin1", o + 4, o + 8);
+      if (t === "acTL") actl = b.readUInt32BE(o + 8);
+      if (t === "fcTL") frames++;
+    }
+    const w = b.readUInt32BE(16);
+    console.log(actl >= 4 && frames === actl && w <= 1280 ? "ok" : `acTL ${actl}, ${frames} fcTL, ${w} px wide`);
+  ' "$OUT/record.png" 2>&1)
+  [ "$r" = ok ] && ok "record saves an animated PNG (acTL) of at least 4 pictures, at most 1280 px wide" || bad "record's file is no animated PNG of 4 pictures (${r:-no file})"
+  "${CLI[@]}" record "$U" stop "$OUT/record2.png" --profile "$P1" >"$L" 2>&1 && bad "a second record stop must fail" || true
+  assert_grep "a second stop says the clip is gone and how to start one" "$L" '^ERROR: no clip is recording in this tab .*Start one: record <match> start$'
   "${CLI[@]}" close "$U" --profile "$P1" >/dev/null 2>&1
   # a strict CSP refuses injected code; a boxed shot there needs nothing more
   # than the debugger shot already holds, and leaves none attached

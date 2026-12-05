@@ -55,6 +55,19 @@ test('registry entries are well-formed and every name or alias resolves once', (
   assert.equal(C.lookup('constructor'), null);
 });
 
+test('record (backlog 33): the command line\'s own, like cookies — the shared parser refuses it, no tool names it, it changes no page and writes a file, and its usage is the CLI\'s', async () => {
+  const e = C.lookup('record');
+  assert.equal(json([e.scope, e.readOnly, e.destructive, e.diskBound, e.pageCode, e.usage]), json(['local-only', true, false, 'file.png', false, 'record <match> <start|stop file.png>']));
+  await assert.rejects(() => parse('record m start'), /^Error: record is local-only — /);
+  assert.ok(!C.TOOLS.some((t) => t.command === 'record') && !C.TOOLS.find((t) => t.name === 'chrome_batch').description.includes('record'));
+  // The worker takes a picture after a step whose command is not readOnly: never after a read, never after record itself.
+  assert.deepEqual(['click', 'navigate', 'fill', 'wait', 'eval'].map((w) => C.lookup(w).readOnly), [false, false, false, false, false]);
+  assert.deepEqual(['snap', 'shot', 'record', 'note'].map((w) => C.lookup(w).readOnly), [true, true, true, true]);
+  const cli = fs.readFileSync(new URL('../cli.mjs', import.meta.url), 'utf8');
+  assert.ok(cli.includes(`\n  ${e.usage}\n`), "the registry's usage is cli.mjs USAGE's synopsis line");
+  assert.ok(cli.includes("fail(`the clip is an animated PNG: give a file name that ends in .png"), 'the CLI refuses a file that is no .png before anything is sent');
+});
+
 test('parse returns the wire message plus render-only view, canonical name for aliases', async () => {
   assert.equal(json(await parse('navigate m https://a.test --diff')), json({ name: 'nav', msg: { type: 'navigate', urlMatch: 'm', url: 'https://a.test', diff: true }, view: {} }));
   assert.equal(json(await parse('tabs github')), json({ name: 'tabs', msg: { type: 'tabs' }, view: { match: 'github' } }));

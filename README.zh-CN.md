@@ -188,6 +188,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 - 读取页面的「复制」按钮放进剪贴板的内容:`clipboard`(只在命令行里可用,云端 AI 应用永远用不了)。
 - 点击画布、地图或图表上的一个点,或者另一个网站的框架里的输入框:`click <tab> --at 640,380 --trusted`。
 - 把页面按标签页里现在的样子存成 PDF:`shot <tab> page.pdf`。
+- 给别人或拉取请求看智能体做了什么:先 `record <tab> start`,再做各个步骤,最后 `record <tab> stop clip.png` 存成一个动态 PNG,每一步之后一张图,图下面写着这一步(只在命令行里可用)。
 - 在编辑器里选中一个词,再点页面的「加粗」:`select <tab> <editor> "ready"`,然后 `click`。
 - 右键点击元素,打开页面自己的菜单:`click <tab> <element> --right`(加 `--trusted` 就是真实的右键点击)。
 - 不调整窗口大小就能看页面的移动端视图:`emulate <tab> 390 844 mobile`。
@@ -249,7 +250,7 @@ table "1. Playa Phone (playaphone.com) 122 poin… hide | 41 comments" @e14
 
 操作标签页的命令都接受一个 `<match>`:标签页 URL 或标题的一部分,或精确的 `id:<tabId>`。`node cli.mjs help <command>` 只打印该命令的用法。包含所有参数的完整参考见 [reference/commands.md](.claude/skills/chrome-bridge/reference/commands.md),注意事项见 [reference/recipes.md](.claude/skills/chrome-bridge/reference/recipes.md#gotchas)。
 
-- **读取:** `snap` · `shot` · `measure` · `perf` · `console` · `net` · `fetch` · `eval` · `ask`
+- **读取:** `snap` · `shot` · `record` · `measure` · `perf` · `console` · `net` · `fetch` · `eval` · `ask`
 - **操作:** `click` · `fill` · `type` · `paste` · `press` · `hover` · `drag` · `scroll` · `upload` · `clear` · `dialog`
 - **标签页:** `tabs` · `open` · `nav` · `close` · `activate` · `wait`(`--js` 轮询页面条件,`--human` 把标签页交给你)
 - **设备视图:** `emulate` · `unemulate` · `resize` · `grid`

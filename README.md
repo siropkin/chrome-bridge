@@ -190,6 +190,7 @@ Writing your own agent loop? Skip the CLI and send JSON to `POST http://127.0.0.
 - Read what a page's Copy button put on the clipboard: `clipboard` (the command line only, never a cloud AI app).
 - Click a point of a canvas, a map or a chart, or a field inside another website's frame: `click <tab> --at 640,380 --trusted`.
 - Save a page as a PDF, as it is now in the tab: `shot <tab> page.pdf`.
+- Show a person or a pull request what the agent did: `record <tab> start`, the steps, then `record <tab> stop clip.png` saves one animated PNG with a picture after each step and the step written under it (the command line only).
 - Select a word in an editor, then press the page's Bold: `select <tab> <editor> "ready"`, then `click`.
 - Right-click something to open the page's own menu: `click <tab> <element> --right` (add `--trusted` for a real right click).
 - See a page in a mobile view without resizing your window: `emulate <tab> 390 844 mobile`.
@@ -251,7 +252,7 @@ You're giving an agent your logged-in browser, so the design assumes you want to
 
 Commands that work on a tab take a `<match>`: part of the tab's URL or title, or an exact `id:<tabId>`. `node cli.mjs help <command>` prints one command's usage. The full reference, with every flag, is in [reference/commands.md](.claude/skills/chrome-bridge/reference/commands.md); gotchas are in [reference/recipes.md](.claude/skills/chrome-bridge/reference/recipes.md#gotchas).
 
-- **Read:** `snap` · `shot` · `measure` · `perf` · `console` · `net` · `fetch` · `eval` · `ask`
+- **Read:** `snap` · `shot` · `record` · `measure` · `perf` · `console` · `net` · `fetch` · `eval` · `ask`
 - **Act:** `click` · `fill` · `type` · `paste` · `press` · `hover` · `drag` · `scroll` · `upload` · `clear` · `dialog`
 - **Tabs:** `tabs` · `open` · `nav` · `close` · `activate` · `wait` (`--js` polls a page condition, `--human` hands a tab to you)
 - **Device view:** `emulate` · `unemulate` · `resize` · `grid`

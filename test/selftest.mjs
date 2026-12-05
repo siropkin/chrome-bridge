@@ -241,6 +241,7 @@ try {
   // connect fake extension
   const ext = await wsClient(PORT, 'alpha-test');
   let lastShot = null;
+  const recordMsgs = [];
   // A real 1x1 PNG — imgDims parses the IHDR header to print dimensions, so
   // the suite exercises the parse for real (a fake payload never did).
   const PNG1x1 = Buffer.from(
@@ -290,6 +291,13 @@ try {
       return respond({ echo: msg.code.length, world: msg.world, match: msg.urlMatch, label: msg.label || null });
     }
     if (msg.type === 'big') return respond('x'.repeat(3 * 1024 * 1024)); // 3 MB — exercises 64-bit frames
+    // record (backlog 33): the CLI writes the clip the extension made, and says what is in it.
+    if (msg.type === 'record') {
+      recordMsgs.push(msg);
+      if (msg.action === 'start') return respond(`recording id:1 — ${msg.urlMatch}`);
+      const lossy = msg.urlMatch === 'lossy.example';
+      return respond({ png: PNG1x1.toString('base64'), steps: ['1 start', '2 click @e5', lossy ? '105 stop' : '3 stop'], left: lossy ? 101 : 0, missed: lossy ? ['3 press Enter: CDP screenshot failed'] : [] });
+    }
     if (msg.type === 'echo-text') return respond(msg.text);
     if (msg.type === 'shot') {
       lastShot = msg;
@@ -587,6 +595,30 @@ try {
   assert(cookiesOne.status === 0 && cookiesOne.stdout.includes('"type":"cookies"') && cookiesOne.stdout.includes('"name":"sid"'), 'cli cookies <match> <name> asks for that cookie', cookiesOne.stdout + cookiesOne.stderr);
   const cookiesBad = await cli('cookies');
   assert(cookiesBad.status !== 0 && cookiesBad.stderr.includes('usage: cookies <match> [name]'), 'cli cookies needs a <match>', cookiesBad.stdout + cookiesBad.stderr);
+  // record (backlog 33): a file that is no .png, or a wrong form, is refused before anything is sent.
+  const clipPath = scratchFile('clip-dir/steps.png');
+  const recordGif = await cli('record', 'example.com', 'stop', scratchFile('steps.gif'));
+  assert(recordGif.status !== 0 && recordGif.stderr.includes('the clip is an animated PNG: give a file name that ends in .png (record <match> stop ') && recordGif.stderr.includes('steps.png)'), 'cli record stop refuses a file that is no .png, and names the .png one', recordGif.stdout + recordGif.stderr);
+  for (const argv of [['record', 'example.com'], ['record', 'example.com', 'start', clipPath], ['record', 'example.com', 'stop'], ['record', 'example.com', 'pause']]) {
+    const r = await cli(...argv);
+    assert(r.status !== 0 && r.stderr.includes('usage: record <match> <start|stop file.png> — record <match> start, then the steps, then record <match> stop <file.png>'), `cli ${argv.join(' ')} is a usage error`, r.stdout + r.stderr);
+  }
+  assert(recordMsgs.length === 0, 'cli record: nothing reached the extension for a refused form', JSON.stringify(recordMsgs));
+  const recordStart = await cli('record', 'example.com', 'start');
+  assert(recordStart.status === 0 && recordStart.stdout.trim() === 'recording id:1 — example.com' && recordMsgs[0]?.action === 'start', 'cli record start asks the extension and prints its answer', recordStart.stdout + recordStart.stderr);
+  const recordStop = await cli('record', 'example.com', 'stop', clipPath);
+  assert(
+    recordStop.status === 0 && fs.readFileSync(clipPath).equals(PNG1x1) && recordStop.stdout.trim() === `saved ${clipPath} · 3 pictures: 1 start · 2 click @e5 · 3 stop`,
+    'cli record stop writes the clip (making its folder) and lists what is in it',
+    recordStop.stdout + recordStop.stderr
+  );
+  const recordLossy = await cli('record', 'lossy.example', 'stop', clipPath);
+  assert(
+    recordLossy.status === 0 && recordLossy.stdout.includes('\n101 more were left out: a clip holds at most 100 pictures (or 16 MB), its first ones and the last\nno picture of: 3 press Enter: CDP screenshot failed'),
+    'cli record stop says how many pictures were left out and which steps have none',
+    recordLossy.stdout + recordLossy.stderr
+  );
+  fs.rmSync(scratchFile('clip-dir'), { recursive: true, force: true });
   // downloads (backlog 24): the newest files of the folder, newest first, full paths.
   const dlDir = fs.mkdtempSync(join(tmpdir(), 'bridge-dl-'));
   fs.writeFileSync(join(dlDir, 'old.txt'), 'a');
