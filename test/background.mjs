@@ -5242,6 +5242,38 @@ test('drag: a source in the browser\'s own drag and drop goes as real input, and
   assert.match(hover, /\(moved \? '' : ' — no observable page effect: the app may ignore synthetic hovers — retry with --trusted'\)/);
 });
 
+test('a drag the bridge made real input by itself, refused with nothing sent (a cloud page holding an off-limits frame, a hidden tab the emulation does not bring in front), goes as the synthetic drag with a note; a --trusted the agent gave keeps the refusal (review L5: "Run it again without --trusted", a flag the agent never gave)', async () => {
+  const FRAME = "this page holds a frame from secure.chase.com, a website the user blocked for Cloud AI apps.";
+  const run = async (why, auto) => {
+    const h = cdpActionHarness({ pause: 'never' });
+    if (why === 'frame') h.state.frame = true;
+    else Object.assign(h.state, { hidden: true, stuck: true });
+    h.context.setTimeout = (fn) => fn();
+    h.context.FRAME_UNDER_INPUT = offLimitsContext().FRAMES.FRAME_UNDER_INPUT;
+    h.context.refuseOffLimitsFrame = async (_tabId, _msg, outcome) => { if (h.state.frame) throw Object.assign(new Error(FRAME + ' ' + outcome), { offLimits: true }); };
+    const { runEval } = h.context;
+    h.context.runEval = async (tabId, payload) => (payload === 'synthetic' ? 'dragged #from onto #to' : runEval(tabId, payload));
+    h.context.dragSrc = (from, to) => (assert.deepEqual([from, to], ['#from', '#to']), 'synthetic');
+    vm.runInContext(source.slice(source.indexOf('const NATIVE_DRAG = '), source.indexOf('// Drag one element onto another')), h.context);
+    const msg = { ...cdpActionMessage('drag', false), ...(auto ? { _found: { id: 7 }, _notes: [vm.runInContext('NATIVE_DRAG', h.context)] } : {}) };
+    return { h, msg, out: await runCdpAction(h.context, msg).catch((e) => e) };
+  };
+  for (const why of ['frame', 'hidden']) {
+    const { h, msg, out } = await run(why, true);
+    assert.equal(out, 'dragged #from onto #to', why);
+    assert.equal(msg.trusted, false);
+    assert.deepEqual(h.mutations(), [], 'no real input went out');
+    assert.equal(msg._notes.length, 1);
+    assert.match(msg._notes[0], /^the page uses the browser's own drag and drop, which only real input starts, and real input was refused here with nothing sent, so this drag went as synthetic input, which such a page may ignore\. Real input was refused: /);
+    assert.doesNotMatch(msg._notes[0], /--trusted/, 'names no flag');
+    assert.ok(msg._notes[0].endsWith(why === 'frame' ? FRAME : "the tab is hidden, and focus emulation did not make the page count as in front (activate <match> brings it in front: it takes the person's tab)."), msg._notes[0]);
+    // The agent's own --trusted: its refusal stands, in its words.
+    const asked = await run(why, false);
+    assert.match(String(asked.out?.message), /without --trusted: it then acts only on the element you name$|Or drop --trusted \(synthetic input works on hidden tabs\)$/);
+    assert.equal(asked.msg.trusted, true);
+  }
+});
+
 test('a click on a link that opens a new tab: a synthetic one opens it in the background, a real one keeps the person\'s tab in front; each is marked and named (backlog 4, 11)', async () => {
   const NO = ' — no observable page effect: the app may ignore synthetic clicks — retry with --trusted';
   const blocked = watchedWorker({ dialogs: [], copy: [], reqs: 0, pending: 0, changed: false, newTab: { href: 'http://x.test/verify', trusted: false } });

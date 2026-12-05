@@ -5764,7 +5764,8 @@ async function inFront(tab, msg, or, fn) {
       if (i) await new Promise((r) => setTimeout(r, 50));
       vis = await runEval(tab.id, 'document.visibilityState').catch(() => null);
     }
-    if (vis === 'hidden') throw new Error(`tab is hidden, and focus emulation did not make the page count as in front, so trusted input would fire nothing there. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that). Or ${or}`);
+    // unsent: why, in a sentence that names no flag (a drag the bridge made real input by itself falls back on it).
+    if (vis === 'hidden') throw Object.assign(new Error(`tab is hidden, and focus emulation did not make the page count as in front, so trusted input would fire nothing there. Run activate <match>, then this command again (it takes the person's tab, and brings Chrome's window forward if the tab still reads hidden after that). Or ${or}`), { unsent: "the tab is hidden, and focus emulation did not make the page count as in front (activate <match> brings it in front: it takes the person's tab)." });
     return await fn();
   } finally {
     try {
@@ -5791,7 +5792,9 @@ async function inFront(tab, msg, or, fn) {
 async function trustedInput(tab, msg, beforeDispatch = () => {}) {
   const point = (target, coverage, ripple, again) => runEval(tab.id, trustedPointSrc(target, coverage, ripple, again)).then((s) => JSON.parse(s));
   // Right before each dispatch, so a frame that arrived while aiming counts (cloud links only).
-  const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT);
+  const noFrame = () => refuseOffLimitsFrame(tab.id, msg, FRAME_UNDER_INPUT).catch((e) => {
+    throw Object.assign(e, { unsent: e.message.slice(0, -FRAME_UNDER_INPUT.length).trim() });
+  });
   let res;
   // First-ever command on a fresh tab: let the in-flight auto-mark land
   // BEFORE the suppression window below, or its injectBanner can arrive
@@ -6123,6 +6126,11 @@ const nativeDragSrc = (from) => `(() => {
   return !!el.closest('[draggable="true"]');
 })()`;
 const NATIVE_DRAG = "the page uses the browser's own drag and drop, which only real input starts, so this drag was sent as real input (--trusted)";
+// Real input the agent never asked for, refused with nothing sent (a cloud
+// link's page holds an off-limits frame; a hidden tab focus emulation can't
+// bring in front): the refusal's "run it again without --trusted" named a flag
+// the agent never gave, and every retry ended the same (review L5).
+const NATIVE_DRAG_UNSENT = "the page uses the browser's own drag and drop, which only real input starts, and real input was refused here with nothing sent, so this drag went as synthetic input, which such a page may ignore. Real input was refused: ";
 
 // Drag one element onto another: a real pointerdown, interpolated pointermove
 // steps dispatched on the element under the pointer (dnd-kit/Sortable hit-test
@@ -9201,7 +9209,12 @@ async function handle(msg) {
   // (isTrusted=true events). Before the synthetic group so the flag wins.
   if (msg.trusted && ['click', 'press', 'type', 'hover', 'drag'].includes(msg.type)) {
     const tab = msg._found || (await findTab(msg));
-    return await inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch)));
+    return await inFront(tab, msg, 'drop --trusted (synthetic input works on hidden tabs)', () => actAndVerify(tab.id, msg, (beforeDispatch) => trustedInput(tab, msg, beforeDispatch))).catch((e) => {
+      if (!msg._found || !e?.unsent) throw e; // _found: the drag above, made real input by the bridge itself
+      msg.trusted = false;
+      msg._notes = msg._notes.map((n) => (n === NATIVE_DRAG ? NATIVE_DRAG_UNSENT + e.unsent : n));
+      return actAndVerify(tab.id, msg, () => runEval(tab.id, dragSrc(msg.from, msg.to)));
+    });
   }
 
   if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type)) {

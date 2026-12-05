@@ -81,9 +81,11 @@ drag <match> <@ref|css> <@ref|css> [--diff] [--trusted]
                                   so isTrusted-checking apps (canvas tools) ignore it;
                                   --trusted = CDP Input (isTrusted, and legacy HTML5
                                   dragstart/drop fire too). A source in the browser's own
-                                  drag and drop (draggable="true") always goes as real
-                                  input, and a ⚠ line says so; a synthetic drag nothing
-                                  reacted to ends 'no observable page effect'
+                                  drag and drop (draggable="true") goes as real input, and
+                                  a ⚠ line says so (where real input is refused with
+                                  nothing sent, it goes synthetic, and the line says why);
+                                  a synthetic drag nothing reacted to ends 'no observable
+                                  page effect'
 dialog <match> accept|dismiss [--text s]
                                   answer a page's pop-up question (alert, confirm, prompt;
                                   --text answers a prompt). Give it BEFORE the step that

@@ -370,9 +370,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     drag an element onto another (synthetic pointer sequence —
                                     apps that check isTrusted ignore it; --trusted = CDP Input,
                                     isTrusted=true, legacy HTML5 dragstart/drop fire). A source
-                                    in the browser's own drag and drop (draggable="true") always
-                                    goes as real input, and a ⚠ line says so; a synthetic drag
-                                    nothing reacted to ends 'no observable page effect'
+                                    in the browser's own drag and drop (draggable="true") goes as
+                                    real input, and a ⚠ line says so (where real input is refused
+                                    with nothing sent, it goes synthetic, and the line says why);
+                                    a synthetic drag nothing reacted to ends 'no observable page
+                                    effect'
   dialog <match> accept|dismiss [--text s]
                                     answer a page's pop-up question (alert, confirm, prompt;
                                     --text answers a prompt). Give it BEFORE the step that
