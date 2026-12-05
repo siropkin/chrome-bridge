@@ -634,8 +634,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     perf says it). The page believes it is seen (read
                                     receipts, autoplay) and Chrome's debugging bar stays:
                                     unemulate when done. --trusted input, upload --chooser,
-                                    scroll --until, perf --load and dark|light switch it on by
-                                    themselves for their one command when the tab is not in front;
+                                    scroll --until, perf --load and dark|light (and the
+                                    unemulate that ends them) switch it on by themselves for
+                                    their one command when the tab is not in front;
                                     'dark' or 'light': the page's colour-scheme setting, for
                                     this tab only; 'offline' or 'slow' (2 s a request, 50 kB/s):
                                     this tab's network, seen on its next request (a reload);

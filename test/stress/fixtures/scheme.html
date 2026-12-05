@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress colour scheme</title>
+</head>
+<body>
+  <h1>Colour scheme</h1>
+  <p id="said">Not changed yet.</p>
+  <script>
+    // backlog 22 and its K5 follow-up: the page's own listener, as a site's
+    // theme switch has it. A background tab hears a change only on a drawn frame.
+    window.__mm = [];
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+      window.__mm.push(e.matches ? 'dark' : 'light');
+      document.getElementById('said').textContent = e.matches ? 'Dark theme is on' : 'Light theme is on';
+    });
+  </script>
+</body>
+</html>

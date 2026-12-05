@@ -3078,6 +3078,9 @@ const NETWORK_MODES = {
   online: { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 },
 };
 const emulatedNet = new Map(); // tabId -> NETWORK_MODES entry in effect
+// One drawn frame: a page hears a change of its media ('change' on its
+// matchMedia) only when Chrome draws one, and a background tab draws none.
+const ONE_FRAME = 'new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(true), 0)))';
 
 async function setEmulation(tabId, { width, height, mobile, focus, dsf, scheme, network, geo }) {
   // The emulation share in cdpRefs is owned by emulatedTabs membership, not by
@@ -9349,11 +9352,10 @@ async function handle(msg) {
     if (msg.network === 'online' && !emulatedTabs.has(tab.id)) return { id: tab.id, network: 'online', note: "this tab's network was not emulated (no emulate offline or slow is on it), so it is online already: nothing changed" };
     await withCdp(tab.id, () => setEmulation(tab.id, msg));
     if (msg.scheme) {
-      // A page hears of the change ('change' on its matchMedia) only when
-      // Chrome draws a frame, and a background tab draws none: the colours
-      // changed and the page's own script never knew (seen by hand). One
-      // frame under the lent focus emulation tells it.
-      await inFront(tab, msg, 'run emulate <match> focus, then this again', () => runEval(tab.id, 'new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(true), 0)))').catch(() => null));
+      // On a background tab the colours changed and the page's own script
+      // never knew (seen by hand): one frame under the lent focus emulation
+      // tells it (ONE_FRAME).
+      await inFront(tab, msg, 'run emulate <match> focus, then this again', () => runEval(tab.id, ONE_FRAME).catch(() => null));
       return { id: tab.id, scheme: msg.scheme };
     }
     if (msg.network)
@@ -9375,7 +9377,19 @@ async function handle(msg) {
 
   if (msg.type === 'unemulate') {
     const tab = await findTab(msg);
+    // The end of dark or light mode needs a drawn frame too, as emulate's
+    // start does (seen by hand: the page's own line kept the old mode). One
+    // is drawn when the scheme the page reads changed.
+    const dark = () => runEval(tab.id, "matchMedia('(prefers-color-scheme: dark)').matches").catch(() => null);
+    const was = await dark();
     await withCdp(tab.id, () => clearEmulation(tab.id));
+    if (was !== null && was !== (await dark())) {
+      try {
+        await inFront(tab, msg, 'unemulate <match> again', () => runEval(tab.id, ONE_FRAME).catch(() => null));
+      } catch {
+        return { id: tab.id, note: 'the emulation ended; the page hears that dark or light mode ended when it is next shown' };
+      }
+    }
     return { id: tab.id };
   }
 

@@ -588,9 +588,30 @@ test('emulate dark|light on a background tab draws one frame under lent focus, s
     inFront: async (tab, _msg, _or, fn) => { steps.push('front'); return fn(); },
     runEval: async (_id, code) => { steps.push(/requestAnimationFrame/.test(code) ? 'frame' : code); return true; },
   });
-  vm.runInContext('async function emu(msg) {\n' + block + '\n}}', context); // the block leaves the emulate branch open
+  vm.runInContext(source.slice(source.indexOf('const ONE_FRAME ='), source.indexOf('\n', source.indexOf('const ONE_FRAME ='))) + '\nasync function emu(msg) {\n' + block + '\n}}', context); // the block leaves the emulate branch open
   assert.deepEqual({ ...(await context.emu({ type: 'emulate', urlMatch: 'x', scheme: 'dark' })) }, { id: 7, scheme: 'dark' });
   assert.deepEqual(steps, ['set dark', 'front', 'frame']);
+});
+
+test('unemulate that ends dark or light mode draws one frame under lent focus, so the page hears it; one that changes no scheme draws none (seen by hand: a hidden page kept saying "Dark theme is on")', async () => {
+  const start = source.indexOf("  if (msg.type === 'unemulate') {");
+  const block = source.slice(start, source.indexOf("  if (msg.type === 'resize') {", start));
+  const run = async ({ dark, osDark = false, stuck = false }) => {
+    const steps = [];
+    const context = vm.createContext({
+      findTab: async () => ({ id: 7 }),
+      withCdp: async (_id, fn) => fn(),
+      clearEmulation: async () => { steps.push('clear'); dark = osDark; },
+      inFront: async (tab, _msg, _or, fn) => { steps.push('front'); if (stuck) throw new Error('tab is hidden, and focus emulation did not make the page count as in front'); return fn(); },
+      runEval: async (_id, code) => { if (/requestAnimationFrame/.test(code)) return steps.push('frame'); if (dark === undefined) throw new Error('cannot script this page'); steps.push('read ' + dark); return dark; },
+    });
+    vm.runInContext(source.slice(source.indexOf('const ONE_FRAME ='), source.indexOf('\n', source.indexOf('const ONE_FRAME ='))) + '\nasync function unemu(msg) {\n' + block + '\n}', context);
+    return { said: { ...(await context.unemu({ type: 'unemulate', urlMatch: 'x' })) }, steps };
+  };
+  assert.deepEqual(await run({ dark: true }), { said: { id: 7 }, steps: ['read true', 'clear', 'read false', 'front', 'frame'] });
+  assert.deepEqual(await run({ dark: true, osDark: true }), { said: { id: 7 }, steps: ['read true', 'clear', 'read true'] }, 'the computer is dark too: nothing changed for the page');
+  assert.deepEqual(await run({ dark: undefined }), { said: { id: 7 }, steps: ['clear'] }, 'a page that cannot be read: no frame');
+  assert.deepEqual(await run({ dark: true, stuck: true }), { said: { id: 7, note: 'the emulation ended; the page hears that dark or light mode ended when it is next shown' }, steps: ['read true', 'clear', 'read false', 'front'] });
 });
 
 test('emulate dark|light|offline|slow|online|geo: each sends its one setting for this tab, unemulate clears them all, and a net capture puts the network back after its Network.disable (backlog 22, 29, 30)', async () => {

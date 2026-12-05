@@ -661,6 +661,19 @@ s_focus() {
   rc=$("${CLI[@]}" eval "$RC" 'window.__rc.join(" ")' --profile "$P1" 2>/dev/null)
   [ "$rc" = "menu:false menu:true none:true" ] && ok "the page got each right click untouched, the real ones as real" || bad "right clicks as the page got them: ${rc:-nothing} (want: menu:false menu:true none:true)"
   "${CLI[@]}" close "$RC" --profile "$P1" >/dev/null 2>&1
+  # backlog 22 and its follow-up (K5): on a hidden tab the page's own listener hears dark or light mode start, and end
+  local SC="scheme.html?x=focus" os other heard
+  "${CLI[@]}" open "$FX/$SC" --profile "$P1" >/dev/null 2>&1
+  os=$("${CLI[@]}" eval "$SC" "matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'" --profile "$P1" 2>/dev/null)
+  other=dark; [ "$os" = dark ] && other=light
+  "${CLI[@]}" emulate "$SC" "$other" --profile "$P1" >/dev/null 2>&1
+  heard=$("${CLI[@]}" eval "$SC" 'window.__mm.join(" ")' --profile "$P1" 2>/dev/null)
+  [ "$heard" = "$other" ] && ok "emulate $other on a hidden tab: the page's own listener hears it" || bad "emulate $other on a hidden tab: the page's listener heard '${heard}' (want: $other; the computer reads ${os:-nothing})"
+  "${CLI[@]}" unemulate "$SC" --profile "$P1" >"$L" 2>&1
+  heard=$("${CLI[@]}" eval "$SC" 'window.__mm.join(" ")' --profile "$P1" 2>/dev/null)
+  [ "$heard" = "$other $os" ] && ok "unemulate on a hidden tab: the page's own listener hears $other mode end" || bad "unemulate on a hidden tab: the page's listener heard '${heard}' (want: $other $os; unemulate said: $(head -c 200 "$L"))"
+  [ "$("${CLI[@]}" eval "$SC" 'document.visibilityState' --profile "$P1" 2>/dev/null)" = hidden ] && ok "and the tab is hidden again after it" || bad "the tab is hidden again after unemulate"
+  "${CLI[@]}" close "$SC" --profile "$P1" >/dev/null 2>&1
   # backlog 20: a point of a canvas
   local CL="canvas.html?x=focus"
   "${CLI[@]}" open "$FX/$CL" --profile "$P1" >/dev/null 2>&1
