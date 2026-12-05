@@ -8172,21 +8172,29 @@ async function cmdUpload(tab, msg) {
       ${DEEPQ}
       const sel = ${JSON.stringify(msg.target)};
       const el = mustQuery(sel);
-      let input = el.tagName === 'INPUT' && el.type === 'file' ? el : el.querySelector?.('input[type=file]');
+      // A label ties a box to its input elsewhere: the box is the label, sits
+      // in it, or holds it (label for=).
+      const byLabel = (l) => (l?.control?.type === 'file' ? l.control : null);
+      let input = el.tagName === 'INPUT' && el.type === 'file' ? el : el.querySelector?.('input[type=file]') || byLabel(el.closest?.('label')) || [...(el.querySelectorAll?.('label') || [])].map(byLabel).find(Boolean);
       let note = '';
       // No parent-subtree fallback: from a stray target (a heading) it would
       // pick some unrelated input. A drop box keeps its input elsewhere
       // (backlog 17: "no file input at or inside @e2", and the agent had to
       // find --chooser in the help): the page's only file input is used and
-      // named; several are listed; none names --chooser.
+      // named, with its label, and said to be outside the box, since it may
+      // be another one (an avatar picker: Part 2 review); several are listed;
+      // none names --chooser.
       if (!input) {
         const all = [...document.querySelectorAll('input[type=file]')];
-        const name = (i) => 'input' + (i.id ? '#' + i.id : '') + (i.name ? '[name="' + i.name + '"]' : '') + (i.accept ? ' (accepts ' + i.accept + ')' : '');
+        const name = (i) => {
+          const l = (i.labels?.[0]?.textContent || i.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 40);
+          return 'input' + (i.id ? '#' + i.id : '') + (i.name ? '[name="' + i.name + '"]' : '') + (l ? ' "' + l + '"' : '') + (i.accept ? ' (accepts ' + i.accept + ')' : '');
+        };
         const miss = 'no file input at or inside ' + sel;
         if (!all.length) throw new Error(miss + ', and the page has none: it opens the file picker from a button — upload <match> <that button> <file...> --chooser');
         if (all.length > 1) throw new Error(miss + ' — the page has ' + all.length + ': ' + all.slice(0, 6).map(name).join(', ') + '. Target one of them (a css selector), or the button that opens the picker with --chooser');
         input = all[0];
-        note = " (no file input at or inside " + sel + ", so the page's only one was used: " + name(input) + ')';
+        note = " (no file input at or inside " + sel + ", so the page's only one took the file: " + name(input) + ', which is outside ' + sel + ' — check the page shows the file where you meant; if not, upload to the button that opens the picker with --chooser)';
       }
       input.setAttribute(${JSON.stringify(TAG)}, '');
       return { mode: input.multiple ? 'multiple' : 'single', note };

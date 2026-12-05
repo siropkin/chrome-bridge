@@ -321,12 +321,6 @@ s_interact() {
   "${CLI[@]}" upload upload.html 'h1' "$OUT/up.txt" >>"$OUT/03-upload.log" 2>&1 && bad "upload on a heading must fail" || true
   assert_grep "upload on a target without an input lists the page's inputs" "$OUT/03-upload.log" 'no file input at or inside h1 — the page has 2: input#plain, input#hidden'
   "${CLI[@]}" close upload.html --profile "$P1" >/dev/null 2>&1
-  "${CLI[@]}" open "$FX/dropzone.html" --profile "$P1" >/dev/null
-  "${CLI[@]}" upload dropzone.html '#drop' "$OUT/up.txt" >>"$OUT/03-upload.log" 2>&1
-  assert_grep "upload on a drop box uses the page's only file input, and says so" "$OUT/03-upload.log" "so the page's only one was used: input#file (accepts .txt)"
-  "${CLI[@]}" eval dropzone.html "document.getElementById('out').textContent" >>"$OUT/03-upload.log"
-  assert_grep "the drop box's page got the file" "$OUT/03-upload.log" 'got: up.txt'
-  "${CLI[@]}" close dropzone.html --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 3b
@@ -1068,6 +1062,18 @@ s_misc() {
   # shot to a .pdf (backlog 23): Chrome's print of the tab
   "${CLI[@]}" shot "$M" "$OUT/08-page.pdf" >"$OUT/08-pdf.log" 2>&1
   [ "$(head -c 5 "$OUT/08-page.pdf" 2>/dev/null)" = "%PDF-" ] && ok "shot to a .pdf saves a PDF" || bad "shot to a .pdf: no PDF ($(cat "$OUT/08-pdf.log"))"
+  # backlog 17 and its review: a drop box with no file input inside takes the
+  # input its label names without a word, or the page's only one, named with
+  # its label and said to be outside the box
+  echo "drop box file" >"$OUT/drop.txt"
+  "${CLI[@]}" open "$FX/dropzone.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" upload dropzone.html '#drop' "$OUT/drop.txt" >"$OUT/08-drop.log" 2>&1
+  assert_grep "upload on a drop box uses the page's only file input, names it with its label, and says it is outside the box" "$OUT/08-drop.log" "so the page's only one took the file: input#file \"choose one\" \(accepts \.txt\), which is outside #drop — check the page shows the file"
+  [ "$("${CLI[@]}" eval dropzone.html "document.getElementById('out').textContent" 2>/dev/null)" = "got: drop.txt" ] && ok "the drop box's page got the file" || bad "the drop box's page did not get the file"
+  "${CLI[@]}" upload dropzone.html '#pick' "$OUT/drop.txt" >"$OUT/08-drop.log" 2>&1
+  assert_grep "upload on the label of a file input elsewhere uses that input" "$OUT/08-drop.log" '^uploaded 1 file\(s\) to #pick: drop\.txt'
+  assert_ngrep "and says nothing of another input" "$OUT/08-drop.log" 'outside #pick'
+  "${CLI[@]}" close dropzone.html --profile "$P1" >/dev/null 2>&1
   # select (backlog 27): a word of the heading becomes the page's selection
   "${CLI[@]}" select "$M" h1 "nothing moves" >"$OUT/08-select.log" 2>&1
   assert_grep "select answers what it selected" "$OUT/08-select.log" '^selected "nothing moves" in h1$'

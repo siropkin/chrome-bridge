@@ -126,7 +126,9 @@ paste <match> [@ref|css] [--diff] [--html] [-- <text>]
                                   blocks: a whole article in one paste
 upload <match> <@ref|css> <file...> [--chooser] [--diff]   set a file input's files (CDP; hidden inputs work;
                                   a target with no input inside — a drop box — uses the
-                                  page's only file input and says so, or lists them;
+                                  input its label names, else the page's only file input,
+                                  named in the answer as one outside the box (check it is
+                                  the box's), or lists them;
                                   an unknown --flag fails rather than being treated as
                                   a file). --chooser targets the button that OPENS the
                                   OS picker — the chooser is intercepted and the files

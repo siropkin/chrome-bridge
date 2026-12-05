@@ -1666,6 +1666,22 @@ test('upload refuses a mix of paths and byte files, and the page function builds
   assert.deepEqual(events, ['input', 'change']);
 });
 
+test('upload on a box with no file input inside: the input a label ties to it takes the file without a word; the page\'s only other one takes it with its label named and said to be outside the box (Part 2 review: an avatar picker elsewhere took it silently)', async () => {
+  const input = (id, label) => ({ tagName: 'INPUT', type: 'file', id, name: '', accept: 'image/*', multiple: false, labels: label ? [{ textContent: label }] : [], getAttribute: () => null, setAttribute() {} });
+  const box = (labels = []) => ({ tagName: 'DIV', querySelector: () => null, closest: () => null, querySelectorAll: () => labels });
+  const run = async (el, inputs) => {
+    const harness = cdpActionHarness({ pause: 'none' });
+    const { runEval } = harness.context;
+    harness.context.runEval = async (tabId, payload) => (payload.includes('input.setAttribute(') ? vm.runInContext(payload, vm.createContext({ mustQuery: () => el, document: { querySelectorAll: () => inputs } })) : runEval(tabId, payload));
+    return runCdpAction(harness.context, { ...cdpActionMessage('upload', false), target: '#drop' });
+  };
+  const avatar = input('avatar', '\n  Profile\n  photo ');
+  assert.equal(await run(box(), [avatar]), "uploaded 1 file(s) to #drop: fixture.txt (no file input at or inside #drop, so the page's only one took the file: input#avatar \"Profile photo\" (accepts image/*), which is outside #drop — check the page shows the file where you meant; if not, upload to the button that opens the picker with --chooser)");
+  const doc = input('doc');
+  assert.equal(await run(box([{ control: { type: 'checkbox' } }, { control: doc }]), [avatar, doc]), 'uploaded 1 file(s) to #drop: fixture.txt', 'a label in the box names its input: no note, and the page\'s other inputs do not count');
+  assert.equal(await run({ ...box(), closest: () => ({ control: doc }) }, [avatar, doc]), 'uploaded 1 file(s) to #drop: fixture.txt', 'the box is (in) the label of its input');
+});
+
 test('dispatch deadline is server-owned and retains the actual timeout budget', async () => {
   const server = fs.readFileSync(new URL('../server.mjs', import.meta.url), 'utf8');
   const askSource = server.slice(server.indexOf('function ask('), server.indexOf('const idShort'));
