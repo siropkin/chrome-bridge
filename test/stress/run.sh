@@ -1959,6 +1959,39 @@ s_trusted() {
   "${CLI[@]}" upload chooser '#pick' "$OUT/chooser1.txt" "$OUT/chooser2.txt" --chooser --profile "$P1" >>"$OUT/issue56.log" 2>&1 && bad "single-file chooser must refuse two files" || true
   assert_grep "single-file chooser refuses two files" "$OUT/issue56.log" 'takes a single file'
   "${CLI[@]}" close chooser --profile "$P1" >/dev/null 2>&1
+  # P116: pick — the person points at an element. The agent's pick waits in
+  # the background while a trusted click at the button's point plays the
+  # person: the answer names the button and a ref that click takes, and the
+  # page never got the person's click. A trusted Escape cancels. The click
+  # also proves that pick holds no tab queue: it runs while pick waits.
+  local PK="pick.html?x=trusted" at pid pref
+  pick_layer() { "${CLI[@]}" eval "$PK" "!!document.getElementById('bridge-pick') || !!document.querySelector('[data-bridge-pick]')" --profile "$P1" 2>/dev/null; }
+  pick_wait() { for _ in $(seq 1 40); do [ "$(pick_layer)" = true ] && return 0; sleep 0.25; done; return 1; }
+  "${CLI[@]}" open "$FX/$PK" --profile "$P1" >/dev/null 2>&1
+  front "$PK" --profile "$P1"
+  at=$("${CLI[@]}" eval "$PK" "(() => { const r = document.getElementById('save').getBoundingClientRect(); return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()" --profile "$P1" 2>/dev/null)
+  "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick.log" 2>&1 &
+  pid=$!
+  pick_wait && ok "pick shows its layer in the tab" || bad "pick showed no layer within 10 s (out/pick.log: $(head -1 "$OUT/pick.log"))"
+  "${CLI[@]}" click "$PK" --at "${at:-0,0}" --trusted --profile "$P1" >"$OUT/pick-click.log" 2>&1 || bad "a trusted click runs on the tab while pick waits ($(grep -m1 ERROR "$OUT/pick-click.log" | cut -c1-200))"
+  wait "$pid"
+  assert_grep "pick answers with the element the person clicked, and its ref" "$OUT/pick.log" '^picked button "Save changes" @e[0-9]+ \(css: #save\)$'
+  got=$("${CLI[@]}" eval "$PK" 'window.clicks + "," + window.downs' --profile "$P1" 2>/dev/null)
+  [ "$got" = 0,0 ] && ok "the person's click in pick mode never reached the page" || bad "the click in pick mode reached the page (clicks,pointerdowns: ${got:-nothing})"
+  sleep 2.5 # the "Sent ✓" note stays 2 s
+  [ "$(pick_layer)" = false ] && ok "and no layer or mark is left on the page" || bad "pick left its layer or its mark on the page"
+  pref=$(grep -o '@e[0-9]*' "$OUT/pick.log" | head -1)
+  "${CLI[@]}" click "$PK" "${pref:-@none}" --profile "$P1" >"$OUT/pick-ref.log" 2>&1
+  got=$("${CLI[@]}" eval "$PK" 'window.clicks' --profile "$P1" 2>/dev/null)
+  [ "$got" = 1 ] && ok "click takes the picked ref ($pref) and presses the button" || bad "click on the picked ref ${pref:-none} did not press the button (clicks: ${got:-nothing}; out/pick-ref.log)"
+  "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick-esc.log" 2>&1 &
+  pid=$!
+  pick_wait || bad "the second pick showed no layer within 10 s (out/pick-esc.log: $(head -1 "$OUT/pick-esc.log"))"
+  "${CLI[@]}" press "$PK" Escape --trusted --profile "$P1" >"$OUT/pick-press.log" 2>&1
+  wait "$pid"
+  assert_grep "Esc cancels a pick, and the answer says the person cancelled" "$OUT/pick-esc.log" '^ERROR: the person cancelled \(Esc\) without pointing at an element'
+  [ "$(pick_layer)" = false ] && ok "and the layer is gone" || bad "Esc left the pick layer on the page"
+  "${CLI[@]}" close "$PK" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 12

@@ -1,0 +1,23 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress pick</title>
+</head>
+<body>
+  <!-- P116: pick mode. Two buttons a person tells apart by pointing; the page
+       counts every press the person's click could reach (none while the
+       layer is up, one for the agent's click on the picked ref). -->
+  <h1>Pick the button you mean</h1>
+  <button id="cancel">Cancel</button>
+  <button id="save" style="margin: 80px 0 0 120px; padding: 10px 20px">Save changes</button>
+  <script>
+    window.clicks = 0;
+    window.downs = 0;
+    const save = document.getElementById('save');
+    save.addEventListener('click', () => window.clicks++);
+    save.addEventListener('pointerdown', () => window.downs++);
+  </script>
+</body>
+</html>
