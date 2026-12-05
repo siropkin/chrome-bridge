@@ -576,6 +576,22 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [] }
   return { capture, bodies, sent, context };
 }
 
+test('emulate dark|light on a background tab draws one frame under lent focus, so the page hears the change (seen by hand: its matchMedia change never fired)', async () => {
+  const start = source.indexOf("  if (msg.type === 'emulate') {");
+  const block = source.slice(start, source.indexOf('    if (msg.network)', start));
+  const steps = [];
+  const context = vm.createContext({
+    findTab: async () => ({ id: 7 }),
+    withCdp: async (_id, fn) => fn(),
+    setEmulation: async (_id, m) => { steps.push('set ' + m.scheme); },
+    inFront: async (tab, _msg, _or, fn) => { steps.push('front'); return fn(); },
+    runEval: async (_id, code) => { steps.push(/requestAnimationFrame/.test(code) ? 'frame' : code); return true; },
+  });
+  vm.runInContext('async function emu(msg) {\n' + block + '\n}}', context); // the block leaves the emulate branch open
+  assert.deepEqual({ ...(await context.emu({ type: 'emulate', urlMatch: 'x', scheme: 'dark' })) }, { id: 7, scheme: 'dark' });
+  assert.deepEqual(steps, ['set dark', 'front', 'frame']);
+});
+
 test('emulate dark|light|offline|slow|online|geo: each sends its one setting for this tab, unemulate clears them all, and a net capture puts the network back after its Network.disable (backlog 22, 29, 30)', async () => {
   const emuSource = source.slice(source.indexOf('const NETWORK_MODES'), source.indexOf('// --- Network capture (CDP)'));
   const sent = [];

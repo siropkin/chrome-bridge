@@ -8969,7 +8969,14 @@ async function handle(msg) {
   if (msg.type === 'emulate') {
     const tab = await findTab(msg);
     await withCdp(tab.id, () => setEmulation(tab.id, msg));
-    if (msg.scheme) return { id: tab.id, scheme: msg.scheme };
+    if (msg.scheme) {
+      // A page hears of the change ('change' on its matchMedia) only when
+      // Chrome draws a frame, and a background tab draws none: the colours
+      // changed and the page's own script never knew (seen by hand). One
+      // frame under the lent focus emulation tells it.
+      await inFront(tab, msg, 'run emulate <match> focus, then this again', () => runEval(tab.id, 'new Promise((r) => requestAnimationFrame(() => setTimeout(() => r(true), 0)))').catch(() => null));
+      return { id: tab.id, scheme: msg.scheme };
+    }
     if (msg.network)
       return {
         id: tab.id,
