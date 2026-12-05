@@ -4208,9 +4208,15 @@ const clickSrc = (target, dbl, right) => `(async () => {
   const focusNow = () => { let a = document.activeElement; while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
   const f0 = focusNow(), u0 = location.href, c0 = el.checked, v0 = el.value, m0 = bridgeVisModals().length;
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
-  let shownAtClick = false, tookMenu = false;
+  let shownAtClick = false, cancelled = false, anyMoved = false;
   let navigating = false;
   ${EFFECT_SRC}
+  // A right click the page cancels took it only if something in the page then
+  // changed: its menu often unhides a node beside el (which mo skips), and a
+  // page that blocks every right click cancels it and changes nothing (review).
+  const pageMoved = (ms) => ms.some((m) => !bridgeUi(m.target) && !(m.type === 'childList' && [...m.addedNodes, ...m.removedNodes].every((n) => n.nodeType === 1 && /^bridge-/.test(n.id || ''))));
+  const anyObs = new MutationObserver((ms) => { if (pageMoved(ms)) anyMoved = true; });
+  if (${!!right}) anyObs.observe(el.ownerDocument.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
   // A navigating click tears this context down mid-wait — answer first.
   // pagehide fires only at COMMIT: a form POST or link whose server answers
   // slowly (an OAuth consent → localhost callback) stays provisional far past
@@ -4235,10 +4241,8 @@ const clickSrc = (target, dbl, right) => `(async () => {
     el.dispatchEvent(new PointerEvent('pointerup', o));
     el.dispatchEvent(new MouseEvent('mouseup', o));
     if (detail === 1) shownAtClick = shown();
-    // A right click ends in contextmenu, not click (backlog 26). A page that
-    // cancels it took the right click: its menu often only unhides a node
-    // beside el, which the watch skips.
-    if (!el.dispatchEvent(new MouseEvent(${right ? "'contextmenu'" : "'click'"}, { ...o, detail })) && ${!!right}) tookMenu = true; // detail 2 = the second half of a double-click
+    // A right click ends in contextmenu, not click (backlog 26).
+    if (!el.dispatchEvent(new MouseEvent(${right ? "'contextmenu'" : "'click'"}, { ...o, detail })) && ${!!right}) cancelled = true; // detail 2 = the second half of a double-click
   };
   pair(1);
   ${dbl ? `pair(2);
@@ -4247,6 +4251,9 @@ const clickSrc = (target, dbl, right) => `(async () => {
   setTimeout(unarm, 350);
   await navSeen;
   mo.disconnect();
+  if (pageMoved(anyObs.takeRecords())) anyMoved = true;
+  anyObs.disconnect();
+  const tookMenu = cancelled && anyMoved;
   if (navigating) return 'clicked ' + sel + dblNote + ' — page navigating';
   // The dispatch's own el.focus() must not count as the page effect — a dead
   // button read as clean 'clicked' purely because focus moved onto it (#50,
@@ -6151,7 +6158,7 @@ const scrollUntilSrc = (what, until) => `(async () => {
   let box = page ? mainScroller() : mustQuery(what);
   let name = page ? scrollerName(box) : what;
   const t0 = Date.now();
-  let rounds = 0, still = 0;
+  let rounds = 0, still = 0, nb;
   while (!text().includes(until)) {
     if (Date.now() - t0 > 20000) throw new Error('"' + until + '" is not on the page after ' + rounds + ' scrolls of ' + name + ' in 20 s, and it was still growing — run the same command again to go on');
     const h0 = box.scrollHeight, y0 = box.scrollTop, view = box.clientHeight || innerHeight;
@@ -6164,7 +6171,7 @@ const scrollUntilSrc = (what, until) => `(async () => {
       tick();
     });
     if (grew) still = 0;
-    else if (page && mainScroller() !== box) { box = mainScroller(); name = scrollerName(box); still = 0; }
+    else if (page && (nb = mainScroller()) !== box) { box = nb; name = scrollerName(box); still = 0; }
     else if (++still >= 2) throw new Error('"' + until + '" is not on the page: ' + name + ' stopped growing after ' + rounds + ' scrolls (its end, or the page loads no more) — check the text against snap <match> --text');
   }
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);

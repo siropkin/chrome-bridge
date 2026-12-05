@@ -5403,12 +5403,15 @@ test('click --right without --trusted: the page gets button 2 and contextmenu, n
   assert.doesNotMatch(right, /el\.dispatchEvent\(new MouseEvent\('click'/);
   assert.match(right, /dblNote = " \(right\)"/);
   // A page that cancels contextmenu took it: its menu often unhides a node beside el, which the watch skips (stress, focus)
-  assert.match(right, /if \(!el\.dispatchEvent\(new MouseEvent\('contextmenu'[^\n]*&& true\) tookMenu = true;/);
-  assert.match(right, /const effect = tookMenu \|\|/);
+  assert.match(right, /if \(!el\.dispatchEvent\(new MouseEvent\('contextmenu'[^\n]*&& true\) cancelled = true;/);
+  // ...and only with a change anywhere in the page: a page that blocks every right click keeps the warning (review)
+  assert.match(right, /if \(true\) anyObs\.observe\(/);
+  assert.match(right, /const tookMenu = cancelled && anyMoved;[\s\S]*const effect = tookMenu \|\|/);
   const plain = vm.runInContext('clickSrc("#a", false)', worker);
   assert.match(plain, /button: 0 \}/);
   assert.match(plain, /new MouseEvent\('click', \{ \.\.\.o, detail \}\)/);
-  assert.match(plain, /&& false\) tookMenu = true;/);
+  assert.match(plain, /&& false\) cancelled = true;/);
+  assert.match(plain, /if \(false\) anyObs\.observe\(/);
 });
 
 test('select: a text that runs across nodes becomes the selection, an editor is focused first, a field gets its own range, and a <select> or a missing text is refused with the way (backlog 27)', async () => {
