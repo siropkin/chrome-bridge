@@ -54,6 +54,9 @@ detect_profiles() {
   [ -n "$P1" ]
 }
 need2() { [ -n "$P2" ]; } # multi-profile sections skip silently via the caller
+# One profile asked for (STRESS_P2=, set and empty): a two-profile section was left out on purpose, as in CI, so it is a SKIP line,
+# not a FAIL (a whole-suite run on one profile ended red with three "two profiles required"). With one profile connected it stays a FAIL.
+no2() { if [ -n "${STRESS_P2+x}" ] && [ -z "$STRESS_P2" ]; then echo "SKIP [$SECTION] needs two profiles, and STRESS_P2= runs on one"; else bad "two profiles required${1:+ $1}"; fi; }
 # CI activates shot/pixel targets: Linux gives background tabs no BeginFrames,
 # so CDP captures on hidden tabs flake there (macOS keeps rendering them —
 # the hidden-tab path stays covered by local runs). The diff MECHANICS under
@@ -161,7 +164,7 @@ why() {
 
 # ---------------------------------------------------------------- section 1
 s_profiles() {
-  SECTION=profiles; need2 || { bad "two profiles required (have: '$P1' only)"; return; }
+  SECTION=profiles; need2 || { no2 "(have: '$P1' only)"; return; }
   # A stopped/failed prior run can leave these fixed-name setup tabs behind.
   # Remove only this section's three exact fixture queries before creating its
   # fresh pair; otherwise every command on that match refuses (ambiguous) and
@@ -205,7 +208,7 @@ s_profiles() {
 
 # ---------------------------------------------------------------- section 2
 s_churn() {
-  SECTION=churn; need2 || { bad "two profiles required"; return; }
+  SECTION=churn; need2 || { no2; return; }
   run_batch 02-churn || true
   assert_grep "burst open+close 12 tabs" "$OUT/02-churn.log" '"loaded":true'
   [ "$(grep -c '"loaded":true' "$OUT/02-churn.log")" -ge 12 ] && ok "12 tabs opened in burst" || bad "burst open count"
@@ -240,7 +243,7 @@ s_churn() {
 
 # ---------------------------------------------------------------- section 3
 s_interact() {
-  SECTION=interact; need2 || { bad "two profiles required"; return; }
+  SECTION=interact; need2 || { no2; return; }
   "${CLI[@]}" close rich.html --profile "$P1" >/dev/null 2>&1 || true
   run_batch 03-rich || true
   local log="$OUT/03-rich.log"
