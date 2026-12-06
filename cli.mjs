@@ -15,7 +15,7 @@ import { registeredHosts, unregisterHosts } from './nativehost.mjs';
 // script the extension can load too, so it publishes a global, not exports.
 import './extension/commands.js';
 
-const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, filePath, WINDOWS_QUOTES, batchStop } = globalThis.BridgeCommands;
+const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, filePath, WINDOWS_QUOTES, batchStop, sessionName } = globalThis.BridgeCommands;
 
 // Port 9333 is hardcoded in FOUR places: extension/background.js (WS_URL —
 // the extension can't read BRIDGE_PORT), server.mjs, extension/popup.js, here. Change all four.
@@ -136,6 +136,9 @@ function extractProfile() {
   PROFILE = process.env.BRIDGE_PROFILE || null;
 }
 
+// Which AI session sent the command: `tabs` rows, `watch` and `history` show it. Claude Code sets its own id.
+const SESSION = sessionName(process.env.BRIDGE_SESSION || (process.env.CLAUDE_CODE_SESSION_ID || '').slice(0, 8));
+
 // Image dimensions from the buffer header (PNG IHDR / JPEG SOF) — agents map
 // shot pixels back to CSS px, and --max rescales extension-side, so print them.
 const imgDims = (b) => {
@@ -197,7 +200,7 @@ async function cmd(msg, soft) {
     res = await bridgeFetch(BASE, '/cmd', {
       method: 'POST',
       headers: diagnosticHeaders(),
-      body: JSON.stringify(PROFILE ? { ...msg, profile: PROFILE } : msg),
+      body: JSON.stringify({ ...msg, ...(PROFILE ? { profile: PROFILE } : {}), ...(SESSION ? { session: SESSION } : {}) }),
     });
   } catch (e) {
     if (e instanceof LocalAuthError) fail(e.message);
@@ -317,7 +320,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     Rows carry the tab id: a <match> of id:<tabId> — from the toolbar
                                     popup's Copy button — targets exactly that tab, no ambiguity
                                     (ids die on browser restart. A tab Chrome replaces gets a new
-                                    id: the old one goes on naming it, and a ⚠ line says the new one)
+                                    id: the old one goes on naming it, and a ⚠ line says the new one).
+                                    A driven tab's row names the AI session that drove it last
+                                    ("session"): BRIDGE_SESSION=<name> in the environment, else
+                                    Claude Code's own session id (its first 8 characters)
   profiles                          list connected Chrome profiles — id and name (for --profile) + version;
                                     BRIDGE_PROFILE=<name> in the environment names one for a whole job
   doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge markers the bridge
@@ -622,7 +628,8 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     for the human watching you, not for you (Ctrl-C to exit)
   history [match] [-n N] [--batch out]
                                     what the bridge already ran (the server ring holds the
-                                    last 300 commands): [match] filters, -n takes the newest N —
+                                    last 300 commands): [match] filters (each line says [<session>]
+                                    after the time: history "[<name>]" lists one), -n takes the newest N —
                                     the same lines watch shows live, for post-mortems and session
                                     handoffs; --batch out writes the recorded commands as a
                                     batch script: a draft to edit, not a script to run

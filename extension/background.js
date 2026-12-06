@@ -532,6 +532,11 @@ async function runCommand(link, msg, ask) {
     // alone — otherwise any stray command would stick an icon on them with
     // no release to ever restore it. Release restores in releaseTab.
     const tabId = msg._tabId;
+    if (link.id === 'local' && tabId != null && ownerOf(tabId) === 'local' && msg._ownership === (ownershipSeq.get(tabId) || 0) && tabSession.get(tabId) !== msg.session) {
+      if (msg.session) tabSession.set(tabId, msg.session);
+      else tabSession.delete(tabId);
+      persist();
+    }
     // Decrement only an EXISTING entry: a tab closed mid-command already
     // had its entry deleted by onRemoved — recreating it as a deadId->0
     // pair leaks one inert entry per such command until the SW restarts.
@@ -1669,6 +1674,8 @@ const drivenTabs = new Set();
 // tabId -> id of the link whose command marked it (see Links and
 // assertLinkMayDrive). Set when a command claims a tab, dropped on release.
 const tabOwner = new Map();
+// tabId -> the session name (BRIDGE_SESSION) of the last local command on the driven tab: `tabs` shows it.
+const tabSession = new Map();
 
 // The human's ⏏ reclaim, ENFORCED: tabId → reclaim time. Without this the
 // next command in the agent's loop re-marks a ⏏-released tab within seconds
@@ -2374,6 +2381,7 @@ async function releaseTab(tabId, opts = {}) {
   if (opts.flash) humanReclaimed.set(tabId, Date.now());
   drivenTabs.delete(tabId);
   tabOwner.delete(tabId);
+  tabSession.delete(tabId);
   // null, not '': an empty per-tab value would hide the global badge (the
   // Cloud Bridge pairing code) on this tab for the rest of its life (review).
   chrome.action.setBadgeText({ tabId, text: null }).catch(() => {}); // the everywhere-marker (markTab) — restore it everywhere too
@@ -2493,6 +2501,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (drivenTabs.has(tabId)) journal('tab-closed', tabId, 'driven tab closed');
   drivenTabs.delete(tabId);
   tabOwner.delete(tabId);
+  tabSession.delete(tabId);
   tabStatus.delete(tabId);
   tabActivity.delete(tabId);
   pillSeq.delete(tabId);
@@ -2560,7 +2569,7 @@ function remapTabId(newTabId, oldTabId) {
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
-  for (const m of [failedSinceOk, shotBaselines, humanReclaimed, tabOwner, recordings]) { // recordings: a clip goes on under the new id
+  for (const m of [failedSinceOk, shotBaselines, humanReclaimed, tabOwner, tabSession, recordings]) { // recordings: a clip goes on under the new id
     if (m.has(oldTabId)) {
       m.set(newTabId, m.get(oldTabId));
       m.delete(oldTabId);
@@ -2999,6 +3008,7 @@ function persist() {
       tabActivity: Object.fromEntries(tabActivity),
       humanReclaimed: Object.fromEntries(humanReclaimed),
       tabOwner: Object.fromEntries(tabOwner),
+      tabSession: Object.fromEntries(tabSession),
       tabAlias: Object.fromEntries(tabAlias),
       emulationLost: [...emulationLost],
     })
@@ -3020,7 +3030,7 @@ const ready = (async () => {
     // hang EVERY command to the server's 70s cap with a "may have run" lie —
     // proceed with empty maps (the fresh-profile path) and say so in swlogs.
     const s = await Promise.race([
-      chrome.storage.session.get(['drivenTabs', 'emulatedTabs', 'tabAlias', 'emulationLost', 'tabStatus', 'tabActivity', 'tabOwner', 'humanReclaimed', 'swLogs']),
+      chrome.storage.session.get(['drivenTabs', 'emulatedTabs', 'tabAlias', 'emulationLost', 'tabStatus', 'tabActivity', 'tabOwner', 'humanReclaimed', 'swLogs', 'tabSession']),
       new Promise((r) => setTimeout(() => r(null), 5000)),
     ]);
     if (s === null) logLine('storage.session read wedged (5s) — starting with empty state');
@@ -3030,6 +3040,7 @@ const ready = (async () => {
     for (const [k, v] of Object.entries(s?.tabStatus || {})) tabStatus.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.humanReclaimed || {})) humanReclaimed.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabOwner || {})) tabOwner.set(Number(k), v);
+    for (const [k, v] of Object.entries(s?.tabSession || {})) tabSession.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabAlias || {})) tabAlias.set(Number(k), v);
     for (const id of s?.emulationLost || []) emulationLost.add(id);
     // The dead worker's log tail rides along — this worker's own lines (the
@@ -3050,6 +3061,7 @@ const ready = (async () => {
     for (const id of [...tabActivity.keys()]) if (!live.has(id)) tabActivity.delete(id);
     for (const id of [...humanReclaimed.keys()]) if (!live.has(id)) humanReclaimed.delete(id);
     for (const id of [...tabOwner.keys()]) if (!live.has(id) || !drivenTabs.has(id)) tabOwner.delete(id);
+    for (const id of [...tabSession.keys()]) if (!live.has(id) || !drivenTabs.has(id)) tabSession.delete(id);
     for (const [was, now] of tabAlias) if (!live.has(now) || live.has(was)) tabAlias.delete(was); // a live tab's own id is never a name for another
     for (const id of [...emulationLost]) if (!live.has(id)) emulationLost.delete(id);
   } catch {}
@@ -7298,6 +7310,7 @@ async function newTabs(tabId, msg, result, link, created, front) {
       continue;
     }
     tabOwner.set(t.id, msg._link);
+    if (msg._link === 'local' && msg.session) tabSession.set(t.id, msg.session); // the caller's: markTab persists it
     markTab(t.id).catch(() => {});
     (msg._notes ||= []).push(`${t.opened ? 'the link opens a new tab, which Chrome blocks for a synthetic click, so the bridge opened it' : 'this opened a new tab'}: id:${t.id} ${url} — in the background (the tab that was in front still is), marked as yours: close id:${t.id} when done`);
   }
@@ -7990,6 +8003,7 @@ async function findTab(msg) {
     throw new Error(`while the user was answering Chrome's question, ${now}, so nothing ran: they allowed it for ${msg._askAt.host || 'the tab it was asked about'}. Run the command again; the user is asked again.`);
   }
   msg._tabId = tab.id;
+  msg._ownership = ownershipSeq.get(tab.id) || 0; // a release (and a new claim) while it runs: its session name is not recorded
   swapNotes(tab, msg);
   // Where it was when picked: a cloud command reports that site to the hub's
   // Activity page (cloudSite), and a close or a navigating click leaves none after.
@@ -9743,6 +9757,8 @@ async function handle(msg) {
       ...(drivenTabs.has(t.id) ? { driven: true } : {}),
       // Driven through ANOTHER link: theirs to act on, yours only to read.
       ...(drivenTabs.has(t.id) && ownerOf(t.id) !== msg._link ? { link: linkLabel(ownerOf(t.id)) } : {}),
+      // Which local AI session drove it last (BRIDGE_SESSION): a session tells its own tabs from another's.
+      ...(drivenTabs.has(t.id) && tabSession.has(t.id) && msg._link === 'local' ? { session: tabSession.get(t.id) } : {}),
       // Ids this tab had before Chrome replaced it: id:<old> still names it.
       ...(oldIdsOf(t.id).length ? { oldIds: oldIdsOf(t.id) } : {}),
     }));
@@ -9773,6 +9789,7 @@ async function handle(msg) {
       for (const id of stale) {
         drivenTabs.delete(id);
         tabOwner.delete(id);
+        tabSession.delete(id);
         tabStatus.delete(id);
         tabActivity.delete(id);
         emulatedTabs.delete(id);
@@ -9829,6 +9846,7 @@ async function handle(msg) {
       throw e;
     }
     msg._tabId = tab.id;
+    msg._ownership = ownershipSeq.get(tab.id) || 0;
     // Listener before the favicon/banner work: those are two executeScript
     // round trips, and a fast page can hit 'complete' inside that window
     // (observed with example.com) — the load event would be missed. The

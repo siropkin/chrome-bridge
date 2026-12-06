@@ -1364,5 +1364,9 @@ Reading with chrome_tabs / chrome_snap / chrome_text / chrome_shot / chrome_meas
   // answer counts: an eval or a snap --text that returns such a line is page text.
   const batchStop = (msg, result) => (msg?.diff && typeof result === 'string' && /^(needs_human|blocked) · /.exec(result)?.[1]) || null;
 
-  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, filePath, WINDOWS_QUOTES, TOOLS, toolArgv, batchStop });
+  // The name of the AI session a local command came from (BRIDGE_SESSION): shown in `tabs`, `watch` and `history`, so a
+  // session can tell its own tabs from another's. Kept to a short word: it lands in terminal lines and tab rows.
+  const sessionName = (v) => String(v ?? '').replace(/[^\w.:-]/g, '').slice(0, 24);
+
+  globalThis.BridgeCommands = Object.freeze({ GROUPS, GROUP_TITLES, REGISTRY, lookup, tokenize, splitLine, parse, render, replyWarnings, replayLine, shellq, fileName, filePath, WINDOWS_QUOTES, TOOLS, toolArgv, batchStop, sessionName });
 })();

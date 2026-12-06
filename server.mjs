@@ -14,7 +14,7 @@ import { badPort, bridgeFetch, CLI, createGuard, ensureKey, isNonce, LocalAuthEr
 import { registerHosts } from './nativehost.mjs';
 import './extension/commands.js';
 
-const { replayLine } = globalThis.BridgeCommands;
+const { replayLine, sessionName } = globalThis.BridgeCommands;
 
 const diagnostics = createDiagnostics(
   process.env.BRIDGE_DIAGNOSTICS_DIR || fileURLToPath(new URL('./.diagnostics/', import.meta.url)),
@@ -555,6 +555,7 @@ function pushAct(msg, out, ms) {
   const line = (
     new Date().toTimeString().slice(0, 8) +
     ' ' +
+    (msg.session ? `[${msg.session}] ` : '') +
     summarize(msg) +
     (out.ok ? ` · ok ${(ms / 1000).toFixed(1)}s` : ` · ✗ ${String(out.error).replace(/^(Error:\s*)+/, '').slice(0, 80)}`)
     // Page text reaches the line via error messages (click-overlay text,
@@ -805,6 +806,10 @@ const server = http.createServer((req, res) => {
         // would record activity and decrement an inflight counter on a tab no
         // command ever resolved. Strip them at the only client ingress.
         if (msg && typeof msg === 'object') for (const k of Object.keys(msg)) if (k.startsWith('_')) delete msg[k];
+        if (msg && typeof msg === 'object' && 'session' in msg) {
+          msg.session = sessionName(msg.session);
+          if (!msg.session) delete msg.session;
+        }
         if (req.url === '/diagnostics') {
           out = { ok: true, result: diagnosticRequest(msg, meta) };
         } else {

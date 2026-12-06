@@ -2097,7 +2097,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   const blocker = deferred();
   const cleanup = deferred();
   Object.assign(context, {
-    netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), dialogAhead: new Map(), tabOwner: new Map([[7, 'local']]),
+    netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), dialogAhead: new Map(), tabOwner: new Map([[7, 'local']]), tabSession: new Map([[7, 'agent-a']]),
     failedSinceOk: new Map(), emulatedTabs: new Set([7]), cdpRefs: new Map(), recordings: new Map([[7, { frames: [] }]]),
     stopTick() {}, clearEmulation() {},
     withCdp: () => cleanup.promise,
@@ -2113,6 +2113,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   assert.equal(context.ownershipSeq.get(7), 1);
   assert.equal(context.drivenTabs.has(7), false);
   assert.equal(context.tabOwner.has(7), false, 'release drops the link ownership with the driven state');
+  assert.equal(context.tabSession.has(7), false, 'and the session name: the next session to mark it is not told it was another\'s (P117)');
   assert.equal(context.recordings.has(7), false, 'and a clip it was recording, unsaved (backlog 33)');
   assert.equal(context.humanReclaimed.has(7), true);
   // null, not '': an empty per-tab value hid the global pairing-code badge on released tabs (review).
@@ -2662,6 +2663,7 @@ function linksHarness({ profileId = 'pid', idStored = true, owners = new Map(), 
       windows: ask.chrome.windows,
       action: { setBadgeText: async (o) => badge.push(['text', o.text]), setBadgeBackgroundColor: async () => {}, setTitle: async (o) => badge.push(['title', o.title]) },
     },
+    tabSession: new Map(), ownershipSeq: new Map(), persist() {},
     logLine: (line) => logs.push(line), drivenTabs, ownerOf: (tabId) => (drivenTabs.has(tabId) ? owners.get(tabId) || 'local' : null),
     inflight: new Map(), pillBusy: new Map(), tabActivity: new Map(), idleLabel: () => 'AI idle',
     pillWrite: (tabId, [label]) => painted.push([tabId, label]),
@@ -2690,6 +2692,43 @@ test('a web-page tab Chrome refuses as "another extension\'s page" is named a st
   // A tab really ON another extension's page keeps Chrome's own error (wrapErr names it).
   const real = await h.context.runCommand({ id: 'local' }, { type: 'snap', urlMatch: '8' });
   assert.equal(real.error, raw);
+});
+
+test('P117: a driven tab keeps the session name of the last local command on it; another session\'s command takes it over, one with no name clears it, and a cloud command, a tab nobody drives or a tab released meanwhile gets none', async () => {
+  let midway = null; // run inside the command: a release and a new claim while it runs
+  const h = linksHarness({ driven: [7, 9], owners: new Map([[9, 'cloud']]), handle: async (msg) => { msg._tabId = Number(msg.urlMatch); msg._ownership = h.context.ownershipSeq.get(msg._tabId) || 0; midway?.(); return 'ok'; } });
+  const run = (link, msg) => h.context.runCommand({ id: link }, msg);
+  const names = () => Object.fromEntries(h.context.tabSession);
+  await run('local', { type: 'snap', urlMatch: '7', session: 'agent-a' });
+  assert.deepEqual(names(), { 7: 'agent-a' });
+  await run('local', { type: 'snap', urlMatch: '7', session: 'agent-b' });
+  assert.deepEqual(names(), { 7: 'agent-b' }, 'the last session to drive it');
+  await run('local', { type: 'snap', urlMatch: '8', session: 'agent-a' });
+  await run('local', { type: 'snap', urlMatch: '9', session: 'agent-a' });
+  await run('cloud', { type: 'snap', urlMatch: '9', session: 'agent-c' });
+  await run('cloud', { type: 'snap', urlMatch: '7', session: 'agent-c' });
+  assert.deepEqual(names(), { 7: 'agent-b' }, 'not on a tab nobody drives, nor on a cloud link\'s tab, and a cloud read of a local tab never names it');
+  midway = () => { h.context.ownershipSeq.set(7, 1); h.context.tabSession.set(7, 'agent-b'); };
+  await run('local', { type: 'wait', urlMatch: '7', session: 'agent-a' });
+  midway = null;
+  assert.deepEqual(names(), { 7: 'agent-b' }, 'released and claimed again while it ran: the name of the new claim stays');
+  await run('local', { type: 'snap', urlMatch: '7' });
+  assert.deepEqual(names(), {}, 'a command with no name: the name of the one before is no longer true');
+  // A new tab a local click opened is the caller's, and so is its name.
+  assert.ok(source.includes("if (msg._link === 'local' && msg.session) tabSession.set(t.id, msg.session); // the caller's: markTab persists it"));
+});
+
+test('P117: the tabs row names the session to a local caller only, and only on a driven tab', async () => {
+  const branch = source.slice(source.indexOf("  if (msg.type === 'tabs') {"), source.indexOf("  if (msg.type === 'doctor') {"));
+  const context = vm.createContext({
+    drivenTabs: new Set([7]), tabSession: new Map([[7, 'agent-a'], [8, 'agent-a']]), tabOwner: new Map(),
+    ownerOf: (id) => (id === 7 ? 'local' : null), linkLabel: (l) => l, oldIdsOf: () => [], tabRowFor: (link, t, row) => row,
+    chrome: { tabs: { query: async () => [{ id: 7, url: 'https://a.test/', title: 'A', groupId: -1 }, { id: 8, url: 'https://b.test/', title: 'B', groupId: -1 }] }, tabGroups: { query: async () => [] } },
+  });
+  vm.runInContext(`this.tabsFor = async (msg) => { ${branch} }`, context);
+  const rows = async (link) => JSON.parse(JSON.stringify(await context.tabsFor({ type: 'tabs', _link: link })));
+  assert.deepEqual((await rows('local')).map((r) => r.session ?? null), ['agent-a', null], 'a tab no longer driven says nothing, whatever the map still holds');
+  assert.deepEqual((await rows('cloud')).map((r) => r.session ?? null), [null, null], 'a Cloud AI app is never told a local session\'s name');
 });
 
 test('cloud: a stuck-tab error from a tab now off-limits runs no script there (stuckTab moves the page\'s focus) and is withheld; on a public tab the focus move still runs (review L9)', async () => {
@@ -3369,7 +3408,7 @@ function ownershipHarness({ driven = [], owners = [], reclaimed = [] } = {}) {
   const recorded = [];
   const tabs = [{ id: 7, url: 'https://a.test/x', title: 'A' }, { id: 8, url: 'https://b.test/', title: 'B' }, { id: 9, url: 'https://c.test/', title: 'C' }];
   const context = vm.createContext({
-    drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
+    drivenTabs: new Set(driven), tabOwner: new Map(owners), tabSession: new Map(), ownershipSeq: new Map(), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
@@ -3569,7 +3608,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   let replaced, closed;
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
-  const maps = Object.fromEntries(['tabOwner', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
+  const maps = Object.fromEntries(['tabOwner', 'tabSession', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
@@ -3579,14 +3618,18 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   assert.deepEqual([remapped, JSON.parse(JSON.stringify(events.pendingSwaps))], [[[90, 9]], [[91, 90]]]);
   // A closed tab: its old ids must not name whatever comes next, and its line is dropped.
   maps.recordings.set(71, { frames: [] });
+  maps.tabSession.set(71, 'agent-a');
   closed(71);
   assert.deepEqual([[...state.tabAlias], [...state.emulationLost]], [[[8, 80]], [80]]);
+  assert.equal(maps.tabSession.has(71), false, 'its session name goes with it (P117)');
   assert.equal(maps.recordings.has(71), false, 'a clip goes with its tab (backlog 33)');
   // Stored with the rest and read back at boot.
   const boot = source.slice(source.indexOf('function persist() {'), source.indexOf('async function setEmulation('));
   for (const line of [
     'tabAlias: Object.fromEntries(tabAlias),', 'emulationLost: [...emulationLost],', "'tabAlias',", "'emulationLost',",
     'for (const [k, v] of Object.entries(s?.tabAlias || {})) tabAlias.set(Number(k), v);', 'for (const id of s?.emulationLost || []) emulationLost.add(id);',
+    'tabSession: Object.fromEntries(tabSession),', "'swLogs', 'tabSession']", 'for (const [k, v] of Object.entries(s?.tabSession || {})) tabSession.set(Number(k), v);',
+    'for (const id of [...tabSession.keys()]) if (!live.has(id) || !drivenTabs.has(id)) tabSession.delete(id);',
   ]) assert.ok(boot.includes(line), line);
   // The boot prune, run: a name whose tab is gone goes, and so does one that is a live tab's own id.
   const pruneAt = boot.indexOf('    for (const [was, now] of tabAlias) if (');
@@ -3614,7 +3657,7 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], ref
   const tabs = [{ id: 7, url: 'https://a.test/x', title: 'A' }, { id: 8, url: 'https://b.test/', title: 'B' }, { id: 9, url: 'https://c.test/', title: 'C' }, ...extra];
   let n = 0;
   const context = vm.createContext({
-    URL, drivenTabs: new Set(driven), tabOwner: new Map(owners), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
+    URL, drivenTabs: new Set(driven), tabOwner: new Map(owners), ownershipSeq: new Map(), humanReclaimed: new Map(reclaimed.map((id) => [id, Date.now()])),
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
@@ -6614,8 +6657,10 @@ test('record review: a tab Chrome replaces keeps its clip — remapTabId moves i
   const s = swapHarness();
   const rec = { frames: [] };
   vm.runInContext('recordings', s.context).set(7, rec);
+  s.context.tabSession.set(7, 'agent-a');
   s.swap(70, 7);
   assert.deepEqual([...vm.runInContext('recordings', s.context)].map(([id, r]) => [id, r === rec]), [[70, true]], 'the clip goes on under the new id');
+  assert.deepEqual([...s.context.tabSession], [[70, 'agent-a']], 'and so does the session name (P117)');
   const h = recordHarness();
   await h.record('start');
   // A click on a prerendered link: Chrome swaps 7 for 70 while it runs (remapTabId above), and the click's msg still names 7.

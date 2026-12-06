@@ -937,6 +937,14 @@ s_marks() {
   "${CLI[@]}" eval "static.html?x=marks" "!!document.getElementById('bridge-banner')" >"$OUT/07.log" 2>&1
   assert_grep "banner present on driven tab" "$OUT/07.log" '^true$'
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "driven tab joins the 🟣 Bridge group" || bad "driven tab not grouped"
+  # P117: the row names the session whose command drove the tab last (BRIDGE_SESSION), and none after one with no name
+  BRIDGE_SESSION=stress-a "${CLI[@]}" snap "static.html?x=marks" >/dev/null
+  BRIDGE_SESSION=stress-b "${CLI[@]}" tabs "static.html?x=marks" >"$OUT/07-session.log" 2>&1
+  BRIDGE_SESSION=stress-b "${CLI[@]}" eval "static.html?x=marks" 1 >/dev/null
+  "${CLI[@]}" tabs "static.html?x=marks" >>"$OUT/07-session.log" 2>&1
+  env -u BRIDGE_SESSION -u CLAUDE_CODE_SESSION_ID "${CLI[@]}" snap "static.html?x=marks" >/dev/null
+  "${CLI[@]}" tabs "static.html?x=marks" >>"$OUT/07-session.log" 2>&1
+  if [ "$(sed -nE 's/.*"session":"([^"]*)".*/\1/p; /"driven":true/{/"session"/!s/.*/-/p;}' "$OUT/07-session.log" | tr '\n' ' ')" = "stress-a stress-b - " ]; then ok "a driven tab's row names the session that drove it last, not the one that listed it, and none after a command with no name"; else bad "tabs session names (see out/07-session.log)"; fi
   "${CLI[@]}" release "static.html?x=marks" >/dev/null
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && bad "final release failed" || ok "release clears again"
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group"' && bad "release did not ungroup" || ok "release ungroups from the Bridge group"

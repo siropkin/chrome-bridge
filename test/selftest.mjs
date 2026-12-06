@@ -59,6 +59,8 @@ const hostDirectory = join(scratch, 'NativeMessagingHosts');
 process.env.BRIDGE_HOST_DIRS = hostDirectory;
 const env = { ...process.env, BRIDGE_PORT: String(PORT), BRIDGE_CMD_TIMEOUT_MS: '750', BRIDGE_DIAGNOSTICS_DIR: diagnosticDirectory, BRIDGE_DIAGNOSTICS_TEST: '1' };
 delete env.BRIDGE_PROFILE; // a person's own (backlog 12) would route every test command
+delete env.BRIDGE_SESSION; // and a session name (P117) would ride every one: the tests that want one set it
+delete env.CLAUDE_CODE_SESSION_ID;
 const authed = (path, init) => bridgeFetch(`http://127.0.0.1:${PORT}`, path, init);
 // The fake extension's handshake version mirrors the repo manifest — cli
 // health compares the two, and a hardcode here would trip its warning.
@@ -1079,6 +1081,27 @@ try {
   // --batch exports the replayable form the server rebuilt at relay time.
   const hist = await cli('history');
   assert(hist.status === 0 && hist.stdout.includes('eval example.com') && hist.stdout.includes('· ok'), 'cli history reads the server ring', hist.stdout + hist.stderr);
+  // P117: the session name rides every command (BRIDGE_SESSION, else Claude Code's id cut to 8), reaches the
+  // extension, and the history line carries it after the time, so history <name> lists one session's commands.
+  const named = await cliRaw(['snap', 'example.com'], null, { BRIDGE_SESSION: 'agent-a' });
+  assert(named.status === 0 && named.stdout.includes('"session":"agent-a"'), 'P117: BRIDGE_SESSION goes with the command to the extension', named.stdout + named.stderr);
+  const byClaude = await cliRaw(['snap', 'example.com'], null, { CLAUDE_CODE_SESSION_ID: '0123abcd-ef45-6789-abcd-ef0123456789' });
+  assert(byClaude.status === 0 && byClaude.stdout.includes('"session":"0123abcd"'), "P117: with no BRIDGE_SESSION, Claude Code's session id names it (its first 8 characters)", byClaude.stdout + byClaude.stderr);
+  const unnamed = await cli('snap', 'example.com');
+  assert(unnamed.status === 0 && !unnamed.stdout.includes('"session"'), 'P117: with neither, no session field', unnamed.stdout + unnamed.stderr);
+  // A signed caller that is not the CLI: the server keeps only a short plain word, so a terminal line can't be forged.
+  const raw = await (await authed('/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: 'example.com', session: 'b\u001b[31m b\nc' + 'x'.repeat(40) }) })).json();
+  assert(raw.ok === true && JSON.stringify(raw).includes('"session":"b31mbc' + 'x'.repeat(18) + '"'), 'P117: the server cleans the name before the extension or the feed sees it', JSON.stringify(raw));
+  await authed('/cmd', { method: 'POST', body: JSON.stringify({ type: 'snap', urlMatch: 'example.com', session: '\u001b' }) });
+  const histNamed = await cli('history', '-n', '5');
+  const namedLines = histNamed.stdout.trim().split('\n');
+  assert(
+    histNamed.status === 0 && /^\d\d:\d\d:\d\d \[agent-a\] snap example\.com/.test(namedLines[0]) && /^\d\d:\d\d:\d\d \[0123abcd\] snap /.test(namedLines[1]) && /^\d\d:\d\d:\d\d snap /.test(namedLines[2]) && /^\d\d:\d\d:\d\d \[b31mbcx+\] snap /.test(namedLines[3]) && /^\d\d:\d\d:\d\d snap /.test(namedLines[4]),
+    'P117: the history line names the session after the time, and a line with no name (or one cleaned to nothing) has none',
+    histNamed.stdout + histNamed.stderr,
+  );
+  const histOne = await cli('history', 'agent-a');
+  assert(histOne.status === 0 && histOne.stdout.trim().split('\n').length === 1, 'P117: history <name> lists one session', histOne.stdout + histOne.stderr);
   const histN = await cli('history', '-n', '1');
   assert(histN.status === 0 && histN.stdout.trim().split('\n').length === 1, 'cli history -n takes the newest N', histN.stdout + histN.stderr);
   const histBad = await cli('history', '--nope');
