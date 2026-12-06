@@ -790,10 +790,11 @@ const server = http.createServer((req, res) => {
       // The command line stopped waiting before the answer (the agent's tool
       // ended it at its own timeout, a Ctrl-C): a pick still on the page would
       // keep covering it, and tell the person "Sent ✓" for an answer no one
-      // gets. The extension hears it and takes pick mode off (P116 review);
-      // every other command runs to its end as before.
+      // gets. The extension hears it and takes pick mode off (P116 review); a
+      // wait --human stops, so its tab no longer says "handoff" (P118 review).
+      // Every other command runs to its end as before.
       res.on('close', () => {
-        if (res.writableEnded || msg?.type !== 'pick' || !dispatch.socket || dispatch.socket.destroyed) return;
+        if (res.writableEnded || !(msg?.type === 'pick' || (msg?.type === 'wait' && msg.human)) || !dispatch.socket || dispatch.socket.destroyed) return;
         try {
           dispatch.socket.write(encodeFrame(JSON.stringify({ type: 'cmd-abandoned', of: dispatch.id })));
         } catch {}

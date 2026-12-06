@@ -657,8 +657,8 @@ async function connect(link) {
       return;
     }
     // The command line stopped waiting for a command (its HTTP request closed):
-    // only a pick does something with that (P116 review).
-    if (msg.type === 'cmd-abandoned' && link.id === 'local') return pickAbandoned(msg.of);
+    // only a pick (P116 review) and a wait --human (P118 review) do something with that.
+    if (msg.type === 'cmd-abandoned' && link.id === 'local') return cmdAbandoned(msg.of);
     if (msg.type === 'seat-taken') {
       // This profile already holds a live socket (a service-worker reconnect
       // race — the server keeps ONE seat per profile). Intercept BEFORE
@@ -7450,6 +7450,9 @@ const HAND_OFF_LOGIN = HAND_OFF + ': then wait <match> --text "<signed-in text>"
 // trusted input — e.isTrusted on a listener armed in the ISOLATED world
 // (page JS can forge neither the event nor the flag) — or the tab navigating.
 const humanWaits = new Set(); // tabId — ONE handoff per tab: a second wait --human re-arms the acted flag under the first waiter (it then times out lying "the human did not act" while the second returns the success)
+// tabId -> { cmd, end }: while it is the person's turn — from the arm to their first act, not the snap after it.
+// The tabs row says "handoff" from it (P118); end(how) stops the poll (the command line stopped waiting).
+const humanTurn = new Map();
 async function waitHuman(tab, msg) {
   if (humanWaits.has(tab.id)) throw new Error('another wait --human is already in flight on this tab — one handoff at a time (let it finish or release the tab first)');
   humanWaits.add(tab.id);
@@ -7483,7 +7486,13 @@ async function waitHumanRun(tab, msg) {
       },
     })
     .catch(() => {}); // injection failed (chrome:// page) — navigation is still a signal
-  const how = await new Promise((resolve) => {
+  const how = await new Promise((done) => {
+    const resolve = (how) => {
+      clearInterval(iv);
+      humanTurn.delete(tab.id);
+      done(how);
+    };
+    humanTurn.set(tab.id, { cmd: msg.id, end: resolve });
     const iv = setInterval(async () => {
       try {
         const t = await chrome.tabs.get(tab.id);
@@ -7517,6 +7526,7 @@ async function waitHumanRun(tab, msg) {
   if (how === 'timeout') throw new Error('timeout after ' + timeout + 'ms — ' + HUMAN_QUIET);
   if (how === 'gone') throw new Error('the tab was closed while waiting for the human');
   if (how === 'released') throw new Error('the human released the tab (⏏) mid-handoff — they took it back while it was theirs to act in');
+  if (how === 'abandoned') throw new Error('the command stopped waiting (its tool ended it) before the person acted — run wait <match> --human again, with your tool\'s timeout longer than --timeout');
   // A login usually navigates: the whole page (and every ref, and the diff
   // baseline) died with the old document. Fresh full snap instead of a diff.
   if (how === 'nav' || (await chrome.tabs.get(tab.id).catch(() => null))?.url !== url0) {
@@ -9193,9 +9203,10 @@ async function pickFromPopup(tabId) {
 // The server's word that the command line stopped waiting for a pick (the
 // agent's tool ended it, a Ctrl-C): the layer comes off, and the person never
 // reads "Sent ✓" for an answer no one will get.
-function pickAbandoned(cmd) {
+function cmdAbandoned(cmd) {
   if (cmd == null) return;
   for (const p of picks.values()) if (p.cmd === cmd) p.finish?.({ how: 'abandoned' });
+  for (const w of humanTurn.values()) if (w.cmd === cmd) w.end('abandoned');
 }
 // The page's pick-done / pick-cancel. Only the top frame of the tab the pick
 // runs in, with that pick's nonce: an old layer, another tab or a frame gets
@@ -9759,6 +9770,8 @@ async function handle(msg) {
       ...(drivenTabs.has(t.id) && ownerOf(t.id) !== msg._link ? { link: linkLabel(ownerOf(t.id)) } : {}),
       // Which local AI session drove it last (BRIDGE_SESSION): a session tells its own tabs from another's.
       ...(drivenTabs.has(t.id) && tabSession.has(t.id) && msg._link === 'local' ? { session: tabSession.get(t.id) } : {}),
+      // An agent waits for the person in this tab (wait --human, pick): a terminal app can say "your turn". The popup's own pick is the person's act.
+      ...(humanTurn.has(t.id) ? { handoff: 'wait' } : picks.get(t.id)?.finish ? { handoff: 'pick' } : {}),
       // Ids this tab had before Chrome replaced it: id:<old> still names it.
       ...(oldIdsOf(t.id).length ? { oldIds: oldIdsOf(t.id) } : {}),
     }));

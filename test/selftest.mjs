@@ -245,6 +245,7 @@ try {
   let lastShot = null;
   const recordMsgs = [];
   let heldPick = null; // a pick the fake never answers: the person is still looking
+  let heldWait = null; // the same for a wait --human (P118 review)
   const calledOff = []; // cmd-abandoned frames: the command line stopped waiting
   // A real 1x1 PNG — imgDims parses the IHDR header to print dimensions, so
   // the suite exercises the parse for real (a fake payload never did).
@@ -260,6 +261,7 @@ try {
     if (msg.type === 'diagnostics-result') return;
     if (msg.type === 'cmd-abandoned') return calledOff.push(msg.of);
     if (msg.type === 'pick' && msg.urlMatch === 'hold.example') return (heldPick = msg.id);
+    if (msg.type === 'wait' && msg.human && msg.urlMatch === 'hold.example') return (heldWait = msg.id);
     const respond = (result) => ext.send({ id: msg.id, ok: true, result });
     if (msg.type === 'ping') return respond('pong');
     if (msg.type === 'swlogs' && unknownTypeLine) return ext.send({ id: msg.id, ok: false, error: 'Error: ' + unknownTypeLine }); // P82: what an extension older than the CLI answers
@@ -631,6 +633,15 @@ try {
     for (let i = 0; i < 80 && !calledOff.length; i++) await new Promise((r) => setTimeout(r, 25));
     assert(heldPick != null && JSON.stringify(calledOff) === JSON.stringify([heldPick]), 'server: a pick whose command line stopped waiting is called off in the extension (cmd-abandoned, with its id); the picks answered in time were not', JSON.stringify({ heldPick, calledOff }));
     if (heldPick != null) ext.send({ id: heldPick, ok: false, error: 'called off' });
+    // A wait --human too: its tab stops saying "handoff" (P118 review).
+    const ac2 = new AbortController();
+    const held2 = authed('/cmd', { method: 'POST', body: JSON.stringify({ type: 'wait', urlMatch: 'hold.example', human: true, timeout: 60000 }), signal: ac2.signal }).catch((e) => e.name);
+    for (let i = 0; i < 80 && heldWait == null; i++) await new Promise((r) => setTimeout(r, 25));
+    ac2.abort();
+    await held2;
+    for (let i = 0; i < 80 && calledOff.length < 2; i++) await new Promise((r) => setTimeout(r, 25));
+    assert(heldWait != null && JSON.stringify(calledOff) === JSON.stringify([heldPick, heldWait]), 'server: a wait --human whose command line stopped waiting is called off in the extension too', JSON.stringify({ heldWait, calledOff }));
+    if (heldWait != null) ext.send({ id: heldWait, ok: false, error: 'called off' });
   }
   // record (backlog 33): a file that is no .png, or a wrong form, is refused before anything is sent.
   const clipPath = scratchFile('clip-dir/steps.png');

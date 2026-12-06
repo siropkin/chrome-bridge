@@ -1981,12 +1981,17 @@ s_trusted() {
   local PK="pick.html?x=trusted" at pid pref
   pick_layer() { "${CLI[@]}" eval "$PK" "!!document.getElementById('bridge-pick') || !!document.querySelector('[data-bridge-pick]')" --profile "$P1" 2>/dev/null; }
   pick_wait() { for _ in $(seq 1 40); do [ "$(pick_layer)" = true ] && return 0; sleep 0.25; done; return 1; }
+  # P118: the tab's row lists the tab and no "handoff" (a failed tabs must not pass as "none")
+  no_handoff() { "${CLI[@]}" tabs "$PK" --profile "$P1" >"$OUT/$2" 2>&1; assert_grep "the pick tab is listed ($1)" "$OUT/$2" '"id":'; assert_ngrep "the tabs row says no handoff $1" "$OUT/$2" '"handoff"'; }
   "${CLI[@]}" open "$FX/$PK" --profile "$P1" >/dev/null 2>&1
   front "$PK" --profile "$P1"
   at=$("${CLI[@]}" eval "$PK" "(() => { const r = document.getElementById('save').getBoundingClientRect(); return Math.round(r.x + r.width / 2) + ',' + Math.round(r.y + r.height / 2); })()" --profile "$P1" 2>/dev/null)
   "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick.log" 2>&1 &
   pid=$!
   pick_wait && ok "pick shows its layer in the tab" || bad "pick showed no layer within 10 s (out/pick.log: $(head -1 "$OUT/pick.log"))"
+  # P118: while the agent's pick waits, the tab's row says so (a terminal app shows "your turn" from it)
+  "${CLI[@]}" tabs "$PK" --profile "$P1" >"$OUT/pick-tabs.log" 2>&1
+  assert_grep "a tabs row says handoff:pick while pick waits for the person" "$OUT/pick-tabs.log" '"handoff":"pick"'
   "${CLI[@]}" eval "$PK" "history.replaceState(null, '', location.pathname + location.search + '#moved'); location.hash = 'part'; 1" --profile "$P1" >/dev/null 2>&1
   sleep 1.5 # the pick looks at the tab every second
   [ "$(pick_layer)" = true ] && ok "pick mode stays while the page rewrites its address (replaceState, a #part)" || bad "pick ended when the page rewrote its address (out/pick.log: $(head -1 "$OUT/pick.log"))"
@@ -1997,6 +2002,7 @@ s_trusted() {
   [ "$got" = 0,0,0 ] && ok "the person's click in pick mode never reached the page, nor its listeners on document" || bad "the click in pick mode reached the page (clicks,pointerdowns on the button, presses seen on document: ${got:-nothing})"
   sleep 2.5 # the "Sent ✓" note stays 2 s
   [ "$(pick_layer)" = false ] && ok "and no layer or mark is left on the page" || bad "pick left its layer or its mark on the page"
+  no_handoff "once the pick answered" pick-tabs-after.log
   pref=$(grep -o '@e[0-9]*' "$OUT/pick.log" | head -1)
   "${CLI[@]}" click "$PK" "${pref:-@none}" --profile "$P1" >"$OUT/pick-ref.log" 2>&1
   got=$("${CLI[@]}" eval "$PK" 'window.clicks' --profile "$P1" 2>/dev/null)
@@ -2008,6 +2014,7 @@ s_trusted() {
   wait "$pid"
   assert_grep "Esc cancels a pick, and the answer says the person cancelled" "$OUT/pick-esc.log" '^ERROR: the person cancelled \(Esc\) without pointing at an element'
   [ "$(pick_layer)" = false ] && ok "and the layer is gone" || bad "Esc left the pick layer on the page"
+  no_handoff "after Esc" pick-tabs-esc.log
   "${CLI[@]}" pick "$PK" --timeout 20000 --profile "$P1" >"$OUT/pick-kill.log" 2>&1 &
   pid=$!
   pick_wait || bad "the third pick showed no layer within 10 s (out/pick-kill.log: $(head -1 "$OUT/pick-kill.log"))"
@@ -2015,6 +2022,16 @@ s_trusted() {
   wait "$pid" 2>/dev/null
   for _ in $(seq 1 12); do [ "$(pick_layer)" = false ] && break; sleep 0.25; done
   [ "$(pick_layer)" = false ] && ok "a pick whose command was ended (the agent's tool gave up, a Ctrl-C) takes pick mode off the page" || bad "pick mode stayed on the page after its command was ended"
+  no_handoff "after its pick command was ended" pick-tabs-kill.log
+  # P118: wait --human says "handoff":"wait" while it waits, and stops when its command is ended (it no longer waits to its --timeout)
+  "${CLI[@]}" wait "$PK" --human --timeout 20000 --profile "$P1" >"$OUT/human-kill.log" 2>&1 &
+  pid=$!
+  for _ in $(seq 1 20); do "${CLI[@]}" tabs "$PK" --profile "$P1" >"$OUT/human-tabs.log" 2>&1; grep -q '"handoff":"wait"' "$OUT/human-tabs.log" && break; sleep 0.25; done
+  assert_grep "a tabs row says handoff:wait while wait --human waits for the person" "$OUT/human-tabs.log" '"handoff":"wait"'
+  kill "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  sleep 1.5 # the wait looks at the tab every second
+  no_handoff "after its wait --human command was ended" human-tabs-kill.log
   "${CLI[@]}" close "$PK" --profile "$P1" >/dev/null 2>&1
 }
 

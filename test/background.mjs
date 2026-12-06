@@ -2721,7 +2721,7 @@ test('P117: a driven tab keeps the session name of the last local command on it;
 test('P117: the tabs row names the session to a local caller only, and only on a driven tab', async () => {
   const branch = source.slice(source.indexOf("  if (msg.type === 'tabs') {"), source.indexOf("  if (msg.type === 'doctor') {"));
   const context = vm.createContext({
-    drivenTabs: new Set([7]), tabSession: new Map([[7, 'agent-a'], [8, 'agent-a']]), tabOwner: new Map(),
+    drivenTabs: new Set([7]), tabSession: new Map([[7, 'agent-a'], [8, 'agent-a']]), tabOwner: new Map(), humanTurn: new Map(), picks: new Map(),
     ownerOf: (id) => (id === 7 ? 'local' : null), linkLabel: (l) => l, oldIdsOf: () => [], tabRowFor: (link, t, row) => row,
     chrome: { tabs: { query: async () => [{ id: 7, url: 'https://a.test/', title: 'A', groupId: -1 }, { id: 8, url: 'https://b.test/', title: 'B', groupId: -1 }] }, tabGroups: { query: async () => [] } },
   });
@@ -2729,6 +2729,50 @@ test('P117: the tabs row names the session to a local caller only, and only on a
   const rows = async (link) => JSON.parse(JSON.stringify(await context.tabsFor({ type: 'tabs', _link: link })));
   assert.deepEqual((await rows('local')).map((r) => r.session ?? null), ['agent-a', null], 'a tab no longer driven says nothing, whatever the map still holds');
   assert.deepEqual((await rows('cloud')).map((r) => r.session ?? null), [null, null], 'a Cloud AI app is never told a local session\'s name');
+});
+
+test('P118: a tabs row says handoff while an agent waits for the person there (wait --human, the agent\'s pick), never for the popup\'s own pick', async () => {
+  const branch = source.slice(source.indexOf("  if (msg.type === 'tabs') {"), source.indexOf("  if (msg.type === 'doctor') {"));
+  const ids = [7, 8, 9, 10];
+  const context = vm.createContext({
+    drivenTabs: new Set(ids), tabSession: new Map(), tabOwner: new Map(), humanTurn: new Map([[7, { cmd: 1 }]]),
+    picks: new Map([[8, { nonce: 'a', finish: () => {} }], [9, { nonce: 'b', finish: null }]]),
+    ownerOf: () => 'local', linkLabel: (l) => l, oldIdsOf: () => [], tabRowFor: (link, t, row) => row,
+    chrome: { tabs: { query: async () => ids.map((id) => ({ id, url: 'https://a.test/' + id, title: 'T', groupId: -1 })) }, tabGroups: { query: async () => [] } },
+  });
+  vm.runInContext(`this.tabsFor = async (msg) => { ${branch} }`, context);
+  const rows = JSON.parse(JSON.stringify(await context.tabsFor({ type: 'tabs', _link: 'local' })));
+  assert.deepEqual(rows.map((r) => r.handoff ?? null), ['wait', 'pick', null, null]);
+});
+
+test('P118 review: a wait --human says handoff only while it is the person\'s turn: it ends at their first act (before the snap after it), and when the command line stops waiting the wait ends there', async () => {
+  const fn = source.slice(source.indexOf('const humanWaits = new Set();'), source.indexOf('// wait --pixel-change:'));
+  let acted = false, snaps = 0, release = null;
+  const context = vm.createContext({
+    drivenTabs: new Set([7]), HUMAN_QUIET: 'q', SNAP_SRC: () => 's', SETTLE_SRC: 'settle',
+    setInterval: (f) => setInterval(f, 5), clearInterval,
+    runEval: async () => (++snaps === 2 ? new Promise((r) => (release = r)) : 'tree'),
+    chrome: { tabs: { get: async (id) => ({ id, url: 'https://a.test/' }) }, scripting: { executeScript: async () => [{ result: acted }] } },
+  });
+  vm.runInContext(fn + '\nthis.waitHuman = waitHuman; this.humanTurn = humanTurn; this.cmdAbandoned = (cmd) => { for (const w of humanTurn.values()) if (w.cmd === cmd) w.end(\'abandoned\'); };', context);
+  const tab = { id: 7, url: 'https://a.test/' };
+  const first = context.waitHuman(tab, { id: 41, timeout: 60000 });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(context.humanTurn.has(7), true, 'the person\'s turn');
+  acted = true;
+  for (let i = 0; i < 100 && !release; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(context.humanTurn.has(7), false, 'they acted: no longer their turn, though the snap after it still runs');
+  release('tree');
+  assert.match(await first, /^the human acted:/);
+  acted = false; snaps = 0;
+  const second = context.waitHuman(tab, { id: 42, timeout: 60000 });
+  await new Promise((r) => setTimeout(r, 30));
+  context.cmdAbandoned(41);
+  assert.equal(context.humanTurn.has(7), true, 'another command\'s end is not this wait\'s');
+  context.cmdAbandoned(42);
+  await assert.rejects(second, /^Error: the command stopped waiting \(its tool ended it\) before the person acted — run wait <match> --human again, with your tool's timeout longer than --timeout$/);
+  assert.equal(context.humanTurn.size, 0);
+  assert.ok(source.includes("  for (const w of humanTurn.values()) if (w.cmd === cmd) w.end('abandoned');"), 'cmdAbandoned ends a wait --human the same way');
 });
 
 test('cloud: a stuck-tab error from a tab now off-limits runs no script there (stuckTab moves the page\'s focus) and is withheld; on a public tab the focus move still runs (review L9)', async () => {
@@ -6738,7 +6782,7 @@ function pickHarness({ inject = async () => [{ result: true, documentId: 'd1' }]
   const session = { ...stored };
   let n = 0;
   const context = vm.createContext({
-    URL, setTimeout, clearTimeout,
+    URL, setTimeout, clearTimeout, humanTurn: new Map(),
     setInterval: (fn) => setInterval(fn, 5), clearInterval, // the tab check every 5 ms here, not every second
     crypto: { randomUUID: () => 'n' + ++n },
     chrome: {
@@ -6857,7 +6901,7 @@ test('pick (P116): the agent\'s pick answers with the ref; Esc, a timeout, a nav
   const dflt = d.context.cmdPick({ urlMatch: 'id:5' });
   await settle();
   assert.equal(d.injected[0].args[2], 112000, 'no --timeout: 110 s, under the 2 minutes an agent\'s shell tool often gives a command');
-  d.context.pickAbandoned(undefined);
+  d.context.cmdAbandoned(undefined);
   d.context.drivenTabs.delete(5);
   await assert.rejects(dflt, /took the tab back/);
 });
@@ -6880,15 +6924,15 @@ test('pick (P116 review): when the command line stops waiting (its tool ended it
   const h = pickHarness();
   const run = h.context.cmdPick({ id: 41, urlMatch: 'id:5', timeout: 60000 });
   await settle();
-  h.context.pickAbandoned(40);
+  h.context.cmdAbandoned(40);
   assert.equal(h.picks.size, 1, "another command's end is not this pick's");
-  h.context.pickAbandoned(41);
+  h.context.cmdAbandoned(41);
   await assert.rejects(run, /^Error: the command stopped waiting \(its tool ended it\) before the person pointed, so pick mode was taken off the page — run pick <match> again, with your tool's timeout longer than --timeout$/);
   assert.equal(json([h.picks.size, h.ends()]), json([0, 1]), 'the layer is taken off');
   assert.equal(json(await h.page(5, 'n1')), json({ ok: false, error: PICK_OVER }), 'a click that lands after says not picked');
   // The worker hears the server's frame before anything that would run a command.
   const relay = source.slice(source.indexOf('s.onmessage = async (e) => {'), source.indexOf('const reply = await runCommand(link, msg);'));
-  assert.ok(relay.includes("if (msg.type === 'cmd-abandoned' && link.id === 'local') return pickAbandoned(msg.of);"));
+  assert.ok(relay.includes("if (msg.type === 'cmd-abandoned' && link.id === 'local') return cmdAbandoned(msg.of);"));
   assert.ok(relay.indexOf("'cmd-abandoned'") < relay.indexOf('askFirstRefusal(msg)'));
 });
 
