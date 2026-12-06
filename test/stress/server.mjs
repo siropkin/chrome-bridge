@@ -13,8 +13,10 @@ const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtur
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png' };
 // run.sh reuses a server already on :9334 — one started before an edit here
 // serves stale routes and new checks fail as 404s that read like a product
-// regression. It compares this hash with the file on disk and restarts.
-const VERSION = crypto.createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex');
+// regression. It compares this hash with the file on disk and restarts. The
+// fixtures folder rides along: one started from a worktree that was removed
+// since serves 404 for every page, with the same code.
+const VERSION = crypto.createHash('sha256').update(fs.readFileSync(fileURLToPath(import.meta.url))).digest('hex') + ' ' + FIXTURES;
 
 const server = http.createServer((req, res) => {
   const cors = { 'Access-Control-Allow-Origin': '*' };
