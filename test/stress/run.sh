@@ -41,6 +41,7 @@ P1=""; P2=""
 detect_profiles() {
   local profs
   profs=$("${CLI[@]}" profiles 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).map(p=>p.name).join(" "))}catch{console.log("")}})')
+  CONNECTED=$(echo "$profs" | wc -w | tr -d ' ') # history lines carry @profile whenever two are connected, used or not (STRESS_P2=)
   if [ -n "${STRESS_P1:-}" ]; then
     # connect order picks P1 by default, and any reload/restart reshuffles it
     echo " $profs " | grep -qF " $STRESS_P1 " || { echo "STRESS_P1=$STRESS_P1 is not connected (have: $profs)" >&2; return 1; }
@@ -2283,7 +2284,7 @@ fi
 # Not in CI (the workflow's own probe step runs there seconds before), and not
 # what this suite's previous run sent (it leaves the time it ended in out/).
 BUSY=""
-[ -z "${CI:-}" ] && BUSY=$("${CLI[@]}" history -n 300 2>/dev/null | BUSY_P1="$P1" BUSY_TWO="$P2" BUSY_SINCE="$(cat "$OUT/.ended" 2>/dev/null || echo 0)" node -e '
+[ -z "${CI:-}" ] && BUSY=$("${CLI[@]}" history -n 300 2>/dev/null | BUSY_P1="$P1" BUSY_TWO="$([ "${CONNECTED:-1}" -gt 1 ] && echo 1)" BUSY_SINCE="$(cat "$OUT/.ended" 2>/dev/null || echo 0)" node -e '
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const now = new Date(), day = 86400, t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
     const window = Math.min(60, Math.floor(now / 1000) - Number(process.env.BUSY_SINCE)); // seconds back that count
