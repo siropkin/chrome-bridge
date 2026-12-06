@@ -2288,10 +2288,12 @@ BUSY=""
   let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
     const now = new Date(), day = 86400, t = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
     const window = Math.min(60, Math.floor(now / 1000) - Number(process.env.BUSY_SINCE)); // seconds back that count
+    const own = (process.env.BRIDGE_SESSION || (process.env.CLAUDE_CODE_SESSION_ID || "").slice(0, 8)).replace(/[^\w.:-]/g, "").slice(0, 24); // as cli.mjs names it
     const mine = s.split("\n").filter((l) => {
       const m = /^(\d\d):(\d\d):(\d\d) /.exec(l);
       if (!m) return false;
       if (process.env.BUSY_TWO && !l.includes(" @" + process.env.BUSY_P1 + " ")) return false; // lines carry @profile with two connected
+      if (own && l.startsWith(m[0] + "[" + own + "] ")) return false; // lines of the session that runs the suite (P117) are not another session
       return (t - (m[1] * 3600 + m[2] * 60 + +m[3]) + day) % day < window;
     });
     if (mine.length) console.log(mine.length + " command(s), the last: " + mine[mine.length - 1].replace(/ · .*/, ""));
