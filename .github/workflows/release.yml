@@ -1,7 +1,9 @@
 # Release pipeline: triggered when a `v*` tag is pushed.
 # Dry run: `gh workflow run release.yml` on a branch runs the stress gate,
-# downloads every pinned action, then stops by design at "Verify versions match
-# tag", before any release or store step.
+# downloads every pinned action (GitHub fetches them all as the job starts),
+# then skips every release and store step and ends green: GitHub emails the
+# person who started a red run, so a dry run that ended red on purpose mailed a
+# false failure each time (11 in the week to 2026-12-05).
 #
 # Steps:
 #   1. Verify extension/manifest.json AND package.json versions match the tag
@@ -59,9 +61,11 @@ jobs:
 
       - name: Verify versions match tag
         run: |
-          # Only a pushed v* tag releases. A manual run stops here, on a tag ref
-          # too (`gh workflow run release.yml --ref vX.Y.Z` must not re-release).
-          case "$GITHUB_EVENT_NAME $GITHUB_REF" in "push refs/tags/v"*) ;; *) echo "::error::dry run ($GITHUB_EVENT_NAME on $GITHUB_REF, not a pushed v* tag): the stress gate passed and every pinned action downloaded. Stopping here by design, before any release or store step."; exit 1;; esac
+          # Only a pushed v* tag releases. A manual run is a dry run, on a tag ref
+          # too (`gh workflow run release.yml --ref vX.Y.Z` must not re-release):
+          # DRY_RUN skips every step below. Unset, they run, so a slip in that
+          # name can't turn a real release into a green run that released nothing.
+          case "$GITHUB_EVENT_NAME $GITHUB_REF" in "push refs/tags/v"*) ;; *) echo "DRY_RUN=true" >> "$GITHUB_ENV"; echo "::notice::dry run ($GITHUB_EVENT_NAME on $GITHUB_REF, not a pushed v* tag): the stress gate passed and every pinned action downloaded. The release and store steps are skipped by design."; exit 0;; esac
           TAG="${GITHUB_REF#refs/tags/v}"
           MANIFEST=$(node -p "require('./extension/manifest.json').version")
           PACKAGE=$(node -p "require('./package.json').version")
@@ -74,9 +78,11 @@ jobs:
       # Hermetic (spawns its own server on a test port, fake extension — no
       # Chrome needed). The zip, the release and the CWS draft all wait on it.
       - name: Self-test
+        if: ${{ env.DRY_RUN != 'true' }}
         run: node test/selftest.mjs
 
       - name: Build extension zip
+        if: ${{ env.DRY_RUN != 'true' }}
         run: |
           ZIP_NAME="chrome-bridge-extension-v${VERSION}.zip"
           (cd extension && zip -r "../$ZIP_NAME" .)
@@ -84,6 +90,7 @@ jobs:
           ls -lh "$ZIP_NAME"
 
       - name: Extract release notes from the annotated tag
+        if: ${{ env.DRY_RUN != 'true' }}
         run: |
           {
             echo "NOTES<<EOF"
@@ -92,6 +99,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Create GitHub Release
+        if: ${{ env.DRY_RUN != 'true' }}
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           name: v${{ env.VERSION }}
@@ -101,7 +109,7 @@ jobs:
           files: ${{ env.ZIP_NAME }}
 
       - name: Unblock the CWS item (cancel a pending review)
-        if: ${{ vars.CHROME_PUBLISH == 'true' }}
+        if: ${{ env.DRY_RUN != 'true' && vars.CHROME_PUBLISH == 'true' }}
         continue-on-error: true
         env:
           CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
@@ -125,7 +133,7 @@ jobs:
           fi
 
       - name: Upload to Chrome Web Store (draft)
-        if: ${{ vars.CHROME_PUBLISH == 'true' }}
+        if: ${{ env.DRY_RUN != 'true' && vars.CHROME_PUBLISH == 'true' }}
         uses: mnao305/chrome-extension-upload@fdfe79400af990f5145a319e834aee64907ccff4 # v6.0.0
         with:
           file-path: ${{ env.ZIP_NAME }}

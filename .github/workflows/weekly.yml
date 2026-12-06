@@ -2,8 +2,10 @@
 #   test  — the selftest and the real-extension suite against this week's
 #           Chrome and runner image (a quiet repo otherwise meets both only on
 #           its next push, weeks later).
-#   store — the Chrome Web Store has the newest tag, and no change under
-#           extension/ has waited more than 7 days for a tag.
+#   store — no tag has waited more than 7 days for the Chrome Web Store, and
+#           no change under extension/ has waited more than 7 days for a tag.
+#           A tag in its normal review is not red: a red run mails the owner,
+#           and one every Monday after a weekend tag taught nobody anything.
 # GitHub emails the owner when a scheduled run fails. By hand:
 # `gh workflow run weekly.yml`.
 # Limit: GitHub switches a public repo's scheduled workflows off after 60 days
@@ -28,7 +30,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0 # the tags, and the history since the newest one
-      - name: The store has the newest tag, and no extension change waits for one
+      - name: No tag waits a week for the store, and no extension change waits a week for a tag
         run: |
           # Chrome's own update check: no login, the version users get today.
           store=$(curl -fsS --retry 3 'https://clients2.google.com/service/update2/crx?response=updatecheck&acceptformat=crx3&prodversion=999.0&x=id%3Dkmhjlnokjigmnimgjjmiahlinjbcebkg%26uc' | sed -n 's/.*<updatecheck[^>]* version="\([0-9.]*\)".*/\1/p' | head -1)
@@ -38,8 +40,18 @@ jobs:
           [ -n "$tag" ] || { echo "::error::No v* tag found in the checkout."; exit 1; }
           bad=0
           if [ "v$store" != "$tag" ]; then
-            echo "::error::The store has $store, the newest tag is $tag. Is the draft submitted? (gh workflow run cws-submit.yml) If it is in review, this clears when the store publishes it."
-            bad=1
+            # The oldest tag the store lacks: the one after the store's own.
+            next=$(git tag --list 'v*' --sort=v:refname | awk -v s="v$store" 'f { print; exit } $0 == s { f = 1 }')
+            days=$(( ( $(date +%s) - $(git for-each-ref --format='%(creatordate:unix)' "refs/tags/${next:-$tag}") ) / 86400 ))
+            if [ -z "$next" ]; then
+              echo "::error::The store has $store, which is no tag of this repo (newest tag: $tag). Look at the item in the developer dashboard."
+              bad=1
+            elif [ "$days" -ge 7 ]; then
+              echo "::error::The store has $store, and $next has waited $days days for it (newest tag: $tag). Is the draft submitted? (gh workflow run cws-submit.yml) If it is, the review is stuck: look at the item in the developer dashboard."
+              bad=1
+            else
+              echo "::notice::The store has $store; $next is $days days old and its review may still run (red after 7 days)."
+            fi
           fi
           late=$(git log -1 --before='7 days ago' --format='%h (%cs)' "$tag..HEAD" -- extension/)
           if [ -n "$late" ]; then
