@@ -2037,13 +2037,14 @@ const idleLabel = (tabId) => {
   const n = failedSinceOk.get(tabId) || 0;
   return n ? `AI idle — ⚠ ${n} failed since last ok` : 'AI idle';
 };
-// tabId -> { url, t0, timer }: a hand-off ended with nobody acting (its time
+// tabId -> { url, t0, nav, timer }: a hand-off ended with nobody acting (its time
 // ran out, or its command line stopped waiting) and the AI is expected back
 // (P114). Until its next command there the pill goes on saying whose turn it
 // is: it read "✗ 🙋 the AI is back on this tab", then "AI idle — ⚠ 1 failed
 // since last ok" with a ✗ favicon, again every 50 seconds through Cloud
 // Bridge. url and t0 are the first hand-off's: the next one goes on from
-// them, so what the person did in between counts.
+// them, so what the person did in between counts. nav is the page's count
+// (navSeq) when the turn began: another one is another page.
 const stillTurn = new Map();
 const STILL_TURN = '🙋 still your turn — act in this tab';
 const HAND_OFF_DONE = '🙋 asked you to act in this tab';
@@ -2053,20 +2054,23 @@ const HAND_OFF_DONE = '🙋 asked you to act in this tab';
 const STILL_TURN_MS = 120_000;
 function stillTurnStart(tabId, url, t0) {
   clearTimeout(stillTurn.get(tabId)?.timer);
-  stillTurn.set(tabId, { url, t0, timer: setTimeout(() => stillTurnEnd(tabId, true), STILL_TURN_MS) });
+  stillTurn.set(tabId, { url, t0, nav: navSeq.get(tabId) || 0, timer: setTimeout(() => stillTurnEnd(tabId, true), STILL_TURN_MS) });
 }
 // lapsed: the AI did not come back, and the tab reads as it did after any
-// hand-off that ran out: a ✗ line, a ✗ favicon, one more failure.
+// hand-off that ran out: a ✗ line, a ✗ favicon, one more failure. Not on
+// another page than the hand-off's: the person went there, so they did act,
+// and no failure goes on a page they brought.
 function stillTurnEnd(tabId, lapsed) {
   const turn = stillTurn.get(tabId);
   if (!turn) return;
   clearTimeout(turn.timer);
   stillTurn.delete(tabId);
   if (!lapsed || !drivenTabs.has(tabId)) return;
-  failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
-  setFavicon(tabId, '✗');
-  const lines = pushActivity(tabId, '✗ ' + HAND_OFF_DONE + ' — gave up waiting — time ran out');
-  if (!(inflight.get(tabId) > 0)) pillWrite(tabId, [idleLabel(tabId), lines, null, false]);
+  const same = (navSeq.get(tabId) || 0) === turn.nav;
+  if (same) failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
+  setFavicon(tabId, same ? '✗' : '✅');
+  if (same) pushActivity(tabId, '✗ ' + HAND_OFF_DONE + ' — gave up waiting — time ran out');
+  if (!(inflight.get(tabId) > 0)) pillWrite(tabId, [idleLabel(tabId), tabActivity.get(tabId) || [], null, false]);
 }
 // The pill is read by the human, not the agent: raw Error text ('timeout
 // after 120000ms — nudge them (note <match> …)') is agent-speak on the
@@ -2158,14 +2162,16 @@ function currentActivity(tabId, msg) {
 function recordActivity(tabId, msg) {
   // A hand-off after one nobody acted in goes on with the same turn: one
   // history line and one count of seconds for all of it (P114). Any other
-  // command is the AI back on the tab — but a note, its word to the person.
+  // command of the link that drives the tab is the AI back on it — but a
+  // note, its word to the person. Another link's command here is a read.
   const turn = msg.type === 'wait' && msg.human ? stillTurn.get(tabId) : null;
   if (turn) {
     clearTimeout(turn.timer); // it came back: nothing lapses while this hand-off runs
     msg._still = turn.t0;
-  } else if (msg.type !== 'note') stillTurnEnd(tabId);
+  } else if (msg.type !== 'note' && msg._link === ownerOf(tabId)) stillTurnEnd(tabId);
   const { ing, done } = activityPhrases(msg);
-  const lines = msg._still ? tabActivity.get(tabId) || [] : pushActivity(tabId, done);
+  // the line is there from the first hand-off, unless a new page emptied the history
+  const lines = msg._still && tabActivity.get(tabId)?.length ? tabActivity.get(tabId) : pushActivity(tabId, done);
   pillSeq.set(tabId, (pillSeq.get(tabId) || 0) + 1);
   msg._pill = true; // onmessage's finally decrements inflight only for commands that recorded
   msg._pillNav = navSeq.get(tabId) || 0;
@@ -2543,6 +2549,8 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     // (a permission change mid-review is a re-review trap).
     chrome.scripting
       .executeScript({ target: { tabId }, func: injectBanner, args: [cdpRefs.has(tabId) || Date.now() - (dbgSince.get(tabId) || 0) < 1500] })
+      // A new pill reads "AI idle": while it is still the person's turn it says that (P114). A command that runs writes its own label.
+      .then(() => stillTurn.has(tabId) && !(inflight.get(tabId) > 0) && pillWrite(tabId, [idleLabel(tabId), tabActivity.get(tabId) || [], null, false]))
       .catch(() => {});
     // New document: re-arm the error tap now, not at the next command, so errors in between are counted.
     chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: pageErrorTap, args: [false] }).catch(() => {});
@@ -7629,7 +7637,8 @@ async function waitHumanRun(tab, msg) {
   const url0 = still?.url ?? tab.url;
   // Baseline snap for the after-diff (a full snap stores the lines the --diff
   // pass reads back; both sides go through runEval, so the world matches).
-  if (!still) await runEval(tab.id, SNAP_SRC(null, false, false));
+  // A turn that goes on has it, unless the page is another one by now.
+  if (!still || (navSeq.get(tab.id) || 0) !== still.nav) await runEval(tab.id, SNAP_SRC(null, false, false));
   // Arm the trusted-input flag: dedicated func injection (not the eval ladder
   // — page CSP can't block a scripting-API func) into the ISOLATED world.
   await chrome.scripting
@@ -7687,7 +7696,7 @@ async function waitHumanRun(tab, msg) {
   });
   // Nobody acted and the AI is expected back: the pill says so (stillTurn), and runCommand reads the mark on the error.
   const quiet = (text) => {
-    stillTurnStart(tab.id, url0, still?.t0 ?? t0);
+    if (drivenTabs.has(tab.id)) stillTurnStart(tab.id, url0, still?.t0 ?? t0); // not on a tab released in this same second
     return Object.assign(new Error(text), { stillTurn: true });
   };
   if (how === 'timeout') throw quiet('timeout after ' + timeout + 'ms — ' + HUMAN_QUIET);

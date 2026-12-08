@@ -10,18 +10,30 @@
        each label the pill shows (a bridge command that read the label would
        change it: a command on the tab is the AI back on it). When a hand-off's
        label goes, it changes its own address, as a person does who acts in the
-       seconds between two hand-offs: the next hand-off must see that. -->
+       seconds between two hand-offs: the next hand-off must see that.
+       The labels are read as they change (an observer on the pill's own
+       root): a timer runs once a second in a background tab, and the second
+       hand-off's label is there for little more than that. The timer only
+       finds the pill, which the bridge makes after the page loaded. -->
   <h1>Hand-off fixture</h1>
   <script>
     window.labels = [];
-    let handed = false;
-    setInterval(() => {
-      const label = document.getElementById('bridge-banner')?.shadowRoot?.querySelector('div')?.firstChild?.textContent;
+    let handed = false, seen = null;
+    const sample = () => {
+      const label = seen?.querySelector('div')?.firstChild?.textContent;
       if (!label || label === window.labels[window.labels.length - 1]) return;
       window.labels.push(label);
       const turn = label.includes('your turn — act in this tab…');
       if (handed && !turn && !location.hash) location.hash = 'acted';
       handed = handed || turn;
+    };
+    setInterval(() => {
+      const root = document.getElementById('bridge-banner')?.shadowRoot;
+      if (root && root !== seen) {
+        seen = root;
+        new MutationObserver(sample).observe(root, { subtree: true, childList: true, characterData: true });
+      }
+      sample();
     }, 250);
   </script>
 </body>
