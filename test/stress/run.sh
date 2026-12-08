@@ -1734,6 +1734,30 @@ s_type() {
   "${CLI[@]}" eval "x=shadow" "'frame there: ' + !!document.getElementById('gone')" --profile "$P1" >>"$OUT/type-paste-gone.log" 2>&1
   assert_grep "a paste whose handler took the field out of the page says so" "$OUT/type-paste-gone.log" '^pasted 56 chars into <div> — ⚠ the field is no longer in the page: .*snap to see where the text went$'
   assert_grep "(the fixture's handler did take its frame out)" "$OUT/type-paste-gone.log" '^frame there: false$'
+  # P110: click and press in a background tab ended their effect watch on a
+  # timer of the page's, which Chrome runs once a second there: each took
+  # 0.7 to 1 s (measured), for a watch of a third of a second. A dead control,
+  # so every answer waits the whole watch. Timed by the server (history).
+  : >"$OUT/type-bg-watch.log"
+  for _ in 1 2 3 4 5; do
+    "${CLI[@]}" click "x=shadow" '#dead' --profile "$P1" >>"$OUT/type-bg-watch.log" 2>&1
+    "${CLI[@]}" press "x=shadow" Escape '#outside' --profile "$P1" >>"$OUT/type-bg-watch.log" 2>&1
+  done
+  "${CLI[@]}" eval "x=shadow" "document.visibilityState + ', setTimeout ' + (/native code/.test(String(setTimeout)) ? 'is the page\'s own' : 'was left replaced')" --profile "$P1" >>"$OUT/type-bg-watch.log" 2>&1
+  local watch_ms
+  watch_ms=$("${CLI[@]}" history "x=shadow" -n 60 2>/dev/null | sed -nE 's/.* (click|press) x=shadow .*(#dead|#outside).* · ok ([0-9.]+)s$/\3/p' | tail -10 | awk '{ s += $1; n++ } END { printf "%d clicks and keys in %d ms", n, s * 1000 }')
+  echo "$watch_ms" >>"$OUT/type-bg-watch.log"
+  [ "$(grep -c '^clicked #dead — no observable page effect' "$OUT/type-bg-watch.log")" = 5 ] && [ "$(grep -c '^pressed Escape on <input> — no observable page effect' "$OUT/type-bg-watch.log")" = 5 ] && grep -q "^hidden, setTimeout is the page's own$" "$OUT/type-bg-watch.log" && ok "five clicks and five keys on dead controls in a background tab say so, and the page has its own setTimeout back" || bad "five clicks and five keys on dead controls in a background tab say so, and the page has its own setTimeout back (see out/type-bg-watch.log: $(tail -2 "$OUT/type-bg-watch.log" | tr '\n' ' '))"
+  case "$watch_ms" in
+    "10 clicks and keys in "*) [ "$(echo "$watch_ms" | awk '{ print ($5 < 6000) }')" = 1 ] && ok "and none of them waited for the background tab's slow timer ($watch_ms)" || bad "a click or key in a background tab waited for the page's timer, which runs once a second there ($watch_ms, wanted under 6000)" ;;
+    *) bad "clicks and keys in a background tab: history did not list the ten ($watch_ms)" ;;
+  esac
+  # The other half: a key whose handler changes the page 50 ms later, by a
+  # timer, is still seen there (the watch waits for that timer).
+  "${CLI[@]}" press "x=shadow" Enter '#later' --profile "$P1" >"$OUT/type-bg-late.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "document.getElementById('later').value" --profile "$P1" >>"$OUT/type-bg-late.log" 2>&1
+  assert_grep "a key whose handler changes the page by a timer in a background tab is seen" "$OUT/type-bg-late.log" '^pressed Enter on <input>$'
+  assert_grep "(the fixture's timer did run)" "$OUT/type-bg-late.log" '^heard Enter$'
   "${CLI[@]}" eval "x=shadow" "inner('next').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "x=shadow" '#name' --profile "$P1" >"$OUT/type-shadow-click.log" 2>&1
   assert_grep "a click that moves the focus inside one component is an effect" "$OUT/type-shadow-click.log" '^clicked #name$'

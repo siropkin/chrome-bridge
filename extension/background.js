@@ -4346,6 +4346,39 @@ const modalNoteSrc = (before) => `(async () => {
 // watched). Each tree on the way from el up to this document is watched, and
 // in the outer ones the frame element or the shadow host stands for el.
 // Not seen: a change inside a frame or a shadow root that el is not in.
+// The page's timers of 1 ms or more that it sets while an action runs (P98
+// for paste, P110 for click and press). In a background tab, where the bridge
+// works, Chrome runs such a timer once a second: an action waits for the
+// page's clock only when the page set one. Counted on each window given (an
+// editor whose box is in a same-origin frame may have its code in the page
+// around it). The count is a strict function that passes "this" on as it
+// came: a plain setTimeout(f) in a frame's code has none, and a function of
+// this window that filled it in set the frame's timer on this window, where
+// the frame's clearTimeout no longer found it. back() gives each window its
+// setTimeout again: with two actions on one tab at once the second wraps the
+// first one's count, so what goes back is the first function down the line
+// that is nobody's count. own: each window's setTimeout from before, for the
+// action's own waits.
+const PAGE_TIMERS_SRC = `
+  const pageTimers = (wins) => {
+    const t = { later: 0, own: wins.map((win) => win.setTimeout) };
+    const undo = [...new Set(wins)].map((win) => {
+      const real = win.setTimeout;
+      const counting = function (fn, ms) { 'use strict'; if (ms >= 1) t.later++; return real.apply(this, arguments); };
+      try { win.setTimeout = counting; } catch {}
+      return () => {
+        counting.over = real;
+        if (win.setTimeout !== counting) return;
+        let back = real;
+        while (back.over) back = back.over;
+        win.setTimeout = back;
+      };
+    });
+    t.back = () => { for (const b of undo) b(); };
+    return t;
+  };
+`;
+
 const EFFECT_SRC = `
   let mutated = false, ownTime = true;
   const chain = [el];
@@ -4409,6 +4442,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   let shownAtClick = false, cancelled = false, anyMoved = false;
   let navigating = false;
   ${EFFECT_SRC}
+  ${WATCH_END_SRC}
   // A right click the page cancels took it only if something in the page then
   // changed: its menu often unhides a node beside el (which mo skips), and a
   // page that blocks every right click cancels it and changes nothing (review).
@@ -4446,7 +4480,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   ${dbl ? `pair(2);
   el.dispatchEvent(new MouseEvent('dblclick', { ...o, detail: 2 }));` : ''}
   await afterDispatch();
-  setTimeout(unarm, 350);
+  endWatch(unarm);
   await navSeen;
   mo.disconnect();
   if (pageMoved(anyObs.takeRecords())) anyMoved = true;
@@ -4675,6 +4709,38 @@ const typeSrc = (target, text) => `(async () => {
   }
 })()`;
 
+// The end of click's and press's effect watch, 350 ms after the handlers'
+// own time. It was a timer of the page's, which a background tab runs once a
+// second: each click and key there took 0.7 to 1 s (P110, measured on 20
+// clicks of a plain button). The 350 ms are now a wait on an Atomics cell,
+// which Chrome does not hold back there (351 ms, measured; a page without
+// one gets its own timer, as before). A page that set a timer of 1 ms or
+// more while the watch ran (a debounced search on a key, a list drawn a
+// moment after the click) is then waited for on its own clock, behind its
+// own timers, which run first in the same turn of that clock, as before. On
+// the target's window, as paste's waits are; on this script's own when a
+// handler took the target's frame out (that window runs no timer again).
+// Started after the dispatches' watch is set up, put back in the end.
+const WATCH_END_SRC = `
+  ${PAGE_TIMERS_SRC}
+  const watchWin = el.ownerDocument?.defaultView || window;
+  const watchTimers = pageTimers([watchWin, window]);
+  const pageWait = (ms) => new Promise((r) => (el.ownerDocument?.defaultView === watchWin ? watchTimers.own[0].call(watchWin, r, ms) : watchTimers.own[1].call(window, r, ms)));
+  const endWatch = async (done) => {
+    try {
+      let cell = null;
+      try { if (Atomics.waitAsync) cell = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer); } catch {}
+      if (cell) {
+        await Atomics.waitAsync(cell, 0, 0, 350).value;
+        if (watchTimers.later) await pageWait(1);
+      } else await pageWait(350);
+    } finally {
+      watchTimers.back();
+      done();
+    }
+  };
+`;
+
 // Real-paste semantics: editors that own their content model (Quill,
 // ProseMirror, Reddit/LinkedIn rich composers) revert fill writes but accept
 // pastes — they install 'paste' handlers that read clipboardData and convert.
@@ -4761,28 +4827,10 @@ const pasteSrc = (target, value, html) => `(async () => {
   // its timer of 0 through a promise or a MutationObserver sets it after the
   // first of them. A page that kept its own setTimeout from before, or adds
   // the text some other way later, is not seen.
-  // Counted on the field's window and on this script's own: an editor whose
-  // box is in a same-origin frame may have its code in the page around it.
-  // The count is a strict function that passes "this" on as it came: a plain
-  // setTimeout(f) in a frame's code has none, and a function of this window
-  // that filled it in set the frame's timer on this window, where the
-  // frame's clearTimeout no longer found it.
-  let later = 0;
-  const own = [W.setTimeout, window.setTimeout];
-  const undo = [...new Set([W, window])].map((win) => {
-    const real = win.setTimeout;
-    const counting = function (fn, ms) { 'use strict'; if (ms >= 1) later++; return real.apply(this, arguments); };
-    try { win.setTimeout = counting; } catch {}
-    // Two pastes on one tab at once: the second one wrapped this one's count,
-    // so what goes back is the first function down the line that is nobody's count.
-    return () => {
-      counting.over = real;
-      if (win.setTimeout !== counting) return;
-      let back = real;
-      while (back.over) back = back.over;
-      win.setTimeout = back;
-    };
-  });
+  // Counted on the field's window and on this script's own (PAGE_TIMERS_SRC).
+  ${PAGE_TIMERS_SRC}
+  const timers = pageTimers([W, window]);
+  const own = timers.own;
   // The wait is on the field's window, behind the page's own timers there. A
   // frame that its paste handler took out of the page runs no timer any more
   // (paste then had no answer): this script's window does.
@@ -4807,9 +4855,9 @@ const pasteSrc = (target, value, html) => `(async () => {
     // What the handlers left for the next turn (a promise, a timer of 0, a timer of 0 set after a promise) runs before the second of these.
     if (ce && !handled) for (let i = 0; i < 2; i++) await turn(0);
   } finally {
-    for (const back of undo) back();
+    timers.back();
   }
-  if (ce && !handled && later) await turn(30);
+  if (ce && !handled && timers.later) await turn(30);
   const copies = gained(read());
   // A paste handler that took the field out of the page (a dialog that
   // closes as it uploads what was pasted, its frame with it): the text went
@@ -6201,6 +6249,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   // The same watch as click's: what the key's own handlers change counts
   // wherever it lands, later changes only around el.
   ${EFFECT_SRC}
+  ${WATCH_END_SRC}
   // An app handler that submits on Enter starts a navigation that can stay
   // provisional past the window (slow server) — the navigate event marks it
   // at start, same as click; armed before dispatch (it can fire inside it).
@@ -6216,7 +6265,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   el.dispatchEvent(new KeyboardEvent('keypress', { ...o, charCode: key.length === 1 ? key.charCodeAt(0) : 0 }));
   el.dispatchEvent(new KeyboardEvent('keyup', o));
   await afterDispatch();
-  setTimeout(unarm, 350);
+  endWatch(unarm);
   await navSeen;
   mo.disconnect();
   if (navigating) return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '> — page navigating';

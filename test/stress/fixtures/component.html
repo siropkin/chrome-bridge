@@ -12,6 +12,8 @@
      <code>shadowRoot.activeElement</code>. A key a person presses goes to the input, and its
      own listeners run.</p>
   <input id="outside" aria-label="Outside the component">
+  <!-- A key here changes the field 50 ms later, by a timer (a debounced search, P110). -->
+  <input id="later" aria-label="Debounced" onkeydown="const f = this; setTimeout(() => { f.value = 'heard ' + event.key; }, 50)">
   <my-field></my-field>
   <my-button id="dead"></my-button>
   <!-- A same-origin frame that holds a field (an editor's box, P110): while the caret is

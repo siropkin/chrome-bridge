@@ -1300,8 +1300,10 @@ test('press sends a key with no target to the field in a same-origin frame or a 
 // hidden box, a composer that looks for pictures): the stress suite's type
 // section, fixtures/composer.html.
 // top: the window the script runs in, when the field is in a same-origin frame of it (else the field's own window).
+let pageTimersSrc = null;
 function pasteBox(handler, { held = 'Hi. ', picked = '', insert = (el, text) => { el.textContent = el.textContent.replace(picked, '') + text; }, top } = {}) {
-  const worker = vm.createContext({ DEEPQ: '' });
+  pageTimersSrc ??= vm.runInContext('PAGE_TIMERS_SRC', loadWorker());
+  const worker = vm.createContext({ DEEPQ: '', PAGE_TIMERS_SRC: pageTimersSrc });
   vm.runInContext(source.slice(source.indexOf('// Real-paste semantics'), source.indexOf('// snap --find: Nano-picked shortlist.')) + '\nglobalThis.pasteSrc = pasteSrc;', worker);
   const calls = [];
   class DataTransfer {
@@ -1424,6 +1426,39 @@ test('paste waits for the page\'s timers only when the page set one while the pa
   field.page.InputEvent = class {}; field.page.Event = class {};
   assert.equal(await field.paste(said), 'pasted 19 chars into #box');
   assert.deepEqual([field.el.value, field.timers], [said, []]);
+});
+
+test('click and press end their watch after 350 ms of real time, not on the page\'s clock, unless the page set a timer meanwhile; the page gets its setTimeout back (P110: a background tab runs a page timer once a second, and each click and key there took 0.7 to 1 s)', async () => {
+  const src = vm.runInContext('WATCH_END_SRC', loadWorker());
+  const run = async ({ during = () => {}, noAtomics = false, frameGone = false } = {}) => {
+    const asked = [];
+    const view = { setTimeout: (fn, ms) => (asked.push(ms), setTimeout(fn, ms)) };
+    const mine = view.setTimeout;
+    const el = { ownerDocument: { defaultView: view } };
+    const page = vm.createContext({ el, window: view });
+    if (noAtomics) vm.runInContext('WebAssembly.Memory = function () { throw new Error("no shared memory here"); }', page);
+    const w = vm.runInContext(`(() => { ${src}; return { endWatch, timers: watchTimers }; })()`, page);
+    during(view, el);
+    if (frameGone) el.ownerDocument.defaultView = null;
+    const t0 = performance.now();
+    let done = 0;
+    await w.endWatch(() => done++);
+    return { ms: performance.now() - t0, asked, done, back: view.setTimeout === mine };
+  };
+  const plain = await run();
+  assert.ok(plain.ms >= 340 && plain.ms < 700, `350 ms of real time (got ${Math.round(plain.ms)})`);
+  assert.deepEqual([plain.asked, plain.done, plain.back], [[], 1, true], 'no timer of the page\'s is asked for, the watch ends once, the page has its setTimeout back');
+  // A handler that set a timer (a debounced search): the page's clock is waited for, behind it.
+  const set = await run({ during: (view) => view.setTimeout(() => {}, 50) });
+  assert.deepEqual([set.asked, set.done, set.back], [[50, 1], 1, true]);
+  // A timer of 0 runs at once in a background tab too: not a reason to wait.
+  assert.deepEqual((await run({ during: (view) => view.setTimeout(() => {}, 0) })).asked, [0]);
+  // No shared memory on this page: the page's own timer, as before.
+  const old = await run({ noAtomics: true });
+  assert.deepEqual([old.asked, old.done, old.back], [[350], 1, true]);
+  // A handler that took the target's frame out: the wait is on the script's own window, and still ends.
+  const gone = await run({ during: (view) => view.setTimeout(() => {}, 5), frameGone: true });
+  assert.deepEqual([gone.asked, gone.done], [[5, 1], 1]);
 });
 
 test('paste counts the page\'s timers without changing whose they are, sees a timer of 0 set after a promise and one set by the page around a frame, answers when the frame is gone, and two pastes at once leave the page its setTimeout (the reviews of P98)', async () => {
@@ -1569,7 +1604,7 @@ test('the effect watch of click and press: what the handlers change counts anywh
   // it never ends and every tick of a page's clock reads as the effect.
   const worker = loadWorker();
   for (const built of [vm.runInContext('clickSrc("#a", true)', worker), vm.runInContext('pressSrc("Enter", "#a")', worker)]) {
-    const tail = built.slice(built.lastIndexOf('dispatchEvent('), built.indexOf('setTimeout(unarm'));
+    const tail = built.slice(built.lastIndexOf('dispatchEvent('), built.indexOf('endWatch(unarm'));
     assert.match(tail, /^dispatchEvent\([^\n]*\n\s*await afterDispatch\(\);\n\s*$/);
   }
   // click only: the cursor's nodes are in the page before the watch starts, with one turn for the page's observers to answer them.
