@@ -4456,7 +4456,7 @@ test('cloud: refusals name the next step and run nothing', async () => {
   for (const command of ['help snap', 'snap --help', 'help snap github']) assert.deepEqual([text(await call('chrome', { command })), (await call('chrome', { command })).isError], [snapHelp, false], command);
   assert.equal(text(await call('chrome', { command: 'help note' })), 'usage: note <match> <text>', 'a command with no typed tool and no file: its usage line alone');
   assert.match(text(await call('chrome', { command: 'help shot' })), /^usage: shot <match> <out> .*\nThrough Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how\.\nOr call chrome_shot: /);
-  assert.equal(text(await call('chrome', { command: 'paste --help' })), 'usage: paste <match> [@ref|css] [--diff] [--html] [-- <text>]\nThrough Cloud Bridge there is no clipboard to read: give the text after --.');
+  assert.equal(text(await call('chrome', { command: 'paste --help' })), 'usage: paste <match> [@ref|css] [--diff] [--html] [--file <path>]... [-- <text>]\nThrough Cloud Bridge there is no clipboard to read: give the text after --. --file takes a public http(s) URL or a data: URL, not a path.');
   const evalHelp = await call('chrome', { command: 'eval --help' }); // eval's line is split by hand, before any of this (review)
   assert.deepEqual([text(evalHelp), evalHelp.isError], ["usage: eval <match> <js|-> [--out file]\nThrough Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how.", false]);
   for (const command of ['help', 'help help']) assert.match(text(await call('chrome', { command })), /^Commands: tabs, .*\. One command's form: help <command>$/);
@@ -4921,6 +4921,9 @@ test('cloud Ask (P36): the question shows the whole step — the text it types, 
   assert.deepEqual(asked({ type: 'type', urlMatch: 'bank', target: '@e9', value: 'send @e7 12345' }), ['type bank @e9 -- "send @e7 12345"', '', ['@e9']], 'the text shows, and is not searched for refs');
   assert.deepEqual(asked({ type: 'fill', urlMatch: 'bank', target: '@e9', value: 'two\nlines' }), ['fill bank @e9 -- "two\\nlines"', '', ['@e9']], 'text of several lines stays one line');
   assert.deepEqual(asked({ type: 'paste', urlMatch: 'bank', value: 'x' }), ['paste bank -- x', '', []]);
+  assert.deepEqual(asked({ type: 'paste', urlMatch: 'chat', target: '@e3', files: [{ url: 'https://files.test/a.png' }, { name: 'notes.txt', mimeType: 'text/plain', data: 'aGk=' }] }), ['paste chat @e3 --file https://files.test/a.png --file notes.txt', FILE_NOTE, ['@e3']], 'P111: a pasted file is the AI app\'s too, and the question says so');
+  assert.equal(typeof context.askFor({ policy: {} }, report, 'paste', { type: 'paste', urlMatch: 'chat', files: [{ url: 'https://files.test/a.png' }] }).after, 'function', 'its links are fetched after the yes, as an upload\'s are');
+  assert.equal(context.askFor({ policy: {} }, report, 'paste', { type: 'paste', urlMatch: 'chat', value: 'x' }).after, null);
   assert.deepEqual(asked({ type: 'dialog', urlMatch: 'bank', accept: true, text: 'my answer' }), ['dialog bank accept --text "my answer"', '', []]);
   assert.deepEqual(asked({ type: 'upload', urlMatch: 'drive', target: '@e3', files: [{ url: 'https://files.test/a.pdf' }, { name: 'notes.txt', mimeType: 'text/plain', data: 'aGk=' }] }), ['upload drive @e3 https://files.test/a.pdf notes.txt', FILE_NOTE, ['@e3']], 'a link not fetched yet shows as its address, sent bytes as their file name');
   assert.deepEqual(asked({ type: 'fetch', urlMatch: 'api', url: 'https://api.example.com/', headers: { 'X-Token': 'secret' } }), ['fetch api https://api.example.com/ --header "X-Token: secret"', '', []]);
@@ -5007,6 +5010,14 @@ test('cloud Ask (P36, H6): with upload set to Ask the hub fetches nothing until 
     WorkerDate.now = now;
   }
   assert.deepEqual(asked.slice(-2), [['https://files.test/1', 30000], ['https://files.test/2', 10000]]);
+  // P111: the same for a paste's files, in its own words.
+  clock = start;
+  WorkerDate.now = () => clock;
+  try {
+    await assert.rejects(h.context.askFiles(cloud, { type: 'paste', files: three.files }, start + 30000), (e) => e.message === 'this call ran out of time before Cloud Bridge could fetch https://files.test/3, so nothing was pasted. Run paste again in a new call; the user is asked again.');
+  } finally {
+    WorkerDate.now = now;
+  }
   assert.equal(three.files.length, 4, 'the message keeps its links: nothing half-fetched reaches the page');
   // Allow (no rule): downloaded while the command is read, as before.
   await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: {} } });
@@ -5229,7 +5240,7 @@ function loadWorker(src = source) {
 const NOT_PAGE_CODE = ['tooBig', 'CLOUD_WAIT_CUT'];
 const TOP_TEMPLATE = /^const (\w+) = (?:\([^)]*\) =>\s*)?`/gm;
 // The two that are no script of their own: statements for an async function, and a function expression.
-const PAGE_FRAGMENTS = { NANO_GUARD: (text) => `async () => {${text}\n}`, SET_FILE_BYTES: (text) => `(${text}\n)` };
+const PAGE_FRAGMENTS = { NANO_GUARD: (text) => `async () => {${text}\n}`, SET_FILE_BYTES: (text) => `(${text}\n)`, PASTE_FILES: (text) => `(${text}\n)` };
 function pageScriptErrors(src = source) {
   const context = loadWorker(src);
   const names = [...src.matchAll(TOP_TEMPLATE)].map((m) => m[1]).filter((name) => !NOT_PAGE_CODE.includes(name));
@@ -5636,6 +5647,48 @@ test('shot --crop <element>: an element that is not there or does not show is re
   const rects = (result) => { context.runEval = async () => { if (result instanceof Error) throw result; return JSON.stringify({ w: 1280, h: 800, rects: result }); }; return context.boxRects(7, [{ target: '#card' }], '--crop'); };
   await assert.rejects(rects(new Error('async: element not found: #card — check the selector against a fresh snap')), (e) => e.noFallback === true && e.message === '--crop: element not found: #card — check the selector against a fresh snap');
   await assert.rejects(rects([{ ...SAVE, shows: false, name: '<div> "Not shown"' }]), { message: '--crop #card (<div> "Not shown") does not show on the page: it is hidden or empty — crop to an element that shows' });
+});
+
+test('paste --file: the files are set on an input that is never in the page, and the paste event carries them (P111)', async () => {
+  const sent = [];
+  let answers;
+  const context = vm.createContext({
+    DEEPQ: '/* DEEPQ */',
+    actAndVerify: (_id, _msg, run) => run(() => sent.push('check')),
+    withDbg: async (_id, fn) => { sent.push('attach'); try { return await fn(); } finally { sent.push('detach'); } },
+    chrome: { debugger: { sendCommand: async (_t, method, params) => { sent.push([method, params]); return answers[method]; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('const uploadNames = '), source.indexOf('async function cmdUpload(')) + '\nthis.PASTE_FILES = PASTE_FILES;', context);
+  const OK = { 'Runtime.evaluate': { result: { type: 'object', objectId: 'input-1' } }, 'DOM.setFileInputFiles': {}, 'Runtime.callFunctionOn': { result: { value: { taken: true, at: '<textarea#box>' } } }, 'Runtime.releaseObject': {} };
+  const run = (msg, over = {}) => { sent.length = 0; answers = { ...OK, ...over }; return context.cmdPasteFiles({ id: 7 }, { type: 'paste', ...msg }); };
+  const steps = () => sent.map((s) => (Array.isArray(s) ? s[0] : s));
+  // Paths: Chrome reads them itself (DOM.setFileInputFiles), so no file's bytes ride a command.
+  assert.equal(await run({ target: '@e5', files: ['/tmp/my shot.png', '/tmp/b.pdf'] }), 'pasted 2 file(s) into @e5: my shot.png, b.pdf');
+  assert.deepEqual(steps(), ['attach', 'check', 'Runtime.evaluate', 'DOM.setFileInputFiles', 'check', 'Runtime.callFunctionOn', 'Runtime.releaseObject', 'detach'], 'the queued-action check runs before the page is touched and again before the event');
+  assert.match(sent[2][1].expression, /const sel = "@e5";[\s\S]*input\.bridgeTarget = el;\s*return input;/, 'the input is made in the page\'s world with its target kept on it, and never appended');
+  assert.doesNotMatch(sent[2][1].expression, /append|insertBefore|\.after\(|\.before\(/);
+  assert.deepEqual(plain(sent[3][1]), { objectId: 'input-1', files: ['/tmp/my shot.png', '/tmp/b.pdf'] });
+  assert.deepEqual(plain(sent[5][1]), { objectId: 'input-1', functionDeclaration: context.PASTE_FILES, returnByValue: true, arguments: [{ value: [] }] });
+  assert.deepEqual(plain(sent[6][1]), { objectId: 'input-1' });
+  // No target: the focused element, which the page names.
+  assert.equal(await run({ target: null, files: ['/tmp/a.png'] }), 'pasted 1 file(s) into <textarea#box>: a.png');
+  assert.match(sent[2][1].expression, /const sel = "";/);
+  // Nothing on the page cancelled the event: said, with the other way in.
+  assert.equal(await run({ target: '#plain', files: ['/tmp/a.png'] }, { 'Runtime.callFunctionOn': { result: { value: { taken: false, at: '<textarea#plain>' } } } }), 'pasted 1 file(s) into #plain: a.png — ⚠ the page did not claim this paste (nothing cancelled the event), so the file may not be there: look with snap or shot. A field with a file input takes a file with upload <match> <@ref|css> <file...>');
+  // Bytes (Cloud Bridge): made into Files in the page; nothing for Chrome to read from disk.
+  assert.equal(await run({ target: '#box', files: [{ name: 'n.txt', mimeType: 'text/plain', data: 'aGk=', more: 1 }] }), 'pasted 1 file(s) into #box: n.txt');
+  assert.deepEqual(steps(), ['attach', 'check', 'Runtime.evaluate', 'check', 'Runtime.callFunctionOn', 'Runtime.releaseObject', 'detach']);
+  assert.deepEqual(plain(sent[4][1].arguments), [{ value: [{ name: 'n.txt', mimeType: 'text/plain', data: 'aGk=' }] }]);
+  // What the page threw comes back in its own words, without the stack; the input is let go either way.
+  const threw = (description) => ({ exceptionDetails: { text: 'Uncaught', exception: { description } } });
+  await assert.rejects(run({ target: '#nope', files: ['/tmp/a.png'] }, { 'Runtime.evaluate': threw('Error: element not found: #nope — check the selector against a fresh snap\n    at mustQuery (<anonymous>:12:9)') }), { message: 'element not found: #nope — check the selector against a fresh snap' });
+  assert.deepEqual(steps(), ['attach', 'check', 'Runtime.evaluate', 'detach'], 'no element: nothing is set and no event is sent');
+  await assert.rejects(run({ target: '#box', files: ['/tmp/a.png'] }, { 'Runtime.callFunctionOn': threw('Error: Chrome read no bytes from a.png: the file is empty\n    at HTMLInputElement.<anonymous>') }), { message: 'Chrome read no bytes from a.png: the file is empty' });
+  assert.equal(steps().at(-2), 'Runtime.releaseObject');
+  // Paths and bytes in one paste: refused before anything is sent.
+  await assert.rejects(run({ target: '#box', files: ['/tmp/a.png', { name: 'b', data: '' }] }), /files must all be paths, or all \{ name, mimeType, data \(base64\) \}/);
+  await assert.rejects(run({ target: '#box', files: [] }), /files must all be paths/);
+  assert.deepEqual(steps(), []);
 });
 
 // Backlog 2 and 3 (research 2026-12-04): a question Chrome answered "no" in a hidden

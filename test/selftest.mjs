@@ -781,6 +781,13 @@ try {
 
   const up = await cli('upload', 'example.com', '@e5', `${ROOT}package.json`, `${ROOT}README.md`, '--diff');
   assert(up.status === 0 && up.stdout.includes('"files":["') && up.stdout.includes(`${ROOT}package.json`) && up.stdout.includes('"diff":true'), 'cli upload resolves absolute paths + --diff', up.stdout + up.stderr);
+  // paste --file (P111): the CLI checks each file and sends its whole path, and never reads the clipboard for it.
+  const pasteFile = await cliRaw(['paste', 'example.com', '@e2', '--file', `${ROOT}package.json`, '--file', `${ROOT}README.md`, '--diff'], null, { BRIDGE_CLIPBOARD: 'not read' });
+  assert(pasteFile.status === 0 && pasteFile.stdout.includes('"files":["') && pasteFile.stdout.includes(`${ROOT}package.json`) && pasteFile.stdout.includes(`${ROOT}README.md`) && pasteFile.stdout.includes('"diff":true') && !pasteFile.stdout.includes('"value"') && !pasteFile.stdout.includes('not read'), 'cli paste --file sends the files\' paths and no text', pasteFile.stdout + pasteFile.stderr);
+  const pasteFileMissing = await cli('paste', 'example.com', '@e2', '--file', '/nope/missing-file.png');
+  assert(pasteFileMissing.status !== 0 && pasteFileMissing.stderr.includes('file not found: /nope/missing-file.png'), 'cli paste --file refuses a missing file before the round trip', pasteFileMissing.stdout + pasteFileMissing.stderr);
+  const pasteFileText = await cli('paste', 'example.com', '@e2', '--file', `${ROOT}package.json`, '--', 'and text');
+  assert(pasteFileText.status !== 0 && pasteFileText.stderr.includes('paste --file pastes the files alone'), 'cli paste --file with text is refused, with the way to send both', pasteFileText.stdout + pasteFileText.stderr);
   const upMissing = await cli('upload', 'example.com', '@e5', '/nope/missing-file.txt');
   assert(upMissing.status !== 0 && upMissing.stderr.includes('file not found'), 'cli upload rejects missing file before round trip', upMissing.stdout + upMissing.stderr);
   // A double-quoted Windows path in a batch line: its backslashes are the line's escapes (P24).
@@ -937,7 +944,7 @@ try {
   assert(tooLarge.status === 413, 'server: oversized command body rejected', 'got ' + tooLarge.status);
   // The answer names the limit and the way to hand a page a file (P63: the
   // bare words left the limit to be found by trying).
-  const TOO_LARGE = 'command request too large: one command carries up to 2 MB. To give a page a file, use upload <match> <@ref|css> <file...>, which reads it from disk; split anything else.';
+  const TOO_LARGE = 'command request too large: one command carries up to 2 MB. To give a page a file, use upload <match> <@ref|css> <file...> or paste <match> [@ref|css] --file <path>, which read it from disk; split anything else.';
   const tooLargeBody = await tooLarge.json().catch(() => null);
   assert(tooLargeBody?.ok === false && tooLargeBody.error === TOO_LARGE, 'server: an oversized command names the limit and upload', JSON.stringify(tooLargeBody));
   // Through the CLI the same sentence reaches the agent (stdin: no shell carries a 2 MB argument).
@@ -1248,7 +1255,7 @@ try {
     // answer given ahead to a pop-up question (dialogAheadFor: its session
     // waits across commands for the question, as an emulation's does).
     assert(bg.split('await attachDbg(').length === 7 && bg.split('await detachDbg(').length === 8, 'ext: bare attach/detach only in withDbg + the non-full-body sites');
-    assert(bg.split('withDbg(').length === 13, 'ext: all 12 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, shot, shot to a PDF, cookies, perf, a cloud nav --back/--forward)');
+    assert(bg.split('withDbg(').length === 14, 'ext: all 13 full-body CDP sites ride withDbg (trustedInput, waitPixel, fetch --csrf, fetch fallback, dialog, upload --chooser, upload, paste --file, shot, shot to a PDF, cookies, perf, a cloud nav --back/--forward)');
     // CDP commands serialize per tab — an unemulate racing a sibling's
     // sendCommand tore the shared session mid-flight (5.5% of interleaved
     // CDP commands in stress). (Remaining bare withCdp sites: release's

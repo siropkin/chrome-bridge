@@ -970,7 +970,7 @@ async function askFiles(link, msg, ends) {
   const files = [];
   for (const f of msg.files) {
     const left = ends - Date.now();
-    if (typeof f?.url === 'string' && left <= 0) throw new Error(`this call ran out of time before Cloud Bridge could fetch ${f.url}, so nothing was uploaded. Run upload again in a new call; the user is asked again.`);
+    if (typeof f?.url === 'string' && left <= 0) throw new Error(`this call ran out of time before Cloud Bridge could fetch ${f.url}, so nothing was ${msg.type === 'paste' ? 'pasted' : 'uploaded'}. Run ${msg.type === 'paste' ? 'paste' : 'upload'} again in a new call; the user is asked again.`);
     files.push(typeof f?.url === 'string' ? await cloudDownload(link, f.url, Math.ceil(left / 1000) * 1000) : f);
   }
   msg.files = files;
@@ -1021,7 +1021,7 @@ function appName(raw, lookalike) {
 // What the question says under its line, by the step: what the line can't say.
 function askNote(msg) {
   if (msg.type === 'eval' || (msg.type === 'wait' && msg.js != null)) return 'This is code the AI app wrote. It runs inside that page and can do almost anything you can do there.';
-  if (msg.type === 'upload') return 'The file comes from the AI app, not from your computer.';
+  if (msg.type === 'upload' || (msg.type === 'paste' && Array.isArray(msg.files))) return 'The file comes from the AI app, not from your computer.';
   return '';
 }
 // The @refs a step points at (askGate reads their names from the page), from
@@ -1048,7 +1048,7 @@ function askFor(link, report, name, msg) {
   const more = line.length - ASK_LINE_MAX;
   const shown = more > 0 ? `${line.slice(0, ASK_LINE_MAX)}\n… ${more} more character${more === 1 ? '' : 's'}` : line;
   const ends = report.started + CLOUD_CALL_MS;
-  const after = msg.type === 'upload' ? (sent) => askFiles(link, sent, ends) : null;
+  const after = msg.type === 'upload' || (msg.type === 'paste' && Array.isArray(msg.files)) ? (sent) => askFiles(link, sent, ends) : null;
   return { app: report.app, command: name, title: C.lookup(name)?.title || name, line: shown, note: askNote(msg), refs: askRefs(msg), settingsUrl: link.policy?.settingsUrl || '', socket: report.socket, deadline: report.started + ASK_MS, ends, after };
 }
 // The hub's rules for this profile (decision d3-design): per-command 'off' (or
@@ -1310,7 +1310,7 @@ async function cloudArgv(link, argv, report) {
       const typed = C.TOOLS.filter((t) => t.command === entry.name).map((t) => t.name);
       return cloudText([
         `usage: ${entry.usage}`,
-        ...(entry.diskBound === 'clipboard' ? ['Through Cloud Bridge there is no clipboard to read: give the text after --.'] : entry.diskBound ? ["Through Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how."] : []),
+        ...(entry.diskBound === 'clipboard' ? ['Through Cloud Bridge there is no clipboard to read: give the text after --. --file takes a public http(s) URL or a data: URL, not a path.'] : entry.diskBound ? ["Through Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how."] : []),
         ...(typed.length ? [`Or call ${typed.join(' / ')}: a typed tool takes named arguments and describes each.`] : []),
       ].join('\n'));
     }
@@ -8665,6 +8665,85 @@ async function setInputFiles(tabId, node, files) {
     await chrome.debugger.sendCommand({ tabId }, 'Runtime.releaseObject', { objectId: object.objectId }).catch(() => {});
   }
 }
+// paste --file (P111): the files reach the page the way a pasted screenshot
+// does, in a paste event on the focused (or given) element whose
+// clipboardData holds them. That is the only way in for a composer that has
+// no file input an agent can aim at (a comment box that takes images, a chat
+// box, an editor): the owner's notes sent the file as base64 inside eval,
+// under a command's size limit. Here the files are Chrome's own File objects
+// for the paths: DOM.setFileInputFiles on an <input type=file> that is made
+// in the page's world and never put into the page (measured 2026-12-08,
+// Chrome for Testing 1248: it takes a detached input by objectId, a 5 MB file
+// arrives whole, and a handler reads clipboardData.types ['Files'], .files
+// and .items[i].getAsFile() as on a person's paste). Bytes (Cloud Bridge,
+// which has no disk) become Files in the page, as for upload.
+// The event is not trusted, so Chrome does nothing with it by itself: a
+// field with no paste handler for files shows nothing, and the answer says
+// that the page did not claim it.
+// pasteAimSrc → the input, with the element the paste goes to kept on it:
+// the given one or the focused one, down into a same-origin frame or an open
+// shadow root as for a text paste. Nothing focused is the page's body, where
+// a page that listens on the document takes a paste too.
+const pasteAimSrc = (target) => `(() => {
+  ${DEEPQ}
+  const sel = ${JSON.stringify(target || '')};
+  let el = document.activeElement || document.body;
+  if (sel) {
+    el = mustQuery(sel);
+    el.scrollIntoView({ block: 'center' });
+  }
+  try { for (let inner; el && (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {}
+  if (sel) el.focus?.();
+  const input = el.ownerDocument.createElement('input');
+  input.type = 'file';
+  input.multiple = true;
+  input.bridgeTarget = el;
+  return input;
+})()`;
+// this: that input. A path Chrome could not read comes as a file of no bytes,
+// with no error (measured), so that one is refused before the event.
+const PASTE_FILES = `function (files) {
+  const el = this.bridgeTarget, W = el.ownerDocument.defaultView || window;
+  const dt = new W.DataTransfer();
+  for (const f of files) {
+    const bin = atob(f.data);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    dt.items.add(new W.File([bytes], f.name, { type: f.mimeType || '' }));
+  }
+  for (const f of this.files) {
+    if (!f.size) throw new Error('Chrome read no bytes from ' + f.name + ': the file is empty, or Chrome may not read that folder (macOS asks for Desktop, Documents and Downloads) — nothing was pasted');
+    dt.items.add(f);
+  }
+  const taken = !el.dispatchEvent(new W.ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+  return { taken, at: '<' + el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + '>' };
+}`;
+const PASTE_NOT_TAKEN = ' — ⚠ the page did not claim this paste (nothing cancelled the event), so the file may not be there: look with snap or shot. A field with a file input takes a file with upload <match> <@ref|css> <file...>';
+async function cmdPasteFiles(tab, msg) {
+  checkUploadFiles(msg.files);
+  const paths = typeof msg.files[0] === 'string';
+  return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
+    let said;
+    await withDbg(tab.id, async () => {
+      beforeDispatch();
+      const send = (method, params) => chrome.debugger.sendCommand({ tabId: tab.id }, method, params);
+      // The page's own words (element not found: …), without the stack.
+      const thrown = (r) => {
+        if (r?.exceptionDetails) throw new Error(String(r.exceptionDetails.exception?.description || r.exceptionDetails.text).split('\n')[0].replace(/^(Uncaught )?(Error: )?/, ''));
+        return r.result;
+      };
+      const { objectId } = thrown(await send('Runtime.evaluate', { expression: pasteAimSrc(msg.target) }));
+      try {
+        if (paths) await send('DOM.setFileInputFiles', { objectId, files: msg.files });
+        beforeDispatch();
+        said = thrown(await send('Runtime.callFunctionOn', { objectId, functionDeclaration: PASTE_FILES, returnByValue: true, arguments: [{ value: paths ? [] : msg.files.map(({ name, mimeType, data }) => ({ name, mimeType, data })) }] })).value;
+      } finally {
+        await send('Runtime.releaseObject', { objectId }).catch(() => {});
+      }
+    });
+    return `pasted ${msg.files.length} file(s) into ${msg.target || said.at}: ${uploadNames(msg.files)}${said.taken ? '' : PASTE_NOT_TAKEN}`;
+  });
+}
 async function cmdUpload(tab, msg) {
   checkUploadFiles(msg.files);
   if (msg.chooser) {
@@ -10382,6 +10461,7 @@ async function handle(msg) {
 
   if (msg.type === 'paste') {
     const tab = await findTab(msg);
+    if (msg.files !== undefined) return await cmdPasteFiles(tab, msg);
     return await actAndVerify(tab.id, msg, () => runEval(tab.id, pasteSrc(msg.target, msg.value, msg.html)));
   }
 

@@ -262,6 +262,26 @@ test('paste: explicit -- text skips the clipboard; otherwise io.clipboard() is r
   await assert.rejects(() => parse('paste m @e1 --html', io), /paste --html needs the markup after --/);
 });
 
+test('paste --file: the files go through io.resolveFile, in order, and the paste carries nothing else (P111: a screenshot went into a comment box as base64 inside eval, under a command\'s size limit)', async () => {
+  const io = { resolveFile: (p) => '/abs/' + p, clipboard: () => { throw new Error('the clipboard is not read'); } };
+  assert.equal(json((await parse('paste m @e1 --file a.png --file b.png --diff', io)).msg), json({ type: 'paste', urlMatch: 'm', target: '@e1', files: ['/abs/a.png', '/abs/b.png'], diff: true }));
+  assert.equal(json((await parse('paste m --file "my shot.png"', io)).msg), json({ type: 'paste', urlMatch: 'm', target: null, files: ['/abs/my shot.png'] }), 'no target: the focused element');
+  assert.equal((await parse('paste m @e1 -- --file a.png', io)).msg.value, '--file a.png', 'after -- it is text');
+  await assert.rejects(() => parse('paste m @e1 --file', io), { message: '--file needs a file, once per file: paste <match> [@ref|css] --file <path> [--file <path>]...' });
+  await assert.rejects(() => parse('paste m @e1 --file --diff', io), /^Error: --file needs a file, once per file/);
+  await assert.rejects(() => parse('paste m @e1 --file a.png -- and some text', io), { message: 'paste --file pastes the files alone, as a pasted screenshot is — give the text in a paste of its own' });
+  await assert.rejects(() => parse('paste m @e1 --html --file a.png', io), /pastes the files alone/);
+  await assert.rejects(() => parse('paste m @e1 --file a.png'), { message: 'pasting a file is not available here — run paste --file from the local CLI' });
+  await assert.rejects(() => parse('paste m @e1 --file a.png', { resolveFile: () => { throw new Error('file not found: a.png'); } }), { message: 'file not found: a.png' });
+  await assert.rejects(() => parse('paste m @e1 @e2 --file a.png', io), { message: 'usage: paste <match> [@ref|css] [--diff] [--html] [--file <path>]... [-- <text>] — without -- <text> or --file it reads the OS clipboard' });
+  // The line kept in history names no file; the one an Ask question shows names each as it was given.
+  const msg = { type: 'paste', urlMatch: 'gh', target: '@e1', files: ['/abs/my shot.png', { url: 'https://a.test/b.png' }, { name: 'c.txt', data: 'aGk=' }] };
+  assert.equal(C.replayLine(msg), '# secret · paste gh @e1 --file "***" --file "***" --file "***"');
+  assert.equal(C.replayLine(msg, { raw: true }), 'paste gh @e1 --file "/abs/my shot.png" --file https://a.test/b.png --file c.txt');
+  assert.equal(C.lookup('paste').title, 'Paste text or files');
+  assert.equal(C.lookup('paste').usage, 'paste <match> [@ref|css] [--diff] [--html] [--file <path>]... [-- <text>]');
+});
+
 test('upload: resolves every file through io.resolveFile, in order', async () => {
   const seen = [];
   const io = { resolveFile: (f) => { seen.push(f); return '/abs/' + f; } };
@@ -605,14 +625,14 @@ test('wait: io.waitMax (the cloud link) cuts a longer wait to the time its call 
 // cloud arm reports to the hub's Activity page (D2b).
 const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
 // paste's clipboard mode is redacted too: a replay must not paste whatever the clipboard holds later.
-const REDACTED = { fill: ['value'], type: ['value'], paste: ['value', 'clip'], upload: ['files'], dialog: ['text'], fetch: ['headers'] };
+const REDACTED = { fill: ['value'], type: ['value'], paste: ['value', 'clip', 'files'], upload: ['files'], dialog: ['text'], fetch: ['headers'] };
 test('replayLine: every browser command and flag comes back from its replay line, except the redacted values', async () => {
   const io = { stdin: async () => 'x', clipboard: async () => 'clip', syntaxError: () => false, resolveFile: (p) => '/abs/' + p };
   const lines = [
     'tabs', 'tabs git', 'doctor', 'doctor --fix', 'open https://a.test/x', 'open https://a.test/x --snap', 'nav gh https://a.test --diff', 'close gh', 'close gh --all',
     'snap gh', 'snap gh main --diff --href --skeleton --find "the box"', 'snap gh --no-fold', 'snap gh --text', 'snap gh main --text --from 20000', 'click gh @e1 --dbl --diff --trusted', 'drag gh @e1 @e2 --diff --trusted',
     'dialog gh accept', 'dialog gh dismiss --text hunter2', 'fill gh @e1 --diff -- hunter2', 'clear gh @e1 --diff', 'type gh @e1 --diff --trusted -- hunter2',
-    'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff', 'scroll gh "#list" --until "Item 437" --diff',
+    'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'paste gh @e1 --file a.txt --file b.txt --diff', 'paste gh --file a.txt', 'scroll gh down --diff', 'scroll gh "#list" --until "Item 437" --diff',
     'upload gh @e1 a.txt b.txt --chooser --diff', 'ask gh "what now?"', 'wait gh .done', 'wait gh --text Saved --timeout 5000', 'wait gh --js "a === 1" --world main', 'wait gh --human', 'wait gh --pixel-change',
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
     'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'net gh --reload', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',

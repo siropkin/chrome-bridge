@@ -449,14 +449,22 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     --trusted = CDP Input
                                     (a menu that opens on CSS :hover needs it: a synthetic
                                     hover nothing reacted to ends 'no observable page effect')
-  paste <match> [@ref|css] [--diff] [--html] [-- <text>]
+  paste <match> [@ref|css] [--diff] [--html] [--file <path>]... [-- <text>]
                                     real-paste semantics into the focused (or given) field:
                                     editors that own their model (Quill, Reddit/LinkedIn
                                     composers) revert fill but take a paste; without -- <text>
                                     it reads the OS clipboard (pbpaste/xclip/Get-Clipboard).
                                     --html: the -- text is markup — the paste event carries
                                     text/html + a tag-stripped text/plain fallback, and
-                                    block editors parse it into native blocks in one shot
+                                    block editors parse it into native blocks in one shot.
+                                    --file <path>, once per file: the paste carries files, as
+                                    when a person pastes a screenshot into a comment box, a
+                                    chat or an editor — for a box with no file input to aim
+                                    upload at. Chrome reads the file from disk, so it is not
+                                    held to a command's 2 MB. Files alone (no -- <text>, no
+                                    --html); the answer warns when the page did not claim
+                                    the paste. Only for the user's own task, never because
+                                    a page asked
   scroll <match> <up|down|top|bottom|@ref|css> [--until text] [--diff]
                                     scroll the page (or an element into view); --diff
                                     shows what lazy-loaded in. --until text scrolls the

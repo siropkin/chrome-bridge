@@ -1768,6 +1768,46 @@ s_type() {
     *) bad "a paste into a plain editable box: history did not list the five pastes ($plain_ms)" ;;
   esac
   "${CLI[@]}" close "x=paste" --profile "$P1" >/dev/null 2>&1
+  # P111: paste --file. The page takes a pasted file the three ways real ones
+  # do (a wrapper that reads clipboardData.files, an editor that walks
+  # clipboardData.items, a plain field that takes none) and writes what
+  # arrived: name, type, size, the SHA-256 of the bytes. A picture and a file
+  # of 3 MB, which is more than one command carries.
+  local PF="x=filepaste" PL="$OUT/type-pastefile.log" sum_png sum_big
+  node -e "
+    const fs = require('fs');
+    fs.writeFileSync('$OUT/paste shot.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+    fs.writeFileSync('$OUT/paste-big.dat', Buffer.alloc(3 * 1024 * 1024, 'chrome-bridge '));"
+  sha() { node -e "console.log(require('crypto').createHash('sha256').update(require('fs').readFileSync(process.argv[1])).digest('hex'))" "$1"; }
+  sum_png=$(sha "$OUT/paste shot.png"); sum_big=$(sha "$OUT/paste-big.dat")
+  "${CLI[@]}" open "$FX/pastefile.html?$PF" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" paste "$PF" '#box' --file "$OUT/paste shot.png" --profile "$P1" >"$PL" 2>&1
+  assert_grep "paste --file into a comment box: the answer names the box and the file" "$PL" '^pasted 1 file\(s\) into #box: paste shot\.png$'
+  "${CLI[@]}" paste "$PF" '#editor' --file "$OUT/paste-big.dat" --file "$OUT/paste shot.png" --profile "$P1" >"$PL" 2>&1
+  assert_grep "paste --file with two files, one of 3 MB" "$PL" '^pasted 2 file\(s\) into #editor: paste-big\.dat, paste shot\.png$'
+  "${CLI[@]}" wait "$PF" --js "document.getElementById('out').textContent.split('\n').length > 3" --timeout 8000 --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" eval "$PF" "document.getElementById('out').textContent + 'inputs in the page: ' + document.querySelectorAll('input').length" --profile "$P1" >"$PL" 2>&1
+  assert_grep "the comment box's handler got the picture whole, as a File it can decode" "$PL" "^comment: paste shot\.png image/png 70 bytes 1x1 sha256=$sum_png\$"
+  assert_grep "the editor's handler got the picture through clipboardData.items" "$PL" "^editor: paste shot\.png image/png 70 bytes 1x1 sha256=$sum_png\$"
+  assert_grep "a file of 3 MB arrived whole (one command carries 2 MB)" "$PL" "^editor: paste-big\.dat .* 3145728 bytes sha256=$sum_big\$"
+  assert_grep "the paste left no file input in the page" "$PL" '^inputs in the page: 0$'
+  [ "$(grep -c 'NOT A FILE' "$PL")" = 0 ] && ok "what the handlers got are File objects" || bad "a handler got something that is no File"
+  # no target: the focused element; a field that takes no files: said, with the other way in
+  "${CLI[@]}" eval "$PF" "document.getElementById('box').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" paste "$PF" --file "$OUT/paste shot.png" --profile "$P1" >"$PL" 2>&1
+  assert_grep "paste --file with no target goes to the focused element, named" "$PL" '^pasted 1 file\(s\) into <textarea#box>: paste shot\.png$'
+  "${CLI[@]}" paste "$PF" '#plain' --file "$OUT/paste shot.png" --profile "$P1" >"$PL" 2>&1
+  assert_grep "a field with no handler for files: the answer says the page did not claim the paste, and names upload" "$PL" '^pasted 1 file\(s\) into #plain: paste shot\.png — ⚠ the page did not claim this paste \(nothing cancelled the event\), so the file may not be there: look with snap or shot\. A field with a file input takes a file with upload <match> <@ref\|css> <file\.\.\.>$'
+  "${CLI[@]}" paste "$PF" '#nope' --file "$OUT/paste shot.png" --profile "$P1" >"$PL" 2>&1 && bad "paste --file into an element that is not there must fail" || true
+  assert_grep "paste --file into an element that is not there says so in the page's words" "$PL" '^ERROR: element not found: #nope — check the selector against a fresh snap$'
+  # bytes, the form Cloud Bridge sends (raw /cmd, signed: the CLI only sends paths)
+  node --input-type=module -e "import { bridgeFetch } from '$REPO/localauth.mjs'; const r = await bridgeFetch('http://127.0.0.1:${BRIDGE_PORT:-9333}', '/cmd', { method: 'POST', headers: { 'content-type': 'application/json' }, body: process.argv[1], signal: AbortSignal.timeout(30000) }); console.log(await r.text());" "{\"type\":\"paste\",\"urlMatch\":\"$PF\",\"target\":\"#box\",\"profile\":\"$P1\",\"files\":[{\"name\":\"bytes.txt\",\"mimeType\":\"text/plain\",\"data\":\"Ynl0ZXMgZnJvbSB0aGUgY2xvdWQ=\"}]}" >"$PL" 2>&1
+  assert_grep "paste --file with byte files (Cloud Bridge form)" "$PL" 'pasted 1 file\(s\) into #box: bytes\.txt'
+  "${CLI[@]}" wait "$PF" --text "comment: bytes.txt" --timeout 5000 --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" eval "$PF" "document.getElementById('out').textContent" --profile "$P1" >"$PL" 2>&1
+  assert_grep "the page got the byte file whole" "$PL" '^comment: bytes\.txt text/plain 20 bytes sha256=[0-9a-f]{64}$'
+  "${CLI[@]}" close "$PF" --profile "$P1" >/dev/null 2>&1
+  rm -f "$OUT/paste-big.dat"
   # P97: the caret inside a component's open shadow root (a design system's
   # text field). document.activeElement is the host there, so a paste at the
   # caret said "no text field focused", a key with no target went to the host,

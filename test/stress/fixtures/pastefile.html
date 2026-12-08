@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress paste file</title>
+<style>
+  body { font: 14px/1.4 Arial, Helvetica, sans-serif; margin: 20px; }
+  textarea, #editor { display: block; width: 400px; height: 60px; border: 1px solid #888; margin: 6px 0 14px; }
+</style>
+</head>
+<body>
+  <!-- P111: paste --file. Three places a person pastes a screenshot into,
+       modelled on how real pages take one:
+       #comment  a comment box whose wrapper listens (GitHub's file-attachment
+                 element): it looks for 'Files' in clipboardData.types, takes
+                 clipboardData.files and cancels the event;
+       #editor   an editor that walks clipboardData.items and calls
+                 getAsFile() on each of kind 'file' (ProseMirror, Slate), and
+                 cancels;
+       #plain    a field with no handler for files: nothing takes the paste.
+       #out gets one line per file once its bytes were read: where, name,
+       type, size, the SHA-256 of what arrived, and for a picture its size. -->
+  <div id="comment"><label>Comment <textarea id="box"></textarea></label></div>
+  <label>Editor</label>
+  <div id="editor" contenteditable="true"></div>
+  <label>Plain <textarea id="plain"></textarea></label>
+  <pre id="out"></pre>
+  <script>
+    const out = document.getElementById('out');
+    const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    async function took(where, file) {
+      const bytes = await file.arrayBuffer();
+      const sum = hex(await crypto.subtle.digest('SHA-256', bytes));
+      let pic = '';
+      if (file.type.startsWith('image/')) {
+        try { const bmp = await createImageBitmap(file); pic = ' ' + bmp.width + 'x' + bmp.height; } catch { pic = ' not a picture'; }
+      }
+      out.textContent += where + ': ' + file.name + ' ' + (file.type || 'no type') + ' ' + file.size + ' bytes' + pic + ' sha256=' + sum + (file instanceof File ? '' : ' NOT A FILE') + '\n';
+    }
+    document.getElementById('comment').addEventListener('paste', (e) => {
+      if (!e.clipboardData || ![...e.clipboardData.types].includes('Files')) return;
+      for (const f of e.clipboardData.files) took('comment', f);
+      e.preventDefault();
+    });
+    document.getElementById('editor').addEventListener('paste', (e) => {
+      const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === 'file').map((i) => i.getAsFile()).filter(Boolean);
+      if (!files.length) return;
+      for (const f of files) took('editor', f);
+      e.preventDefault();
+    });
+  </script>
+</body>
+</html>
