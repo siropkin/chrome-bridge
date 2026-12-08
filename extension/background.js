@@ -4351,30 +4351,39 @@ const modalNoteSrc = (before) => `(async () => {
 // works, Chrome runs such a timer once a second: an action waits for the
 // page's clock only when the page set one. Counted on each window given (an
 // editor whose box is in a same-origin frame may have its code in the page
-// around it). The count is a strict function that passes "this" on as it
-// came: a plain setTimeout(f) in a frame's code has none, and a function of
-// this window that filled it in set the frame's timer on this window, where
-// the frame's clearTimeout no longer found it. back() gives each window its
-// setTimeout again: with two actions on one tab at once the second wraps the
-// first one's count, so what goes back is the first function down the line
-// that is nobody's count. own: each window's setTimeout from before, for the
-// action's own waits.
+// around it), setInterval too (RxJS delays and debounces with it). The count
+// is a strict function that passes "this" on as it came: a plain
+// setTimeout(f) in a frame's code has none, and a function of this window
+// that filled it in set the frame's timer on this window, where the frame's
+// clearTimeout no longer found it. back() gives each window its functions
+// again: with two actions on one tab at once the second wraps the first
+// one's count, so what goes back is the first function down the line that is
+// nobody's count. own: each window's setTimeout from before, for the
+// action's own waits. wait(el, ms): one on el's window (wins[0]), behind the
+// page's own timers there. A handler that takes el's frame out of the page
+// drops that frame's timers, ours too (the action then had no answer): one
+// on this script's window, a second later, ends the wait then.
 const PAGE_TIMERS_SRC = `
   const pageTimers = (wins) => {
     const t = { later: 0, own: wins.map((win) => win.setTimeout) };
-    const undo = [...new Set(wins)].map((win) => {
-      const real = win.setTimeout;
+    const undo = [...new Set(wins)].flatMap((win) => ['setTimeout', 'setInterval'].map((name) => {
+      const real = win[name];
       const counting = function (fn, ms) { 'use strict'; if (ms >= 1) t.later++; return real.apply(this, arguments); };
-      try { win.setTimeout = counting; } catch {}
+      try { win[name] = counting; } catch {}
       return () => {
         counting.over = real;
-        if (win.setTimeout !== counting) return;
+        if (win[name] !== counting) return;
         let back = real;
-        while (back.over) back = back.over;
-        win.setTimeout = back;
+        while (back?.over) back = back.over;
+        win[name] = back;
       };
-    });
+    }));
     t.back = () => { for (const b of undo) b(); };
+    t.wait = (el, ms) => new Promise((r) => {
+      const there = wins[0] !== window && el.ownerDocument?.defaultView === wins[0];
+      if (there) t.own[0].call(wins[0], r, ms);
+      t.own[t.own.length - 1].call(window, r, there ? ms + 1000 : ms);
+    });
     return t;
   };
 `;
@@ -4406,7 +4415,7 @@ const EFFECT_SRC = `
   };
 `;
 
-const clickSrc = (target, dbl, right) => `(async () => {
+const clickSrc = (target, dbl, right, tick) => `(async () => {
   ${DEEPQ}
   ${FRAME_SRC}
   ${MODAL_FUNCS}
@@ -4442,6 +4451,7 @@ const clickSrc = (target, dbl, right) => `(async () => {
   let shownAtClick = false, cancelled = false, anyMoved = false;
   let navigating = false;
   ${EFFECT_SRC}
+  const watchTick = ${JSON.stringify(tick || '')};
   ${WATCH_END_SRC}
   // A right click the page cancels took it only if something in the page then
   // changed: its menu often unhides a node beside el (which mo skips), and a
@@ -4712,34 +4722,52 @@ const typeSrc = (target, text) => `(async () => {
 // The end of click's and press's effect watch, 350 ms after the handlers'
 // own time. It was a timer of the page's, which a background tab runs once a
 // second: each click and key there took 0.7 to 1 s (P110, measured on 20
-// clicks of a plain button). The 350 ms are now a wait on an Atomics cell,
-// which Chrome does not hold back there (351 ms, measured; a page without
-// one gets its own timer, as before). A page that set a timer of 1 ms or
-// more while the watch ran (a debounced search on a key, a list drawn a
-// moment after the click) is then waited for on its own clock, behind its
-// own timers, which run first in the same turn of that clock, as before. On
-// the target's window, as paste's waits are; on this script's own when a
-// handler took the target's frame out (that window runs no timer again).
+// clicks of a plain button). The worker, whose timers Chrome does not hold
+// back, now sends an event of the action's own name (watchTick) to the
+// page's document from 360 ms after it sent the action, every 100 ms, until
+// the answer comes (watchTicks); the first that comes 340 ms or more after
+// the watch began ends it. The page's own timer of 350 ms ends it too, as
+// before (a tab in front, or no tick). A shared-memory wait (Atomics) also
+// kept time there, and filed a report with the page (a deprecation, which
+// its error tracker may collect) the first time it ran. A page that set a
+// timer of 1 ms or more while the watch ran (a debounced search on a key, a
+// list drawn a moment after the click) is then waited for on its own clock,
+// behind its own timers, which run first in the same turn of that clock, as
+// before; one set with a setTimeout the page kept from before is not seen.
 // Started after the dispatches' watch is set up, put back in the end.
 const WATCH_END_SRC = `
   ${PAGE_TIMERS_SRC}
-  const watchWin = el.ownerDocument?.defaultView || window;
-  const watchTimers = pageTimers([watchWin, window]);
-  const pageWait = (ms) => new Promise((r) => (el.ownerDocument?.defaultView === watchWin ? watchTimers.own[0].call(watchWin, r, ms) : watchTimers.own[1].call(window, r, ms)));
+  const watchTimers = pageTimers([el.ownerDocument?.defaultView || window, window]);
   const endWatch = async (done) => {
+    const t0 = performance.now();
+    let heard = null;
     try {
-      let cell = null;
-      try { if (Atomics.waitAsync) cell = new Int32Array(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer); } catch {}
-      if (cell) {
-        await Atomics.waitAsync(cell, 0, 0, 350).value;
-        if (watchTimers.later) await pageWait(1);
-      } else await pageWait(350);
+      await new Promise((r) => {
+        heard = () => { if (performance.now() - t0 >= 340) r(); };
+        if (watchTick) document.addEventListener(watchTick, heard);
+        watchTimers.wait(el, 350).then(r);
+      });
+      if (watchTimers.later) await watchTimers.wait(el, 1);
     } finally {
+      if (watchTick) document.removeEventListener(watchTick, heard);
       watchTimers.back();
       done();
     }
   };
 `;
+
+// The worker's half of WATCH_END_SRC: an event named tick on the tab's
+// document from 360 ms after the action was sent, every 100 ms, until run
+// settles. In the extension's own world: the page's code sees no script of
+// ours run, only an event that no listener of its own has the name of.
+function watchTicks(tabId, tick, run) {
+  if (!tick) return run;
+  let timer = setTimeout(function poke() {
+    chrome.scripting.executeScript({ target: { tabId }, func: (name) => { document.dispatchEvent(new Event(name)); }, args: [tick] }).catch(() => {});
+    timer = setTimeout(poke, 100);
+  }, 360);
+  return run.finally(() => clearTimeout(timer));
+}
 
 // Real-paste semantics: editors that own their content model (Quill,
 // ProseMirror, Reddit/LinkedIn rich composers) revert fill writes but accept
@@ -4829,20 +4857,23 @@ const pasteSrc = (target, value, html) => `(async () => {
   // the text some other way later, is not seen.
   // Counted on the field's window and on this script's own (PAGE_TIMERS_SRC).
   ${PAGE_TIMERS_SRC}
+  // The waits are on the field's window, behind the page's own timers there.
   const timers = pageTimers([W, window]);
-  const own = timers.own;
-  // The wait is on the field's window, behind the page's own timers there. A
-  // frame that its paste handler took out of the page runs no timer any more
-  // (paste then had no answer): this script's window does.
-  const turn = (ms) => new Promise((r) => (el.ownerDocument.defaultView === W ? own[0].call(W, r, ms) : own[1].call(window, r, ms)));
-  let handled = false;
+  const turn = (ms) => timers.wait(el, ms);
+  // A paste handler that took the field out of the page (a dialog that
+  // closes as it uploads what was pasted, its frame with it): "pasted" said
+  // nothing of the box being gone, and the bridge's own insert went to
+  // whatever field had the focus then (a dialog that closes gives it back to
+  // the field that opened it). A frame taken out has no window any more.
+  let handled = false, left = false;
   try {
     // A handler that put the text in itself and cancelled nothing has still
     // taken the paste: a second insert would double it.
     const cancelled = !el.dispatchEvent(ev);
+    left = el.isConnected === false || !el.ownerDocument.defaultView;
     const during = read();
     handled = cancelled || (during !== before && gained(during) >= 1);
-    if (!handled) {
+    if (!handled && !left) {
       if (ce) {
         el.ownerDocument.execCommand(asHtml ? 'insertHTML' : 'insertText', false, text); // deprecated, and still the one way to put text in at the caret as typing does: the page gets an input event (inputType insertText; none named for insertHTML), no beforeinput (measured, Chrome 158)
       } else {
@@ -4859,17 +4890,12 @@ const pasteSrc = (target, value, html) => `(async () => {
   }
   if (ce && !handled && timers.later) await turn(30);
   const copies = gained(read());
-  // A paste handler that took the field out of the page (a dialog that
-  // closes as it uploads what was pasted, its frame with it): the text went
-  // where the page sent it, and "pasted" said nothing of the box being gone
-  // (P110). A frame taken out has no window any more.
-  const left = el.isConnected === false || !el.ownerDocument.defaultView;
   // The step is what worked in the chat box this was found in. It names what
   // type --trusted does with a line break, and type's own limit: a doubled
   // text is often long, and the step must not end in a refusal or a send.
   const at = sel || '<@ref|css>';
   const twice = copies >= 2 ? " — ⚠ the field now holds this text " + copies + " times: the page's own paste handler put it in as well. Before you send or save it: clear <match> " + at + ", then type <match> " + at + " --trusted -- <text>, a line at a time (--trusted sends a line break as the Enter key, and a chat box sends on Enter) and 2000 characters at most each time" : '';
-  const gone = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran. Before you paste again, snap to see where the text went";
+  const gone = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran, and the bridge put the text nowhere else. Before you paste again, snap to see where the text went";
   return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '') + (left ? gone : twice);
 })()`;
 
@@ -6194,7 +6220,7 @@ async function aimedStill(p, look) {
 // they reach JS listeners but don't trigger browser defaults (form submit).
 // Modifier combos: 'Control+k' splits into ctrlKey + key 'k' — 'press Control+k'
 // dispatches key='k' with the flag set, which is what app handlers match.
-const pressSrc = (keyIn, target) => `(async () => {
+const pressSrc = (keyIn, target, tick) => `(async () => {
   ${DEEPQ}
   const sel = ${JSON.stringify(target || '')}, keyIn = ${JSON.stringify(keyIn)};
   // A key goes to the field that holds the focus, also inside a component's
@@ -6202,13 +6228,19 @@ const pressSrc = (keyIn, target) => `(async () => {
   // to the <iframe>, the field's own listeners never saw it. The same descent
   // as paste's, before the target's focus() (focusing an <iframe> resets its
   // document's caret to <body>) and after it (a component that delegates
-  // focus puts it on the field inside).
+  // focus puts it on the field inside). A frame with nothing focused inside
+  // leads to its <body>, which takes no focus: the frame itself does, and the
+  // key then goes where a person's would.
   const into = (el) => { try { for (let inner; (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {} return el; };
-  let el = into(sel ? mustQuery(sel) : document.activeElement || document.body);
-  if (sel) {
+  const named = sel ? mustQuery(sel) : null;
+  let el = into(named || document.activeElement || document.body);
+  if (named) {
+    if (el !== named && el.tagName === 'BODY') el = named;
     el.focus?.();
     el = into(el);
   }
+  // The field's own window: a handler in a frame asks instanceof KeyboardEvent (as paste's does).
+  const KE = el.ownerDocument.defaultView?.KeyboardEvent || KeyboardEvent;
   const MODS = { Control:'ctrlKey', Ctrl:'ctrlKey', Shift:'shiftKey', Alt:'altKey', Meta:'metaKey', Cmd:'metaKey', Command:'metaKey' };
   const o = { bubbles: true, cancelable: true, composed: true };
   let key = keyIn;
@@ -6238,10 +6270,13 @@ const pressSrc = (keyIn, target) => `(async () => {
   // is Chrome's to move back to <body>, at the next frame — which a
   // background tab may not get for minutes. Read it as <body> already, or
   // that late move counts as THIS action's effect and a dead control reads clean.
-  // Through open shadow roots (P97): document.activeElement stops at the host,
-  // so a focus that moved between two fields of one component read as no move.
-  const focusNow = () => { let a = document.activeElement; while (a && shadowOf(a)?.activeElement) a = shadowOf(a).activeElement; return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
-  const f0 = focusNow(), u0 = location.href, v0 = el.value, s0 = window.scrollY;
+  // Through open shadow roots (P97) and same-origin frames (P110):
+  // document.activeElement stops at the host and at the <iframe>, so a focus
+  // that moved between two fields of one component or one frame read as no
+  // move. The scroll of the field's own window too.
+  const focusNow = () => { const a = into(document.activeElement); return a && a !== document.body && a.checkVisibility && !a.checkVisibility({ checkVisibilityCSS: true }) ? document.body : a; };
+  const scrolled = () => window.scrollY + ',' + el.ownerDocument.defaultView?.scrollY;
+  const f0 = focusNow(), u0 = location.href, v0 = el.value, s0 = scrolled();
   // Same as click: a key handler that hides the panel el sits in (Escape)
   // mutates only an ancestor, and focus was never on a non-focusable el.
   const shown = () => !el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true });
@@ -6249,6 +6284,7 @@ const pressSrc = (keyIn, target) => `(async () => {
   // The same watch as click's: what the key's own handlers change counts
   // wherever it lands, later changes only around el.
   ${EFFECT_SRC}
+  const watchTick = ${JSON.stringify(tick || '')};
   ${WATCH_END_SRC}
   // An app handler that submits on Enter starts a navigation that can stay
   // provisional past the window (slow server) — the navigate event marks it
@@ -6261,15 +6297,15 @@ const pressSrc = (keyIn, target) => `(async () => {
   const gone = () => { navigating = true; unarm(); };
   addEventListener('pagehide', gone, { once: true });
   nav?.addEventListener('navigate', started);
-  el.dispatchEvent(new KeyboardEvent('keydown', o));
-  el.dispatchEvent(new KeyboardEvent('keypress', { ...o, charCode: key.length === 1 ? key.charCodeAt(0) : 0 }));
-  el.dispatchEvent(new KeyboardEvent('keyup', o));
+  el.dispatchEvent(new KE('keydown', o));
+  el.dispatchEvent(new KE('keypress', { ...o, charCode: key.length === 1 ? key.charCodeAt(0) : 0 }));
+  el.dispatchEvent(new KE('keyup', o));
   await afterDispatch();
   endWatch(unarm);
   await navSeen;
   mo.disconnect();
   if (navigating) return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '> — page navigating';
-  const effect = mutated || (shown0 && !shown()) || focusNow() !== f0 || location.href !== u0 || el.value !== v0 || window.scrollY !== s0;
+  const effect = mutated || (shown0 && !shown()) || focusNow() !== f0 || location.href !== u0 || el.value !== v0 || scrolled() !== s0;
   return 'pressed ' + keyIn + ' on <' + el.tagName.toLowerCase() + '>' + (effect ? '' : ' — no observable page effect: the app may ignore synthetic keys — retry with --trusted');
 })()`;
 
@@ -10154,14 +10190,15 @@ async function handle(msg) {
 
   if (['click', 'fill', 'clear', 'type', 'press', 'hover', 'select'].includes(msg.type)) {
     const tab = await findTab(msg);
+    const tick = (msg.type === 'click' && !msg.at) || msg.type === 'press' ? 'bridge-watch-' + crypto.randomUUID() : '';
     const src =
       msg.at && (msg.type === 'click' || msg.type === 'hover') ? pointAtSrc(msg.at[0], msg.at[1], msg.type === 'hover' ? 'hover' : msg.dbl ? 'dbl' : msg.right ? 'right' : 'click') :
-      msg.type === 'click' ? clickSrc(msg.target, msg.dbl, msg.right) :
+      msg.type === 'click' ? clickSrc(msg.target, msg.dbl, msg.right, tick) :
       msg.type === 'fill' ? fillSrc(msg.target, msg.value) :
       msg.type === 'clear' ? clearSrc(msg.target) :
       msg.type === 'select' ? selectSrc(msg.target, msg.text) :
       msg.type === 'type' ? typeSrc(msg.target, msg.value) :
-      msg.type === 'press' ? pressSrc(msg.key, msg.target) :
+      msg.type === 'press' ? pressSrc(msg.key, msg.target, tick) :
       hoverSrc(msg.target);
     // A strict-CSP page answers a navigating click/Enter with runEval's
     // navigated error (see its CDP fallback) — the action landed: report it
@@ -10171,7 +10208,7 @@ async function handle(msg) {
       return (msg.type === 'click' ? `clicked ${msg.at ? `at (${msg.at.join(', ')})` : msg.target}${msg.dbl ? ' (double)' : msg.right ? ' (right)' : ''}` : `pressed ${msg.key}${msg.target ? ' on ' + msg.target : ''}`) + ' — page navigating';
     };
     const once = (r) => (typeof r === 'string' && r.endsWith(NO_FORM) ? r.slice(0, -NO_FORM.length) + onceFor(tab.id, 'noform', NO_FORM, ' — ⚠ no <form> (as above: confirm a save fired with net before nav/close)') : r);
-    return await actAndVerify(tab.id, msg, () => runEval(tab.id, src).then((r) => ((msg._sawChange = watchSaw(msg, r)), r)).then(once, landed));
+    return await actAndVerify(tab.id, msg, () => watchTicks(tab.id, tick, runEval(tab.id, src)).then((r) => ((msg._sawChange = watchSaw(msg, r)), r)).then(once, landed));
   }
 
   if (msg.type === 'paste') {

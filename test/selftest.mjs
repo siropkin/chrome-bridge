@@ -1605,7 +1605,7 @@ try {
         const i = bg.indexOf(start), j = bg.indexOf("nav?.addEventListener('navigate', started)", i), k = bg.indexOf(dispatch, i);
         return i >= 0 && j > i && k > j;
       };
-      assert(armedFirst('const clickSrc', 'pair(1);') && armedFirst('const pressSrc', "dispatchEvent(new KeyboardEvent('keydown'"), 'ext: click/press arm the navigate listener before dispatching (slow navigations are not no-ops)');
+      assert(armedFirst('const clickSrc', 'pair(1);') && armedFirst('const pressSrc', "dispatchEvent(new KE('keydown'"), 'ext: click/press arm the navigate listener before dispatching (slow navigations are not no-ops)');
       assert(bg.includes('async function waitForCommit') && /— page navigating\\b\/\.test\(actionResult\) \|\| t0\?\.pendingUrl/.test(bg), 'ext: --diff waits for the commit of a started navigation instead of snapping the old page');
     }
     assert(bg.includes('cssVisualViewport.clientWidth'), 'ext: shot --full clips to at least the viewport size (no narrow-strip full shots, #24)');

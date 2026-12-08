@@ -1293,7 +1293,13 @@ test('press sends a key with no target to the field in a same-origin frame or a 
   const sealed = { tagName: 'IFRAME', get contentDocument() { throw new Error('blocked'); } };
   assert.equal(into(sealed), sealed, 'a frame that throws on the look stays the frame');
   // Before the target's focus() and after it: focusing a frame resets its caret, and a host that delegates focus hands it on.
-  assert.match(built, /let el = into\(sel \? mustQuery\(sel\) : document\.activeElement \|\| document\.body\);\n\s*if \(sel\) \{\n\s*el\.focus\?\.\(\);\n\s*el = into\(el\);/);
+  // A frame named with nothing focused inside leads to its <body>, which takes no focus: the frame itself gets it (the review of P110).
+  assert.match(built, /const named = sel \? mustQuery\(sel\) : null;\n\s*let el = into\(named \|\| document\.activeElement \|\| document\.body\);\n\s*if \(named\) \{\n\s*if \(el !== named && el\.tagName === 'BODY'\) el = named;\n\s*el\.focus\?\.\(\);\n\s*el = into\(el\);/);
+  // The answer reads the focus and the scroll down into the frame, and the key is the frame's own KeyboardEvent (a handler there asks instanceof).
+  assert.match(built, /const focusNow = \(\) => \{ const a = into\(document\.activeElement\);/);
+  assert.match(built, /const scrolled = \(\) => window\.scrollY \+ ',' \+ el\.ownerDocument\.defaultView\?\.scrollY;/);
+  assert.equal(built.match(/new KE\('key(?:down|press|up)'/g)?.length, 3);
+  assert.doesNotMatch(built, /new KeyboardEvent\(/);
 });
 
 // P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
@@ -1428,37 +1434,70 @@ test('paste waits for the page\'s timers only when the page set one while the pa
   assert.deepEqual([field.el.value, field.timers], [said, []]);
 });
 
-test('click and press end their watch after 350 ms of real time, not on the page\'s clock, unless the page set a timer meanwhile; the page gets its setTimeout back (P110: a background tab runs a page timer once a second, and each click and key there took 0.7 to 1 s)', async () => {
+test('click and press end their watch on the worker\'s tick 340 ms or more after it began, not on the page\'s clock, unless the page set a timer or an interval meanwhile; no shared memory; a frame taken out of the page can\'t hold the answer; the page gets its functions back (P110: a background tab runs a page timer once a second, and each click and key there took 0.7 to 1 s; the review of P110)', async () => {
   const src = vm.runInContext('WATCH_END_SRC', loadWorker());
-  const run = async ({ during = () => {}, noAtomics = false, frameGone = false } = {}) => {
-    const asked = [];
-    const view = { setTimeout: (fn, ms) => (asked.push(ms), setTimeout(fn, ms)) };
-    const mine = view.setTimeout;
-    const el = { ownerDocument: { defaultView: view } };
-    const page = vm.createContext({ el, window: view });
-    if (noAtomics) vm.runInContext('WebAssembly.Memory = function () { throw new Error("no shared memory here"); }', page);
-    const w = vm.runInContext(`(() => { ${src}; return { endWatch, timers: watchTimers }; })()`, page);
-    during(view, el);
-    if (frameGone) el.ownerDocument.defaultView = null;
-    const t0 = performance.now();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // A background tab: a page's timer of 1 ms or more runs at the next whole second (slow), as Chrome runs it there.
+  const run = async ({ during = () => {}, ticks = [360], slow = true, inFrame = false, removeAt = 0 } = {}) => {
+    const T0 = performance.now(), asked = [], frameAsked = [];
+    const clock = (fn, ms) => setTimeout(fn, !slow || !(ms >= 1) ? ms : Math.ceil((performance.now() - T0 + ms) / 1000) * 1000 - (performance.now() - T0));
+    const top = { setTimeout: (fn, ms) => (asked.push(ms), clock(fn, ms)), setInterval: (fn, ms) => setInterval(fn, ms) };
+    // A same-origin frame: taken out of the page, it runs none of its timers again (ours among them).
+    const frame = { setTimeout: (fn, ms) => (frameAsked.push(ms), clock(() => frame.gone || fn(), ms)), setInterval: (fn, ms) => setInterval(fn, ms) };
+    const mine = [top.setTimeout, top.setInterval, frame.setTimeout, frame.setInterval];
+    const heard = new Map();
+    const document = { addEventListener: (n, f) => heard.set(n, f), removeEventListener: (n, f) => heard.get(n) === f && heard.delete(n) };
+    const el = { ownerDocument: { defaultView: inFrame ? frame : top } };
+    const shared = [];
+    const page = vm.createContext({ el, window: top, document, performance, watchTick: ticks ? 'bridge-watch-t' : '', WebAssembly: { Memory: function (o) { shared.push(o); } }, Atomics: { waitAsync: () => { shared.push('wait'); } } });
+    const w = vm.runInContext(`(() => { ${src}; return { endWatch }; })()`, page);
+    during(el.ownerDocument.defaultView);
+    for (const at of ticks || []) setTimeout(() => heard.get('bridge-watch-t')?.(), at);
+    if (removeAt) setTimeout(() => { frame.gone = true; el.ownerDocument.defaultView = null; }, removeAt);
     let done = 0;
-    await w.endWatch(() => done++);
-    return { ms: performance.now() - t0, asked, done, back: view.setTimeout === mine };
+    const end = await Promise.race([w.endWatch(() => done++).then(() => performance.now() - T0), sleep(3000).then(() => 'no answer in 3 s')]);
+    return { ms: end, asked, frameAsked, done, back: [top.setTimeout, top.setInterval, frame.setTimeout, frame.setInterval].every((f, i) => f === mine[i]), shared, listening: heard.size };
   };
   const plain = await run();
-  assert.ok(plain.ms >= 340 && plain.ms < 700, `350 ms of real time (got ${Math.round(plain.ms)})`);
-  assert.deepEqual([plain.asked, plain.done, plain.back], [[], 1, true], 'no timer of the page\'s is asked for, the watch ends once, the page has its setTimeout back');
-  // A handler that set a timer (a debounced search): the page's clock is waited for, behind it.
+  assert.ok(plain.ms >= 355 && plain.ms < 600, `ended by the tick at 360 ms (got ${Math.round(plain.ms)})`);
+  assert.deepEqual([plain.asked, plain.done, plain.back, plain.shared, plain.listening], [[350], 1, true, [], 0], 'the page\'s own 350 ms timer is set but not waited for, the watch ends once, the page has its functions back, no shared memory, the listener is gone');
+  // A tick that comes too early (the page took long to answer the injection) is not the end.
+  const early = await run({ ticks: [100, 460] });
+  assert.ok(early.ms >= 455 && early.ms < 700, `a tick 100 ms after the start is not the end (got ${Math.round(early.ms)})`);
+  // No tick (a tab in front, where the page's clock keeps time): the page's own timer, as before.
+  const front = await run({ ticks: null, slow: false });
+  assert.ok(front.ms >= 345 && front.ms < 600, `a tab in front ends on the page's timer (got ${Math.round(front.ms)})`);
+  // A handler that set a timer or an interval (a debounced search; RxJS delays with setInterval): the page's clock is waited for, behind it.
   const set = await run({ during: (view) => view.setTimeout(() => {}, 50) });
-  assert.deepEqual([set.asked, set.done, set.back], [[50, 1], 1, true]);
+  assert.deepEqual([set.asked, set.done, set.back], [[50, 350, 1], 1, true]);
+  assert.ok(set.ms >= 990, `the page's clock, a second in a background tab (got ${Math.round(set.ms)})`);
+  let interval;
+  const every = await run({ during: (view) => { interval = view.setInterval(() => {}, 50); } });
+  clearInterval(interval);
+  assert.deepEqual([every.asked, every.back], [[350, 1], true], 'an interval counts as a timer');
   // A timer of 0 runs at once in a background tab too: not a reason to wait.
-  assert.deepEqual((await run({ during: (view) => view.setTimeout(() => {}, 0) })).asked, [0]);
-  // No shared memory on this page: the page's own timer, as before.
-  const old = await run({ noAtomics: true });
-  assert.deepEqual([old.asked, old.done, old.back], [[350], 1, true]);
-  // A handler that took the target's frame out: the wait is on the script's own window, and still ends.
-  const gone = await run({ during: (view) => view.setTimeout(() => {}, 5), frameGone: true });
-  assert.deepEqual([gone.asked, gone.done], [[5, 1], 1]);
+  assert.deepEqual((await run({ during: (view) => view.setTimeout(() => {}, 0) })).asked, [0, 350]);
+  // The target in a same-origin frame whose handler set a timer there and takes the frame out at the next whole second:
+  // the wait on the frame's clock is dropped with it, and one on this script's own window ends the watch.
+  const gone = await run({ inFrame: true, during: (view) => view.setTimeout(() => {}, 200), removeAt: 950 });
+  assert.equal(typeof gone.ms, 'number', `the watch still ends (${gone.ms})`);
+  assert.deepEqual([gone.frameAsked, gone.asked, gone.done, gone.back], [[200, 350, 1], [1350, 1001], 1, true], 'the waits are on the frame, each with a later one on this window');
+});
+
+test('the worker ticks the page\'s document from 360 ms after it sent the click or key, every 100 ms, from its own world, and stops when the answer comes (P110 review: the shared-memory wait filed a report with the page)', async () => {
+  const context = loadWorker();
+  const calls = [];
+  const t0 = performance.now();
+  Object.assign(context, { setTimeout, clearTimeout, chrome: { scripting: { executeScript: async (injection) => { calls.push({ at: performance.now() - t0, ...injection }); return []; } } } });
+  const answer = context.watchTicks(7, 'bridge-watch-x', new Promise((r) => setTimeout(() => r('clicked'), 520)));
+  assert.equal(await answer, 'clicked');
+  await new Promise((r) => setTimeout(r, 250));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.map((c) => [Math.round(c.at / 100), c.target, c.world ?? null, c.args]))), [[4, { tabId: 7 }, null, ['bridge-watch-x']], [5, { tabId: 7 }, null, ['bridge-watch-x']]], 'at 360 and 460 ms, in the extension\'s own world, then no more');
+  const fired = [];
+  vm.runInContext(`(${calls[0].func})('bridge-watch-x')`, vm.createContext({ document: { dispatchEvent: (e) => fired.push(e.type) }, Event: class { constructor(type) { this.type = type; } } }));
+  assert.deepEqual(fired, ['bridge-watch-x'], 'the event of that name, on the document');
+  const none = Promise.resolve('typed');
+  assert.equal(context.watchTicks(7, '', none), none, 'no name (fill, type, click --at): the run as it is, no tick');
 });
 
 test('paste counts the page\'s timers without changing whose they are, sees a timer of 0 set after a promise and one set by the page around a frame, answers when the frame is gone, and two pastes at once leave the page its setTimeout (the reviews of P98)', async () => {
@@ -1480,13 +1519,16 @@ test('paste counts the page\'s timers without changing whose they are, sees a ti
   const topsOwn = top.setTimeout;
   const around = pasteBox(adds(() => (fn) => top.setTimeout(fn, 5)), { top });
   assert.match(await around.paste(said), /⚠ the field now holds this text 2 times/);
-  assert.deepEqual([top.setTimeout === topsOwn, around.timers, topTimers], [true, [0, 0, 30], [5]], 'both windows have their setTimeout back, and the waits were on the field\'s window');
+  assert.deepEqual([top.setTimeout === topsOwn, around.timers, topTimers], [true, [0, 0, 30], [5, 1000, 1000, 1030]], 'both windows have their setTimeout back, and the waits were on the field\'s window, each with a later one on the page around it (a frame taken out drops its timers)');
   // A paste handler that takes the frame out of the page: its window runs no timer again, and the script waits on its own.
   const gone = pasteBox((ev, el) => { el.ownerDocument.defaultView.gone = true; el.ownerDocument.defaultView = null; }, { top });
-  const GONE = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran. Before you paste again, snap to see where the text went";
+  const GONE = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran, and the bridge put the text nowhere else. Before you paste again, snap to see where the text went";
   assert.equal(await Promise.race([gone.paste(said), new Promise((r) => setTimeout(() => r('no answer in 300 ms'), 300))]), 'pasted 19 chars into #box' + GONE, 'and says the box is gone (P110: it said "pasted" of a box that was gone)');
   const removed = pasteBox((ev, el) => { el.isConnected = false; });
   assert.equal(await removed.paste(said), 'pasted 19 chars into #box' + GONE, 'a box its handler took out of the top page');
+  // The bridge's own insert writes at the caret of the document, wherever it is now (a dialog that closes gives the focus back
+  // to the field that opened it): with the box gone it puts nothing in (the review of P110).
+  assert.deepEqual([gone.calls, removed.calls], [['ClipboardEvent paste DataTransfer text/plain'], ['ClipboardEvent paste DataTransfer text/plain']], 'no insert after the box went');
   const kept = pasteBox((ev, el) => { el.isConnected = true; });
   assert.equal(await kept.paste(said), 'pasted 19 chars into #box', 'a box still in the page gets no such line');
   // Two pastes on one tab at once: the second wraps the first one's count, and each puts back what is under its own.
