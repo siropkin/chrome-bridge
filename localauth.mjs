@@ -363,7 +363,14 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
   // never from the text as given.
   if (scheme !== 'http://' || (at < 0 ? named : named.slice(0, at)) !== '127.0.0.1')
     throw new LocalAuthError('badhost', `bridgeFetch dials http://127.0.0.1:<port> only (plain HTTP, on the one address a bridge server listens on), and ${JSON.stringify(base)} is not that, so no bridge server was asked. Next: dial 127.0.0.1 — bridgeFetch('http://127.0.0.1:9333', '/cmd', …)`);
-  const port = portOf(at < 0 ? '' : named.slice(at + 1));
+  // The base ends at the port: one with a "/" behind it, or with no port,
+  // was sent to BRIDGE_PORT, which bridgeFetch never reads (P110).
+  let port;
+  try {
+    port = portOf(at < 0 ? '' : named.slice(at + 1));
+  } catch {
+    throw new LocalAuthError('badhost', `bridgeFetch takes the base as http://127.0.0.1:<port>, the port number and nothing after it, and ${JSON.stringify(base)} is not that, so no bridge server was asked. Next: bridgeFetch('http://127.0.0.1:9333', '/cmd', …), with the port your bridge server listens on (9333 unless it was started with BRIDGE_PORT)`);
+  }
   const where = `127.0.0.1:${port}`;
   // A path starts with "/", or it would be read as part of the address.
   if (!String(path).startsWith('/'))

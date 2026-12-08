@@ -24,10 +24,17 @@ const { REGISTRY, lookup, splitLine, parse, render, replyWarnings, fileName, fil
 // `lsof` line to paste held a line end (review). One that is no port stays as
 // typed: the first read of the port says so.
 let PORT = process.env.BRIDGE_PORT || 9333;
+let PORT_FAULT = null;
 try {
   PORT = portOf(PORT);
-} catch {}
+} catch (e) {
+  PORT_FAULT = e;
+}
 const BASE = `http://127.0.0.1:${PORT}`;
+// Every signed read of the port. A BRIDGE_PORT that is no port is refused
+// here, in the words that name BRIDGE_PORT: bridgeFetch never reads it, and
+// has its own for a base it can't take (P110).
+const bridge = (path, init) => (PORT_FAULT ? Promise.reject(PORT_FAULT) : bridgeFetch(BASE, path, init));
 let invocation = randomUUID();
 const diagnosticHeaders = () => ({
   'content-type': 'application/json',
@@ -46,7 +53,7 @@ let serverStopped = false;
 async function reportCompletion(type, started, error) {
   if (serverStopped) return;
   try {
-    await bridgeFetch(BASE, '/diagnostics', {
+    await bridge('/diagnostics', {
       method: 'POST', headers: diagnosticHeaders(), signal: AbortSignal.timeout(500),
       body: JSON.stringify({ action: 'client', type, ok: !error && !process.exitCode, error, durationMs: Math.round(performance.now() - started) }),
     });
@@ -77,7 +84,7 @@ async function openHealth(ms) {
 async function stopServer() {
   serverStopped = true;
   try {
-    return await bridgeFetch(BASE, '/stop', { method: 'POST' });
+    return await bridge('/stop', { method: 'POST' });
   } catch (e) {
     if (e instanceof LocalAuthError) fail(e.message);
     return null;
@@ -175,7 +182,7 @@ const withPath = (text) => String(text).replace(/(?<![\w/\\."'-])(?:node )?cli\.
 async function provenHealth() {
   let res;
   try {
-    res = await bridgeFetch(BASE, '/health');
+    res = await bridge('/health');
   } catch (e) {
     if (!(e instanceof LocalAuthError)) return null;
     if (e.code !== 'unverified') fail(e.message); // a program that never answers, hangs up or speaks no HTTP, a key folder that can't be read, or one other OS users can: each names its own step
@@ -197,7 +204,7 @@ let lastStop = null; // the last command's needs_human or blocked verdict: `batc
 async function cmd(msg, soft) {
   let res;
   try {
-    res = await bridgeFetch(BASE, '/cmd', {
+    res = await bridge('/cmd', {
       method: 'POST',
       headers: diagnosticHeaders(),
       body: JSON.stringify({ ...msg, ...(PROFILE ? { profile: PROFILE } : {}), ...(SESSION ? { session: SESSION } : {}) }),
@@ -973,14 +980,14 @@ async function runCommand(cmdName, args) {
         if (start.status) why = start.stderr.trim().replace(/^ERROR: /, '');
         h = await getHealth();
       }
-      if (!h && check) why = await bridgeFetch(BASE, '/health').then(() => '', (e) => (e instanceof LocalAuthError ? e.message : ''));
+      if (!h && check) why = await bridge('/health').then(() => '', (e) => (e instanceof LocalAuthError ? e.message : ''));
       why = why.replace(/, (then|and) run the command again$/, ''); // the step that follows is "run update again": not two of them
       if (!h) fail(why ? `update found no bridge server to read the connected extension's version from — ${why}; after that, run node ${SELF} update${check ? ' --check' : ''} again` : `bridge server not running — update reads the connected extension's version from it: node ${SELF} start`);
       // update reads a server that can't make the proof too (one from before
       // the key must be updatable), so what such a program says is held to two
       // rules: the folder it names never becomes a line to paste, and the
       // release it names can only move this checkout forward.
-      const proven = await bridgeFetch(BASE, '/health').then(() => true, () => false);
+      const proven = await bridge('/health').then(() => true, () => false);
       const plan = updateTarget((h.profiles || []).map((p) => ({ pid: p.id, name: p.name, v: p.v, install: p.install })), SELF);
       if (plan.error) fail(plan.error);
       const target = plan.target === 'tag' ? plan.tag : 'the branch';
@@ -1120,7 +1127,7 @@ async function runCommand(cmdName, args) {
       // hold the uninstall up: any program on the port could, forever.
       let h = null;
       try {
-        h = await (await bridgeFetch(BASE, '/health')).json();
+        h = await (await bridge('/health')).json();
       } catch (e) {
         // A port this program could not ask (a sandbox, a BRIDGE_PORT that is no
         // port): no program on the port can cause that, so it holds nothing up,
@@ -1401,7 +1408,7 @@ async function runCommand(cmdName, args) {
       // A refused identity ends the feed with its reason (a server down
       // mid-watch is just a gap: the loop rides out restarts).
       const poll = () =>
-        bridgeFetch(BASE, `/log?since=${since}`)
+        bridge(`/log?since=${since}`)
           .then((r) => r.json())
           .catch((e) => {
             if (e instanceof LocalAuthError) fail(e.message);
@@ -1451,7 +1458,7 @@ async function runCommand(cmdName, args) {
         fail('usage: history [match] [-n N] [--batch out]');
       let res;
       try {
-        res = await bridgeFetch(BASE, '/log').then((r) => r.json());
+        res = await bridge('/log').then((r) => r.json());
       } catch (e) {
         if (e instanceof LocalAuthError) fail(e.message);
         fail(NOT_RUNNING);
