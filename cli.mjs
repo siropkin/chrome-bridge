@@ -496,6 +496,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     a navigation (default 120s, max 280s), not when they
                                     finish, with the snap-diff of what they did — follow a
                                     login with wait <match> --text "<signed-in text>";
+                                    nobody acted: the pill says "still your turn", and
+                                    wait --human again goes on from the first hand-off
+                                    (what they did in between ends it at once);
                                     --pixel-change polls the viewport until pixels move
                                     (canvas changes the tree can't see; attaches CDP)
   pick <match> [--timeout ms]       ask the person to point: the tab shows "click the

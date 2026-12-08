@@ -1,0 +1,28 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>stress handoff</title>
+</head>
+<body>
+  <!-- P114: what the pill says between two hand-offs. The page writes down
+       each label the pill shows (a bridge command that read the label would
+       change it: a command on the tab is the AI back on it). When a hand-off's
+       label goes, it changes its own address, as a person does who acts in the
+       seconds between two hand-offs: the next hand-off must see that. -->
+  <h1>Hand-off fixture</h1>
+  <script>
+    window.labels = [];
+    let handed = false;
+    setInterval(() => {
+      const label = document.getElementById('bridge-banner')?.shadowRoot?.querySelector('div')?.firstChild?.textContent;
+      if (!label || label === window.labels[window.labels.length - 1]) return;
+      window.labels.push(label);
+      const turn = label.includes('your turn — act in this tab…');
+      if (handed && !turn && !location.hash) location.hash = 'acted';
+      handed = handed || turn;
+    }, 250);
+  </script>
+</body>
+</html>

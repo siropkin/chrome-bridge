@@ -2196,7 +2196,7 @@ test('real release invalidates queued work before asynchronous cleanup completes
   Object.assign(context, {
     netCollectors: new Map(), tabActivity: new Map(), shotBaselines: new Map(), dialogAhead: new Map(), tabOwner: new Map([[7, 'local']]), tabSession: new Map([[7, 'agent-a']]),
     failedSinceOk: new Map(), emulatedTabs: new Set([7]), cdpRefs: new Map(), recordings: new Map([[7, { frames: [] }]]),
-    stopTick() {}, clearEmulation() {},
+    stopTick() {}, stillTurnEnd() {}, clearEmulation() {},
     withCdp: () => cleanup.promise,
     chrome: { ...context.chrome, action: { setBadgeText: async (o) => { badges.push(o); } } },
   });
@@ -2846,7 +2846,7 @@ test('P118 review: a wait --human says handoff only while it is the person\'s tu
   const fn = source.slice(source.indexOf('const humanWaits = new Set();'), source.indexOf('// wait --pixel-change:'));
   let acted = false, snaps = 0, release = null;
   const context = vm.createContext({
-    drivenTabs: new Set([7]), HUMAN_QUIET: 'q', SNAP_SRC: () => 's', SETTLE_SRC: 'settle',
+    drivenTabs: new Set([7]), HUMAN_QUIET: 'q', SNAP_SRC: () => 's', SETTLE_SRC: 'settle', stillTurn: new Map(), stillTurnStart() {}, stillTurnEnd() {}, pushActivity() {},
     setInterval: (f) => setInterval(f, 5), clearInterval,
     runEval: async () => (++snaps === 2 ? new Promise((r) => (release = r)) : 'tree'),
     chrome: { tabs: { get: async (id) => ({ id, url: 'https://a.test/' }) }, scripting: { executeScript: async () => [{ result: acted }] } },
@@ -3642,7 +3642,7 @@ function swapHarness({ driven = [7], owners = [], emulated = [] } = {}) {
   const persisted = [];
   Object.assign(h.context, {
     emulatedTabs: new Set(emulated), emulatedDsf: new Map(), emulatedNet: new Map(), emulatedScheme: new Set(), cdpRefs: new Map(), cdpQ: new Map(), tabActivity: new Map(), pillBusy: new Map(),
-    failedSinceOk: new Map(), shotBaselines: new Map(), stopTick() {}, persist: () => persisted.push(1),
+    failedSinceOk: new Map(), shotBaselines: new Map(), stopTick() {}, stillTurnEnd() {}, persist: () => persisted.push(1),
   });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), h.context);
   vm.runInContext(source.slice(source.indexOf('function remapTabId('), source.indexOf("// The pill's ⏏:")), h.context);
@@ -3750,7 +3750,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
   const maps = Object.fromEntries(['tabOwner', 'tabSession', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
-  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
+  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, stillTurnEnd() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
   replaced(90, 9);
@@ -7457,4 +7457,88 @@ test('pick (P116): only the popup starts pick mode, and only this extension\'s s
   assert.equal(json(answered), json([['pick-done', 5]]));
   const refused = popupListener({ more: { pickFromPopup: async () => { throw new Error('this tab shows a PDF, which has no elements to point at'); } } });
   assert.equal(json(await refused.send({ type: 'pick-start', tabId: 7 })), json({ ok: false, error: 'this tab shows a PDF, which has no elements to point at' }));
+});
+
+test('P114: after a hand-off nobody acted in the pill says it is still the person\'s turn, the next hand-off goes on from it, and the tab reads as failed only when the AI does not come back', async () => {
+  const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
+  const painted = [], icons = [], timers = [], armed = [];
+  let acted = false, url = 'https://a.test/', snaps = 0, seq = 0;
+  const context = vm.createContext({
+    drivenTabs: new Set([7]), tabActivity: new Map(), inflight: new Map(), pillBusy: new Map(), pillSeq: new Map(), navSeq: new Map(), ownershipSeq: new Map(), tabSession: new Map(),
+    MUTATING: new Set(['click']), BACK_OUT: new Set(), DEBUGGER_REFUSED: 'refused', HUMAN_QUIET: 'q', SETTLE_SRC: 'settle', SNAP_SRC: () => 'snap',
+    setTimeout: (fn, ms) => timers.push({ fn, ms, id: ++seq }) && seq, clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
+    setInterval: (fn, ms) => (ms === 1000 ? setInterval(fn, 5) : 0), clearInterval, // the hand-off's look, sped up; the pill's 5 s tick never runs
+    persist() {}, ownerOf: () => 'local', offLimitsNow: async () => null, pageErrorsFor: async () => null, stuckTab: async () => null, offLimitsLanding: async () => null, waitForLoad: async () => true,
+    wrapErr: (e) => String(e?.message ?? e), errText: (e) => String(e?.message ?? e),
+    pillWrite: (tabId, [label, , , lit]) => painted.push([label, lit]), setFavicon: (tabId, icon) => icons.push(icon),
+    runEval: async () => { snaps++; return 'tree'; },
+    chrome: { tabs: { get: async (id) => ({ id, url }) }, scripting: { executeScript: async ({ args }) => { if (args) armed.push(args[0]); return [{ result: acted }]; } } },
+  });
+  vm.runInContext([
+    'let busy = 0; const asides = () => ({});',
+    cut('// tabId -> consecutive failures since the last ok', '// Chrome\'s raw tab-gone errors'),
+    cut('const pillTick = new Map();', '// Serialized per window:'),
+    cut('const humanWaits = new Set();', '// wait --pixel-change:'),
+    cut('async function runCommand(link, msg, ask) {', '// A link is usable:'),
+    // findTab's last lines, then the command itself
+    'const handle = async (msg) => { msg._tabId = 7; msg._ownership = 0; setFavicon(7, \'⏳\'); recordActivity(7, msg); return msg.human ? waitHuman({ id: 7, url: \'https://a.test/\' }, msg) : \'ok\'; };',
+    'this.run = (msg) => runCommand({ id: \'local\' }, msg); this.stillTurn = stillTurn; this.failedSinceOk = failedSinceOk; this.humanTurn = humanTurn;',
+  ].join('\n'), context);
+  assert.ok(source.includes("    setFavicon(tab.id, '⏳').catch(() => {});\n    recordActivity(tab.id, msg);\n  }\n  return tab;"), 'findTab ends with the two lines the test\'s handle runs');
+  const handOff = (timeout, id) => context.run({ type: 'wait', human: true, timeout, urlMatch: '7', id });
+  const fire = (ms) => timers.splice(0).filter((t) => t.ms === ms || (timers.push(t), false)).forEach((t) => t.fn());
+  const history = () => [...(context.tabActivity.get(7) || [])].map((line) => line.slice(9)); // a copy: the worker's arrays are another realm's
+  const STILL = '🙋 still your turn — act in this tab';
+
+  // Nobody acted: no ✗ on the pill or the tab, no failure counted, one line in the history.
+  const quiet = await handOff(20);
+  assert.deepEqual([quiet.ok, quiet.error], [false, 'timeout after 20ms — q'], 'the agent\'s answer is what it was');
+  assert.deepEqual(painted, [['🙋 your turn — act in this tab…', true], [STILL, false]]);
+  assert.deepEqual([icons, context.failedSinceOk.size, history(), snaps, armed], [['⏳'], 0, ['🙋 asked you to act in this tab'], 1, [false]]);
+  fire(800);
+  assert.deepEqual(painted.at(-1), [STILL, false], 'the pill at rest says it too');
+  // A note is the AI's word to the person: it is still their turn after it.
+  await context.run({ type: 'note', text: 'the code is in your mail', urlMatch: '7' });
+  fire(4000);
+  assert.deepEqual([painted.at(-1), context.stillTurn.has(7), icons, context.failedSinceOk.size], [[STILL, false], true, ['⏳', '⏳'], 0]);
+  // The person acts before the next hand-off: it goes on from the first one's baseline and flag, and ends at its first look.
+  acted = true;
+  painted.length = 0;
+  const went = await handOff(60000);
+  assert.match(went.result, /^the human acted:/);
+  assert.deepEqual([painted[0], armed, snaps], [[STILL + '…', true], [false, true], 3], 'the same words, the flag kept, no second baseline (a settle and a diff only)');
+  assert.deepEqual([history(), context.stillTurn.size, icons.at(-1)], [['🙋 asked you to act in this tab', '💬 the code is in your mail', '🙋 the AI is back on this tab — ⏏ to keep it'], 0, '✅'], 'one line for the whole turn');
+  assert.equal(timers.some((t) => t.ms === 120000), false, 'nothing waits to lapse');
+  // A navigation in between counts the same way: the address is the first hand-off's.
+  acted = false;
+  await handOff(20);
+  url = 'https://a.test/#done';
+  assert.match((await handOff(60000)).result, /^the human navigated to https:\/\/a\.test\/#done — fresh snap/);
+  url = 'https://a.test/';
+  // Any other command is the AI back on the tab: the next hand-off is a new one.
+  await handOff(20);
+  await context.run({ type: 'click', target: '#go', urlMatch: '7' });
+  assert.equal(context.stillTurn.size, 0);
+  fire(800);
+  assert.deepEqual(painted.at(-1), ['AI idle', false]);
+  painted.length = 0;
+  armed.length = 0;
+  await handOff(20);
+  assert.deepEqual([painted[0], armed], [['🙋 your turn — act in this tab…', true], [false]]);
+  // While the next hand-off runs nothing lapses, and a command line that stopped waiting leaves the turn with the person too.
+  assert.equal(timers.filter((t) => t.ms === 120000).length, 1);
+  const stopped = handOff(60000, 42);
+  for (let i = 0; i < 100 && !context.humanTurn.has(7); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(timers.some((t) => t.ms === 120000), false);
+  for (const turn of context.humanTurn.values()) turn.end('abandoned');
+  assert.match((await stopped).error, /^the command stopped waiting/);
+  assert.deepEqual([painted.at(-1), context.stillTurn.has(7), context.failedSinceOk.size], [[STILL, false], true, 0]);
+  // The AI does not come back: the tab reads as it did after a hand-off that ran out.
+  fire(120000);
+  assert.deepEqual([painted.at(-1), icons.at(-1), context.failedSinceOk.get(7), context.stillTurn.size], [['AI idle — ⚠ 1 failed since last ok', false], '✗', 1, 0]);
+  assert.equal(history().at(-1), '✗ 🙋 asked you to act in this tab — gave up waiting — time ran out');
+  // The turn ends with the claim, with the tab, and with a tab Chrome replaced.
+  assert.ok(cut('async function releaseTab(', '// Re-banner a driven tab').includes('  stillTurnEnd(tabId);'), 'release');
+  assert.ok(cut('chrome.tabs.onRemoved.addListener((tabId) => {', 'function remapTabId(').includes('  stillTurnEnd(tabId);'), 'a closed tab');
+  assert.ok(source.includes('  pillBusy.delete(oldTabId);\n  stillTurnEnd(oldTabId); // its timer names the old id'), 'a replaced tab');
 });

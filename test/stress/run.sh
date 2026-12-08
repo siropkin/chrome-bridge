@@ -525,6 +525,22 @@ s_waits() {
   "${CLI[@]}" wait "$Z" --text 'Never there' --timeout 500 --profile "$P1" >"$OUT/05-hidden.log" 2>&1 || true
   assert_ngrep "a wait that runs out of time on a page that counts as in front does not blame the tab" "$OUT/05-hidden.log" 'tab is hidden'
   "${CLI[@]}" close "$Z" --profile "$P1" >/dev/null 2>&1
+  # P114: after a hand-off nobody acted in, the pill goes on saying whose turn
+  # it is (it read "AI idle — ⚠ 1 failed since last ok"), and what the person
+  # does before the next hand-off counts there. handoff.html writes down the
+  # pill's labels and changes its own address when the first hand-off's goes.
+  local H="handoff.html?x=wait"
+  "${CLI[@]}" open "$FX/$H" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" wait "$H" --human --timeout 2000 --profile "$P1" >"$OUT/05-handoff.log" 2>&1 && bad "a hand-off nobody acts in must run out of time" || true
+  assert_grep "a hand-off nobody acted in ends with its timeout" "$OUT/05-handoff.log" 'timeout after 2000ms — the human did not act in this tab'
+  sleep 3
+  "${CLI[@]}" wait "$H" --human --timeout 5000 --profile "$P1" >"$OUT/05-handoff2.log" 2>&1
+  assert_grep "the next hand-off sees what the person did between the two (the page changed its address)" "$OUT/05-handoff2.log" '^the human navigated to .*handoff\.html\?x=wait#acted'
+  "${CLI[@]}" eval "$H" 'JSON.stringify(window.labels)' --world main --profile "$P1" >"$OUT/05-handoff-labels.log" 2>&1
+  assert_grep "between the two hand-offs the pill says it is still the person's turn" "$OUT/05-handoff-labels.log" '"🟣 🙋 still your turn — act in this tab"'
+  assert_grep "the second hand-off goes on with the same words" "$OUT/05-handoff-labels.log" '"🟣 🙋 still your turn — act in this tab…'
+  assert_ngrep "and never that something failed" "$OUT/05-handoff-labels.log" '✗|failed since last ok'
+  "${CLI[@]}" close "$H" --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- section 6
@@ -2333,7 +2349,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html lines.html framebox.html covered.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html handoff.html lines.html framebox.html covered.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue

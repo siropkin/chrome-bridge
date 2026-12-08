@@ -514,14 +514,19 @@ async function runCommand(link, msg, ask) {
     // Failures belong in the human-visible history too — a red-ink line in
     // the pill log, not just an error back to the agent.
     if (msg._tabId != null && currentActivity(msg._tabId, msg)) {
-      const { done } = activityPhrases(msg);
-      // Same 'Error: Error:' dedup the CLI and the watch feed got (756df17)
-      // — the pill history is the third place this line lands.
-      const lines = pushActivity(msg._tabId, '✗ ' + done + ' — ' + humanizeErr(wrapped));
-      // Same world as the success path: refs live in the world snap ran
-      // in, so on CSP/MAIN-world pages this resolves the @ref to a name
-      // instead of narrating agent-speak ('✗ clicked @e4').
-      pillWrite(msg._tabId, ['✗ ' + done, lines, msg.target || null, false], 'MAIN');
+      if (err?.stillTurn) {
+        // A hand-off nobody acted in: nothing failed for the person to read, it is still their turn (P114).
+        pillWrite(msg._tabId, [STILL_TURN, tabActivity.get(msg._tabId) || [], null, false], 'MAIN');
+      } else {
+        const { done } = activityPhrases(msg);
+        // Same 'Error: Error:' dedup the CLI and the watch feed got (756df17)
+        // — the pill history is the third place this line lands.
+        const lines = pushActivity(msg._tabId, '✗ ' + done + ' — ' + humanizeErr(wrapped));
+        // Same world as the success path: refs live in the world snap ran
+        // in, so on CSP/MAIN-world pages this resolves the @ref to a name
+        // instead of narrating agent-speak ('✗ clicked @e4').
+        pillWrite(msg._tabId, ['✗ ' + done, lines, msg.target || null, false], 'MAIN');
+      }
     }
     const pageErrors = off ? null : await pageErrorsFor(msg);
     return { ok: false, error: wrapped, ...asides(msg), ...(pageErrors ? { pageErrors } : {}) };
@@ -553,9 +558,13 @@ async function runCommand(link, msg, ask) {
       // measure, eval…) is the agent inspecting the wreckage, not the
       // recovery; found live when an observer eval wiped the ⚠ a click
       // had earned.
-      if (failed) failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
+      // While it is still the person's turn (a hand-off nobody acted in, a
+      // note after it) nothing failed and nothing landed: no count, and the
+      // hand-off's ⏳ stays (P114).
+      const turn = stillTurn.has(tabId);
+      if (failed) turn || failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
       else if (MUTATING.has(msg.type) && msg.type !== 'eval') failedSinceOk.delete(tabId);
-      setFavicon(tabId, failed ? '✗' : '✅');
+      if (!turn) setFavicon(tabId, failed ? '✗' : '✅');
       if (!(inflight.get(tabId) > 0)) {
         stopTick(tabId);
         pillBusy.delete(tabId); // the tab is idle — restoreBanner goes back to idleLabel
@@ -2024,9 +2033,41 @@ function pillWrite(tabId, args, world) {
 // release, or tab close). Drives the failure-aware idle label.
 const failedSinceOk = new Map();
 const idleLabel = (tabId) => {
+  if (stillTurn.has(tabId)) return STILL_TURN;
   const n = failedSinceOk.get(tabId) || 0;
   return n ? `AI idle — ⚠ ${n} failed since last ok` : 'AI idle';
 };
+// tabId -> { url, t0, timer }: a hand-off ended with nobody acting (its time
+// ran out, or its command line stopped waiting) and the AI is expected back
+// (P114). Until its next command there the pill goes on saying whose turn it
+// is: it read "✗ 🙋 the AI is back on this tab", then "AI idle — ⚠ 1 failed
+// since last ok" with a ✗ favicon, again every 50 seconds through Cloud
+// Bridge. url and t0 are the first hand-off's: the next one goes on from
+// them, so what the person did in between counts.
+const stillTurn = new Map();
+const STILL_TURN = '🙋 still your turn — act in this tab';
+const HAND_OFF_DONE = '🙋 asked you to act in this tab';
+// How long the AI is expected back. An AI app asks again within seconds, a
+// local agent after its tool's timeout; an agent that is gone must not leave
+// "your turn" on a tab for good.
+const STILL_TURN_MS = 120_000;
+function stillTurnStart(tabId, url, t0) {
+  clearTimeout(stillTurn.get(tabId)?.timer);
+  stillTurn.set(tabId, { url, t0, timer: setTimeout(() => stillTurnEnd(tabId, true), STILL_TURN_MS) });
+}
+// lapsed: the AI did not come back, and the tab reads as it did after any
+// hand-off that ran out: a ✗ line, a ✗ favicon, one more failure.
+function stillTurnEnd(tabId, lapsed) {
+  const turn = stillTurn.get(tabId);
+  if (!turn) return;
+  clearTimeout(turn.timer);
+  stillTurn.delete(tabId);
+  if (!lapsed || !drivenTabs.has(tabId)) return;
+  failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
+  setFavicon(tabId, '✗');
+  const lines = pushActivity(tabId, '✗ ' + HAND_OFF_DONE + ' — gave up waiting — time ran out');
+  if (!(inflight.get(tabId) > 0)) pillWrite(tabId, [idleLabel(tabId), lines, null, false]);
+}
 // The pill is read by the human, not the agent: raw Error text ('timeout
 // after 120000ms — nudge them (note <match> …)') is agent-speak on the
 // product's trust surface. Map the common failures to human words here, at
@@ -2115,15 +2156,23 @@ function currentActivity(tabId, msg) {
 }
 
 function recordActivity(tabId, msg) {
+  // A hand-off after one nobody acted in goes on with the same turn: one
+  // history line and one count of seconds for all of it (P114). Any other
+  // command is the AI back on the tab — but a note, its word to the person.
+  const turn = msg.type === 'wait' && msg.human ? stillTurn.get(tabId) : null;
+  if (turn) {
+    clearTimeout(turn.timer); // it came back: nothing lapses while this hand-off runs
+    msg._still = turn.t0;
+  } else if (msg.type !== 'note') stillTurnEnd(tabId);
   const { ing, done } = activityPhrases(msg);
-  const lines = pushActivity(tabId, done);
+  const lines = msg._still ? tabActivity.get(tabId) || [] : pushActivity(tabId, done);
   pillSeq.set(tabId, (pillSeq.get(tabId) || 0) + 1);
   msg._pill = true; // onmessage's finally decrements inflight only for commands that recorded
   msg._pillNav = navSeq.get(tabId) || 0;
   msg._pillOwnership = ownershipSeq.get(tabId) || 0;
   inflight.set(tabId, (inflight.get(tabId) || 0) + 1);
   pillBusy.set(tabId, ing + '…'); // what restoreBanner/reconnect repaints while a command runs
-  startTick(tabId, msg, Date.now());
+  startTick(tabId, msg, msg._still || Date.now());
   // Refs live in the MAIN world (snap runs there) — inject there or the pill
   // falls back to raw '@e4' agent-speak.
   pillWrite(tabId, [ing + '…', lines, msg.target || null, true], 'MAIN');
@@ -2181,7 +2230,8 @@ function activityPhrases(msg) {
   }
   // --human: the pill label IS the handoff — the human must notice it's their
   // turn; the ticker appends elapsed seconds while they take it.
-  if (msg.type === 'wait' && msg.human) return { ing: '🙋 your turn — act in this tab', done: '🙋 the AI is back on this tab — ⏏ to keep it' };
+  // done is in the history from the hand-off's first second: it read "the AI is back on this tab" all through the person's turn.
+  if (msg.type === 'wait' && msg.human) return { ing: msg._still ? STILL_TURN : '🙋 your turn — act in this tab', done: HAND_OFF_DONE };
   // --pixel-change has no selector/text detail — bare 'waiting for' told the
   // human nothing about the longest watch the bridge runs.
   if (msg.type === 'wait' && msg.pixel) return { ing: 'watching for pixel changes', done: 'saw pixels change' };
@@ -2413,6 +2463,7 @@ async function releaseTab(tabId, opts = {}) {
   // finishing pre-release command zeroes a post-release sibling's count and
   // the pill reads 'AI idle' mid-command (found by the race audit).
   failedSinceOk.delete(tabId);
+  stillTurnEnd(tabId);
   stopTick(tabId);
   // Release = the tab is the human's again, ALL of it. A marker-only release
   // left phone-sized tabs with a live debugger infobar and nothing on screen
@@ -2516,6 +2567,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   pillBusy.delete(tabId);
   pillQ.delete(tabId); // the chain self-prunes; this just doesn't wait for it
   humanWaits.delete(tabId);
+  stillTurnEnd(tabId);
   humanReclaimed.delete(tabId);
   for (const was of oldIdsOf(tabId)) tabAlias.delete(was);
   emulationLost.delete(tabId);
@@ -2576,6 +2628,7 @@ function remapTabId(newTabId, oldTabId) {
   emulatedDsf.delete(oldTabId); // same lifetime as the override — must not follow the id (stale dpr for shot)
   tabActivity.delete(oldTabId);
   pillBusy.delete(oldTabId);
+  stillTurnEnd(oldTabId); // its timer names the old id
   for (const m of [failedSinceOk, shotBaselines, humanReclaimed, tabOwner, tabSession, recordings]) { // recordings: a clip goes on under the new id
     if (m.has(oldTabId)) {
       m.set(newTabId, m.get(oldTabId));
@@ -7567,18 +7620,25 @@ async function waitHuman(tab, msg) {
 async function waitHumanRun(tab, msg) {
   const timeout = msg.timeout || 120_000;
   const t0 = Date.now();
-  const url0 = tab.url;
+  // The turn of a hand-off nobody acted in goes on (P114): its address, its
+  // baseline and its armed flag stand, so a click or a navigation in the
+  // seconds between the two hand-offs ends this one at its first look. Each
+  // hand-off started anew, and the person who had just acted was waited for
+  // again, for another 50 seconds through Cloud Bridge.
+  const still = stillTurn.get(tab.id);
+  const url0 = still?.url ?? tab.url;
   // Baseline snap for the after-diff (a full snap stores the lines the --diff
   // pass reads back; both sides go through runEval, so the world matches).
-  await runEval(tab.id, SNAP_SRC(null, false, false));
+  if (!still) await runEval(tab.id, SNAP_SRC(null, false, false));
   // Arm the trusted-input flag: dedicated func injection (not the eval ladder
   // — page CSP can't block a scripting-API func) into the ISOLATED world.
   await chrome.scripting
     .executeScript({
       target: { tabId: tab.id },
       world: 'ISOLATED',
-      func: () => {
-        window.__bridgeHumanActed = false; // every handoff re-arms — a repeat wait on the same page must not auto-pass on the previous one's flag
+      args: [!!still],
+      func: (still) => {
+        if (!still) window.__bridgeHumanActed = false; // a new handoff re-arms — a repeat wait on the same page must not auto-pass on the previous one's flag
         if (window.__bridgeHumanArmed) return;
         window.__bridgeHumanArmed = true;
         const mark = (e) => {
@@ -7625,10 +7685,17 @@ async function waitHumanRun(tab, msg) {
       if (Date.now() - t0 >= timeout) { clearInterval(iv); resolve('timeout'); }
     }, 1000);
   });
-  if (how === 'timeout') throw new Error('timeout after ' + timeout + 'ms — ' + HUMAN_QUIET);
+  // Nobody acted and the AI is expected back: the pill says so (stillTurn), and runCommand reads the mark on the error.
+  const quiet = (text) => {
+    stillTurnStart(tab.id, url0, still?.t0 ?? t0);
+    return Object.assign(new Error(text), { stillTurn: true });
+  };
+  if (how === 'timeout') throw quiet('timeout after ' + timeout + 'ms — ' + HUMAN_QUIET);
   if (how === 'gone') throw new Error('the tab was closed while waiting for the human');
   if (how === 'released') throw new Error('the human released the tab (⏏) mid-handoff — they took it back while it was theirs to act in');
-  if (how === 'abandoned') throw new Error('the command stopped waiting (its tool ended it) before the person acted — run wait <match> --human again, with your tool\'s timeout longer than --timeout');
+  if (how === 'abandoned') throw quiet('the command stopped waiting (its tool ended it) before the person acted — run wait <match> --human again, with your tool\'s timeout longer than --timeout');
+  stillTurnEnd(tab.id);
+  pushActivity(tab.id, '🙋 the AI is back on this tab — ⏏ to keep it');
   // A login usually navigates: the whole page (and every ref, and the diff
   // baseline) died with the old document. Fresh full snap instead of a diff.
   if (how === 'nav' || (await chrome.tabs.get(tab.id).catch(() => null))?.url !== url0) {
