@@ -1506,6 +1506,56 @@ s_ids() {
   "${CLI[@]}" tabs "x=ids" | grep -q '"id"' && bad "close by id: left the tab" || ok "close by id: reference"
 }
 
+# ---------------------------------------------------------------- popup (P53)
+# The real toolbar popup: the fixture server sends extension/popup.html and
+# popup.js with fixtures/popupstub.js as their `chrome` (the bridge refuses
+# chrome-extension:// pages), one tab per state (?pp=). popupView() reads what
+# a person sees; the door and ⚙ are clicked with the bridge's own click.
+# Always over HTTP, whatever FX is: the page is built by the server.
+s_popup() {
+  SECTION=popup
+  local base="http://localhost:9334/fixtures/realpopup/popup.html" s
+  for s in ready door pairing cloudnamed cloudanon both update checking; do
+    "${CLI[@]}" open "$base?pp=$s" --profile "$P1" >/dev/null 2>&1
+  done
+  # Wait for the stub, and (but in checking) for the worker's answer to be
+  # drawn. The match is the whole fixture path: profile 1 may be a person's
+  # profile, with a tab of their own whose address holds pp=update.
+  view() { local m="realpopup/popup.html?pp=$1"; "${CLI[@]}" wait "$m" --js "typeof popupView === 'function' && ('$1' === 'checking' || !/^status=Checking…/.test(popupView()))" --timeout 5000 --profile "$P1" >/dev/null 2>&1; "${CLI[@]}" eval "$m" 'popupView()' --profile "$P1" >"$OUT/popup-$1${2:-}.log" 2>&1; }
+  # Opened last and read first: the popup stops waiting for its worker after 8 s.
+  view checking
+  assert_grep "popup: /health answers but this profile's worker has not: Checking…, the main screen alone" "$OUT/popup-checking.log" '^status=Checking… \| dot=dot \| shown=main \|'
+  view ready
+  assert_grep "popup: local link up: Ready, the profile's name, the tab ID card" "$OUT/popup-ready.log" '^status=Ready for your AI agent \| dot=dot ok \| shown=main,profile,idle \| profile=poplar \|'
+  assert_grep "popup: local link up: Settings says agents may work" "$OUT/popup-ready.log" 'local=Connected: agents on this computer can use this browser'
+  view door
+  assert_grep "popup: no helper, no cloud: the setup card with the door to Claude.ai" "$OUT/popup-door.log" '^status=Not connected to an AI agent \| dot=dot down \| shown=main,profile,setup-card,cloud-door \|'
+  view pairing
+  assert_grep "popup: a Cloud Bridge code waits: the code on the first screen, no setup card" "$OUT/popup-pairing.log" '^status=Waiting for you to confirm on Cloud Bridge… \| dot=dot \| shown=main,profile,cloud-wait \|.* wait=Your code: WDJB-MJHT\. Check it matches, then click Connect on that page\. \|'
+  view cloudnamed
+  assert_grep "popup: cloud only, named: Ready for cloud AI apps as @login (P113)" "$OUT/popup-cloudnamed.log" '^status=Ready for cloud AI apps as @octocat \| dot=dot ok \| shown=main,profile,idle \|.* cloud=Connected as @octocat: Claude.ai and ChatGPT apps you add can use this browser \[on\]'
+  view cloudanon
+  assert_grep "popup: cloud only, a hub that sends no name: the plain Ready line" "$OUT/popup-cloudanon.log" '^status=Ready for cloud AI apps \| dot=dot ok \|.* cloud=Connected: Claude.ai'
+  assert_ngrep "popup: cloud only, no name: no @ anywhere" "$OUT/popup-cloudanon.log" '@'
+  view both
+  assert_grep "popup: local and cloud, named: one line says both (P113)" "$OUT/popup-both.log" '^status=Ready for your AI agent · cloud AI apps as @octocat \| dot=dot ok \|'
+  view update
+  assert_grep "popup: another version on disk: Update needed and the amber banner" "$OUT/popup-update.log" '^status=Update needed \| dot=dot warn \| shown=main,profile,update,idle \|.* update=Chrome Bridge on your computer and this extension are different versions\. Copy this prompt to your AI agent and it will update it\. \|'
+  # ⚙ opens Settings: the first screen goes, the log setting is asked for.
+  "${CLI[@]}" click "realpopup/popup.html?pp=ready" '#open-settings' --profile "$P1" >/dev/null 2>&1
+  view ready -settings
+  assert_grep "popup: ⚙ opens Settings in place of the first screen" "$OUT/popup-ready-settings.log" '\| shown=settings-view,rate \|.* logs=Local files that help debug problems \|.* sent=bridge-state,diagnostics:about,diagnostics:status$'
+  # The door: Settings, with Cloud AI apps switched on and Connect showing; Back returns.
+  "${CLI[@]}" click "realpopup/popup.html?pp=door" '#cloud-door' --profile "$P1" >/dev/null 2>&1
+  view door -door
+  assert_grep "popup: the door opens Settings with Cloud AI apps on and the Connect form" "$OUT/popup-door-door.log" '\| shown=settings-view,cloud-pair-row \|.* cloud=Let Claude.ai or ChatGPT use this browser \[on\] \|'
+  assert_ngrep "popup: the door itself connects nothing (Connect is the person's click)" "$OUT/popup-door-door.log" 'sent=.*cloud-pair'
+  "${CLI[@]}" click "realpopup/popup.html?pp=door" '#close-settings' --profile "$P1" >/dev/null 2>&1
+  view door -back
+  assert_grep "popup: ‹ Back returns to the setup card" "$OUT/popup-door-back.log" '\| shown=main,profile,setup-card,cloud-door \|'
+  "${CLI[@]}" close "realpopup/popup.html" --all --profile "$P1" >/dev/null 2>&1
+}
+
 s_refs() {
   SECTION=refs
   # Stale-ref identity guard (#22): a ref is its snap-time role+name, not the
@@ -2478,7 +2528,7 @@ cleanup() {
   local m p base rc=0
   for m in static.html counter.html big.html rich.html change.html \
            fixedheader.html slowchange.html net.html alert.html csp.html modal.html \
-           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html handoff.html lines.html framebox.html covered.html; do
+           shotreset.html navlink.html chooser.html framefocus.html iframe.html anim.html text.html textlong.html focus.html lazy.html handoff.html lines.html framebox.html covered.html realpopup/popup.html; do
     for base in "stress/fixtures" "9334/fixtures"; do
       for p in "$P1" "$P2"; do
         [ -z "$p" ] && continue
@@ -2503,7 +2553,7 @@ cleanup() {
 # The steps that need a tab in front are last (perf, trusted), so in CI and
 # with STRESS_ACTIVATE=1 the window is taken once. doctor stays late: the
 # first commands after its extension reload can fail on a cold worker.
-ALL="profiles churn interact dialog pixel boxes waits net focus marks misc edges ids refs type issues safety perf trusted doctor cleanup"
+ALL="profiles churn interact dialog pixel boxes waits net focus marks misc edges ids popup refs type issues safety perf trusted doctor cleanup"
 SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
@@ -2631,7 +2681,7 @@ for sec in $SECTIONS; do
   case $sec in
     profiles) s_profiles ;; churn) s_churn ;; interact) s_interact ;; dialog) s_dialog ;;
     pixel) s_pixel ;; boxes) s_boxes ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
-    edges) s_edges ;; ids) s_ids ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
+    edges) s_edges ;; ids) s_ids ;; popup) s_popup ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
     *) echo "unknown section: $sec" ;;
   esac
 done

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 const PORT = 9334;
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png' };
+const EXTENSION = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'extension');
+const MIME ={ '.html': 'text/html', '.js': 'text/javascript', '.png': 'image/png' };
 // run.sh reuses a server already on :9334 — one started before an edit here
 // serves stale routes and new checks fail as 404s that read like a product
 // regression. It compares this hash with the file on disk and restarts. The
@@ -70,6 +71,24 @@ const server = http.createServer((req, res) => {
   // Strip the query — the suite's ?x=… tab disambiguators are URL decoration,
   // not path (file:// ignores them; without this every ?x= URL 404'd in CI).
   const rel = (req.url.split('?')[0].replace(/^\/+/, '') || 'static.html').replace(/^fixtures\//, '');
+  // P53: the real toolbar popup (extension/popup.html and popup.js, read on
+  // each request) with fixtures/popupstub.js in front of popup.js as its
+  // `chrome`. Under /fixtures/ so the suite's sweep and cleanup see its tabs.
+  if (rel.startsWith('realpopup/')) {
+    const name = rel.slice('realpopup/'.length);
+    if (name === 'popup.html') {
+      const html = fs.readFileSync(path.join(EXTENSION, 'popup.html'), 'utf8');
+      const tag = '<script src="popup.js"></script>';
+      // A popup.html that loads its script another way must fail the section by name, not draw an empty page.
+      if (!html.includes(tag)) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end('extension/popup.html no longer has ' + tag + ': update test/stress/server.mjs'); }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end(html.replace(tag, '<script src="stub.js"></script>\n' + tag));
+    }
+    const from = name === 'stub.js' ? path.join(FIXTURES, 'popupstub.js') : ['popup.js', 'setup-prompt.txt'].includes(name) ? path.join(EXTENSION, name) : null;
+    if (!from) { res.writeHead(404); return res.end('nope'); }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(from)] || 'text/plain' });
+    return fs.createReadStream(from).pipe(res);
+  }
   const file = path.join(FIXTURES, rel);
   if (!file.startsWith(FIXTURES) || !fs.existsSync(file)) { res.writeHead(404, cors); return res.end('nope'); }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'text/plain' });
