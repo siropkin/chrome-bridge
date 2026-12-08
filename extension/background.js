@@ -759,6 +759,13 @@ const cloudReady = chrome.storage.local
   .get('cloud')
   .then(({ cloud }) => {
     if (cloud && typeof cloud === 'object') cloudCfg = { ...cloudCfg, ...cloud };
+    // A pairing stored by 1.36.64 or older holds the hub's expiresIn as it
+    // came (hubSeconds holds a new one): a huge one kept the code on the
+    // toolbar until the person cancelled (P110). Held to an hour from now, as
+    // a new one is, and saved, so a worker that starts again does not move it
+    // on; one that is no number has run out.
+    const p = cloudCfg.pairing;
+    if (p && typeof p === 'object' && !(p.expires <= Date.now() + 3600_000)) saveCloud({ pairing: { ...p, expires: Number.isFinite(p.expires) ? Date.now() + 3600_000 : 0 } });
     actionBadge(); // a pairing that outlived the worker keeps its badge; none clears a stale one
   })
   .catch(() => {});

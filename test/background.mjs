@@ -4670,6 +4670,25 @@ test('cloud: a pairing\'s two numbers from the hub are held to a range: 1 to 60 
   }
 });
 
+test('cloud: a pairing stored by 1.36.64 or older with a huge or broken expiry is held to an hour when the worker reads it, and saved so (P110: it stayed on the toolbar until cancelled)', async () => {
+  const stored = (expires) => ({ hub: 'http://localhost:8787', token: '', enabled: false, notice: '', pairing: { code: 'ABCD-2345', pollToken: 'pt', verificationUri: 'http://localhost:8787/pair?code=ABCD-2345', interval: 3, expires } });
+  const t0 = Date.now();
+  const huge = linksHarness({ cloud: stored(1e15) });
+  await huge.flush();
+  const held = huge.storage.cloud.pairing.expires;
+  assert.ok(held >= t0 + 3600_000 && held <= Date.now() + 3600_000, `an hour from now (got ${(held - t0) / 1000} s)`);
+  assert.equal(vm.runInContext('cloudCfg.pairing.expires', huge.context), held, 'the worker uses what it saved');
+  // One that is no number has run out: the poll ends it (the worker's start polls a pairing it finds).
+  const broken = linksHarness({ cloud: stored('never') });
+  await broken.flush();
+  await broken.context.cloudPollPairing();
+  assert.deepEqual([broken.storage.cloud.pairing, broken.storage.cloud.notice], [null, 'The pairing code expired. Start again.']);
+  // A pairing inside the hour is left as it was.
+  const fine = linksHarness({ cloud: stored(t0 + 300_000) });
+  await fine.flush();
+  assert.equal(fine.storage.cloud.pairing.expires, t0 + 300_000);
+});
+
 test('cloud: pairing keeps polling through a busy hub (429 slow_down: 5s slower) or a failing one (5xx) — either used to end it', async () => {
   const polls = [];
   const replies = [
