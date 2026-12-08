@@ -99,7 +99,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
   await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms, --load\)$/);
   await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har, --reload\)$/);
-  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)';
+  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
@@ -296,7 +296,7 @@ test('shot: parses flags into the wire msg, keeps <out> and the effective --max 
 // P56: numbered red boxes. --box once per element, --label names the box
 // before it, one --title; each wrong spelling is refused with the form.
 test('shot --box: each element with its optional label, one title; every wrong form is refused with the right one', async () => {
-  const FORM = '--box <css|@ref> [--label text], once per element, then one --title text';
+  const FORM = '--box <css|@ref|text=words|x,y,w,h> [--label text], once per element, then one --title text';
   const boxed = async (line) => (await parse(line)).msg;
   assert.equal(json(await boxed('shot m o.png --box @e7')), json({ type: 'shot', urlMatch: 'm', boxes: [{ target: '@e7' }] }));
   assert.equal(
@@ -310,13 +310,20 @@ test('shot --box: each element with its optional label, one title; every wrong f
   await assert.rejects(() => parse('shot m o.png --title Checkout'), { message: `--title heads the legend of a boxed shot, and this one has no --box — the form is: ${FORM}` });
   await assert.rejects(() => parse('shot m o.png --box @e1 --title a --title b'), { message: `one --title a shot — the form is: ${FORM}` });
   await assert.rejects(() => parse('shot m o.png --box @e1 --diff'), { message: '--box is exclusive with --diff (--diff compares two captures; take the boxed shot without it)' });
-  await assert.rejects(() => parse('shot m o.png --box'), /^Error: flag --box needs a value \(flags: .*--box <css\|@ref>, --label text, --title text\)$/);
+  await assert.rejects(() => parse('shot m o.png --box'), /^Error: flag --box needs a value \(flags: .*--box <css\|@ref\|text=words\|x,y,w,h>, --label text, --title text\)$/);
   await assert.rejects(() => parse('shot m o.png --box @e1 --label --full'), /^Error: flag --label needs a value/);
-  await assert.rejects(() => parse('shot m o.png --highlight @e1'), /^Error: unknown flag --highlight \(flags: .*--box <css\|@ref>/, 'a guess at another name is told the flags');
+  await assert.rejects(() => parse('shot m o.png --highlight @e1'), /^Error: unknown flag --highlight \(flags: .*--box <css\|@ref\|text=words\|x,y,w,h>/, 'a guess at another name is told the flags');
   // a label or a title is free text; only a flag's own name there is a missing value, and empty is none
   assert.equal(json(await boxed('shot m o.png --box @e1 --label "--force is new" --title --help')), json({ type: 'shot', urlMatch: 'm', boxes: [{ target: '@e1', label: '--force is new' }], title: '--help' }));
   for (const line of ['shot m o.png --box @e1 --label ""', 'shot m o.png --box @e1 --title " "', 'shot m o.png --box ""', 'shot m o.png --box @e1 --title --box', 'shot m o.png --box --label'])
     await assert.rejects(() => parse(line), /^Error: flag --(box|label|title) needs a value \(flags: /, line);
+  // P111: an element known only by its text, and a rectangle the caller worked out, ride as targets like any other
+  assert.equal(json((await boxed('shot m o.png --box "text=Saved today" --label "The note" --box 100,80,140,40 --box " 0, -5.5, 1, 1 "')).boxes), json([{ target: 'text=Saved today', label: 'The note' }, { target: '100,80,140,40' }, { target: ' 0, -5.5, 1, 1 ' }]));
+  await assert.rejects(() => parse('shot m o.png --box text='), { message: '--box text= needs the words: --box "text=Saved" (part of the text as the page shows it)' });
+  for (const bad of ['100,80,140', '100,80,140,40,5', '100,80,0,40', '100,80,140,0.5', '100,,140,40', '12', '1.2.3,4,5,6'])
+    await assert.rejects(() => parse(`shot m o.png --box ${bad}`), { message: `--box ${bad} is no rectangle: a rectangle is 4 numbers, x,y,w,h in CSS px of the window as measure prints them, w and h at least 1` }, bad);
+  assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', boxes: [{ target: 'text=Saved today' }, { target: '1,2,3,4' }] }), 'shot m shot-replay.png --box "text=Saved today" --box 1,2,3,4');
+  assert.deepEqual(json(C.toolArgv('chrome_shot', { tab: 'm', boxes: [{ target: 'text=Saved' }, { target: '1,2,3,4', label: 'here' }] })), json(['shot', 'm', 'shot.png', '--box', 'text=Saved', '--box', '1,2,3,4', '--label', 'here']));
   // two forms a model tries for several elements
   await assert.rejects(() => parse('shot m o.png --box @e1 @e2'), { message: `@e2 comes after a --box that has its element — one --box per element: ${FORM}` });
   await assert.rejects(() => parse('shot m o.png --box @e1,@e2'), { message: `--box takes one element, and @e1,@e2 names several — one --box per element: ${FORM}` });
@@ -337,7 +344,7 @@ test('chrome_shot: boxes and title become --box, --label and --title; a box with
   assert.equal(argv({ tab: 'gh', max: 0, boxes: [{ target: '@e7', label: 'New button' }, { target: '#total' }], title: 'Checkout' }), json(['shot', 'gh', 'shot.png', '--max', '0', '--box', '@e7', '--label', 'New button', '--box', '#total', '--title', 'Checkout']));
   assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '.row', label: 'First row' }] }))).msg), json({ type: 'shot', urlMatch: 'gh', boxes: [{ target: '.row', label: 'First row' }] }));
   assert.equal(argv({ tab: 'gh', boxes: [] }), json(['shot', 'gh', 'shot.png']));
-  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1' }, { label: 'x' }] }), { message: "chrome_shot's boxes[1] needs target: an @eN ref from chrome_snap, or a CSS selector" });
+  assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1' }, { label: 'x' }] }), { message: "chrome_shot's boxes[1] needs target: an @eN ref from chrome_snap, a CSS selector, text=<words on the page>, or x,y,w,h" });
   assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: '@e1' }), /chrome_shot's boxes must be/);
   assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', text: 'New' }] }), { message: 'chrome_shot\'s boxes[0] has no "text" field; its fields are: target, label' });
   assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', label: 5 }] }), { message: "chrome_shot's boxes[0].label must be a string" });

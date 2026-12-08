@@ -5491,26 +5491,55 @@ async function canvasB64(oc, format, quality) {
 // A shot error that is the caller's to fix: cmdShot's catch must not read it
 // as "the CDP capture failed" and fall back to a picture without boxes.
 const shotErr = (text) => Object.assign(new Error(text), { noFallback: true });
+// --box x,y,w,h: numbers and commas only, which no selector is.
+const BOX_RECT = /^[-\d.,\s]+$/;
 // Where each box's element is, in CSS px of the top window's viewport, and
 // that viewport's size: the first match of a selector that shows (how many
 // matched, and whether a hidden one came before it), the node behind an @ref.
 // Shows = has a size and is not display:none or visibility:hidden. An element
 // that is covered, clipped by a scrolling parent or fully transparent still
 // counts: the box is then drawn around where it is.
+// Two more targets (P111), for what has no selector and no ref. text=words:
+// the smallest elements whose text holds the words as a person reads them
+// (capitals and the run of white space do not count, and the words may run
+// through inline tags: "Saved <b>today</b>") — snap lists no static text, so
+// the owner's notes marked such an element by hand first. x,y,w,h: a
+// rectangle the caller worked out, in CSS px of the viewport like the rest.
+// ponytail: a text match boxes its element, not the words' own run; a Range
+// over the text nodes is the tighter box if one is asked for.
 const boxRectsSrc = (targets) => `JSON.stringify((() => {
   ${DEEPQ}
   ${FRAME_SRC}
   const targets = ${JSON.stringify(targets)};
   const shows = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && (!el.checkVisibility || el.checkVisibility({ checkVisibilityCSS: true })); };
+  const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
+  // The words as the page shows them: innerText, which leaves out a script's
+  // source and what is hidden inside, and puts a space where a line breaks.
+  // textContent with no white space at all is asked first: it is cheap and
+  // holds whatever innerText can, which costs a look at the layout.
+  const byText = (words) => {
+    const low = words.toLowerCase(), tight = low.replace(/ /g, ''), seen = new Map();
+    const has = (el) => {
+      if (!seen.has(el)) seen.set(el, !/^(HEAD|TITLE|SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(el.tagName) && String(el.textContent).replace(/\\s+/g, '').toLowerCase().includes(tight) && norm(el.innerText ?? el.textContent).toLowerCase().includes(low));
+      return seen.get(el);
+    };
+    return deepAll('*', document).filter((el) => !(el.getRootNode().host || el).closest('#bridge-banner') && has(el) && ![...el.children].some(has));
+  };
   return { w: innerWidth, h: innerHeight, rects: targets.map((sel) => {
-    const all = sel.startsWith('@') ? [mustQuery(sel)] : deepAll(sel, document);
-    if (!all.length) throw new Error(queryErr(sel));
+    const box = /^[-\\d.,\\s]+$/.test(sel) ? sel.split(',').map(Number) : null;
+    if (box) return { x: box[0], y: box[1], w: box[2], h: box[3], shows: true, n: 1, past: 0, name: 'a rectangle ' + box[2] + '×' + box[3] };
+    const words = sel.startsWith('text=') ? norm(sel.slice(5)) : null;
+    const all = words != null ? byText(words) : sel.startsWith('@') ? [mustQuery(sel)] : deepAll(sel, document);
+    if (!all.length) throw new Error(words != null ? 'no text ' + JSON.stringify(words) + ' on the page — give part of the text as the page shows it (snap <match> --text reads it; capitals do not count)' : queryErr(sel));
     const el = all.find(shows) || all[0];
     const r = el.getBoundingClientRect();
     const [x, y] = toTop(el, r.left, r.top);
     const role = roleOf(el);
     const name = nameOf(el, role);
-    return { x, y, w: r.width, h: r.height, shows: shows(el), n: all.length, past: all.indexOf(el), name: (role || '<' + el.tagName.toLowerCase() + '>') + (name ? ' ' + JSON.stringify(name) : '') };
+    // said: the words as this element spells them, for a scroll --until (it reads capitals as they are)
+    const shown = words != null ? norm(el.innerText ?? el.textContent) : '';
+    const said = words != null ? shown.substr(shown.toLowerCase().indexOf(words.toLowerCase()), words.length) : undefined;
+    return { x, y, w: r.width, h: r.height, shows: shows(el), n: all.length, past: all.indexOf(el), said, name: (role || '<' + el.tagName.toLowerCase() + '>') + (name ? ' ' + JSON.stringify(name) : '') };
   }) };
 })())`;
 // → { rects, view }: view is the viewport, { w, h } in CSS px, scrollbars included.
@@ -5542,7 +5571,7 @@ function fitText(c, text, room) {
 async function drawBoxes(b64, msg, rects, area, how, capped) {
   for (const r of rects) {
     if (r.x >= area.x + area.w || r.x + r.w <= area.x || r.y >= area.y + area.h || r.y + r.h <= area.y)
-      throw shotErr(`--box ${r.target} (${r.name}) is outside the capture — ${how(r)}`);
+      throw shotErr(`--box ${r.target} (${r.name}) is outside the capture — ${BOX_RECT.test(r.target) ? 'its numbers are CSS px from the top-left corner of what is on screen now, as measure prints them: measure again, then give the rectangle' : how(r)}`);
   }
   const format = msg.format === 'jpeg' ? 'jpeg' : 'png';
   const title = msg.title;
@@ -8822,6 +8851,9 @@ async function shotPdf(tab, msg) {
   return 'data:application/pdf;base64,' + bannered;
 }
 
+// What scroll takes to bring a boxed element into view: its own target, or
+// for text=words the scroll that goes on until the words show.
+const scrollTo = (r) => (r.target.startsWith('text=') ? 'down --until ' + JSON.stringify(r.said || r.target.slice(5)) : r.target);
 async function cmdShot(tab, msg) {
   if (msg.format === 'pdf') return shotPdf(tab, msg);
   const format = msg.format === 'jpeg' ? 'jpeg' : 'png';
@@ -8884,7 +8916,7 @@ async function cmdShot(tab, msg) {
           // parked off the left edge), and --crop would not reach it either.
           how = (r) => r.y - area.y >= 16384
             ? 'it is past the 16384 px of height a --full shot holds: take that part with --crop'
-            : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> ${r.target}) and take the shot without --full`;
+            : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> ${scrollTo(r)}) and take the shot without --full`;
         } else if (msg.crop) {
           // --crop x,y are viewport-relative (measure output); clip is page-absolute.
           // Same whole-px rounding as captureViewport — fractional viewport
@@ -8959,7 +8991,7 @@ async function cmdShot(tab, msg) {
           if (boxed) {
             // The picture is the whole viewport, scrollbars included: innerWidth wide.
             const { rects, view } = await boxRects(tab.id, msg.boxes);
-            return await drawBoxes(cap.b64, msg, rects, { x: 0, y: 0, w: view.w, h: view.h }, (r) => `it is not on screen: scroll it into view first (scroll <match> ${r.target}), or take the whole page with --full`, capped(cap.s));
+            return await drawBoxes(cap.b64, msg, rects, { x: 0, y: 0, w: view.w, h: view.h }, (r) => `it is not on screen: scroll it into view first (scroll <match> ${scrollTo(r)}), or take the whole page with --full`, capped(cap.s));
           }
           return `data:image/${cap.format};base64,${cap.b64}`;
         }

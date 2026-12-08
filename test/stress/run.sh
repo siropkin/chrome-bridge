@@ -879,6 +879,22 @@ s_boxes() {
   "${CLI[@]}" shot "$U" "$OUT/box-copy.png" --max 0 --box .copy --profile "$P1" >"$L" 2>&1
   assert_grep "a hidden first match is passed over, and the answer says so" "$L" '^boxed: 1 <div> "Shown copy" \(the first of 2 matches that shows\)$'
   pxok "the box is on the match that shows" "$OUT/box-copy.png" "$W" red@394,312 red@526,312 clear@460,312
+  # P111: an element known only by its text, and a rectangle. "Row two" is the
+  # second .row (100,340 160x24); "copy" is in a hidden div first and in the
+  # one that shows; "saved a moment ago" runs through a <b> and a line break
+  # (#split, 600,300 200x24); the rectangle is where the first row is.
+  "${CLI[@]}" shot "$U" "$OUT/box-text.png" --max 0 --box "text=Row two" --box "text=COPY" --box "text=saved a moment ago" --box 100,300,160,24 --profile "$P1" >"$L" 2>&1
+  assert_grep "boxes by text and by a rectangle: the answer names each" "$L" '^boxed: 1 <div> "Row two" · 2 <div> "Shown copy" \(the first of 2 matches that shows\) · 3 <p> "Saved a moment ago" · 4 a rectangle 160×24$'
+  pxok "a box by text is on the element that holds the words, one by numbers where they say, and no other row is boxed" "$OUT/box-text.png" "$W" red@94,352 red@266,352 red@394,312 red@594,312 red@806,312 red@94,312 red@266,312 clear@180,352 clear@94,392
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box "text=No such words" --profile "$P1" >"$L" 2>&1 && bad "a text that is not on the page must fail" || true
+  assert_grep "a text that is not on the page is refused, with where to read the page's text" "$L" '^ERROR: --box: no text "No such words" on the page — give part of the text as the page shows it \(snap <match> --text reads it; capitals do not count\)$'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box "text=window.nodes" --profile "$P1" >"$L" 2>&1 && bad "a script's source is not text on the page" || true
+  assert_grep "words that are only in a script's source are not on the page" "$L" '^ERROR: --box: no text "window.nodes" on the page'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box "text=far BELOW" --profile "$P1" >"$L" 2>&1 && bad "a text off screen must fail" || true
+  assert_grep "a text off screen names the scroll that finds it, in the page's own capitals" "$L" '^ERROR: --box text=far BELOW \(<p> "Far below"\) is outside the capture — it is not on screen: scroll it into view first \(scroll <match> down --until "Far below"\), or take the whole page with --full$'
+  "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box 100,5000,160,24 --profile "$P1" >"$L" 2>&1 && bad "a rectangle off screen must fail" || true
+  assert_grep "a rectangle off screen says what its numbers count from" "$L" '^ERROR: --box 100,5000,160,24 \(a rectangle 160×24\) is outside the capture — its numbers are CSS px from the top-left corner'
+  [ ! -e "$OUT/box-no.png" ] && ok "a refused shot by text or rectangle saves no picture" || bad "a refused shot by text or rectangle left a picture"
   # a scrolled page: a plain shot counts from the screen's corner, --full from the page's
   "${CLI[@]}" scroll "$U" '#far' --profile "$P1" >/dev/null 2>&1
   y=$(bget 'Math.round(document.querySelector("#far").getBoundingClientRect().top) + 15')

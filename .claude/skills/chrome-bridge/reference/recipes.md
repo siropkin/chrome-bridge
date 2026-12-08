@@ -233,7 +233,7 @@ Eyeballing two full screenshots misses alignment and containment ("tiles are cen
 A picture a reviewer reads in five seconds: full resolution, with what changed boxed and named. One command, no second program (verified 2026-12-02, Chrome 158 on macOS and Chromium under xvfb on Linux).
 
 0. Get the page ready first: [Before a screenshot people will see](#before-a-screenshot-people-will-see).
-1. `snap <match>` for the refs of what changed (a CSS selector you know works too).
+1. `snap <match>` for the refs of what changed (a CSS selector you know works too). A static text is not in the tree and has no ref: box it by its words, `--box "text=Saved today"` (part of the text as `snap <match> --text` shows it). A place with no element of its own (a region of a chart, a gap) is a rectangle: `--box x,y,w,h` in CSS px, as `measure` prints them.
 2. `shot <match> pr.png --max 0 --title "Checkout: what changed" --box @e7 --label "New Save button" --box "#total" --label "The sum updates as you type"`
    - `--max 0` is full resolution; on a 1x display wrap it in `emulate <match> <w> <h> dsf=2` and `unemulate` (SKILL.md → Screenshots).
    - Each `--box` is a red outline 6 px outside the element with its number on the top-left corner, numbered in the order given. An element smaller than 16 px is boxed as 16 px, so an icon stays visible. `--label` names the box before it in a legend under the picture and `--title` heads the legend; with neither, there is no legend and the picture keeps its size.

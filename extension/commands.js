@@ -121,7 +121,7 @@
     entry('ask', 'Observe', B, 'ask <match> <question>', RO),
     entry('wait', 'Hand-off', B, 'wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]', { pageCode: '--js' }),
     entry('eval', 'Page code', B, 'eval <match> <js|-> [--out file]', { destructive: true, pageCode: '<js|->', diskBound: '--out' }),
-    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
+    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
     entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]', { diskBound: '--har' }), // not readOnly: --reload reloads the page, as perf --load does (the owner's decision there, 2026-12-05)
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
     entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]'), // not readOnly: --load reloads the page (the owner's decision, 2026-12-05)
@@ -832,13 +832,13 @@
 
       case 'shot': {
         const [match, shotOut, ...rest] = args;
-        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]');
+        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]');
         fileName(shotOut, 'shot <match> <out> [flags]');
         const msg = { type: 'shot', urlMatch: match };
-        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)';
+        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
         // --box <css|@ref> [--label text], repeated: numbered red boxes drawn on
         // the saved picture, in the order given; --label names the box before it.
-        const BOX_FORM = '--box <css|@ref> [--label text], once per element, then one --title text';
+        const BOX_FORM = '--box <css|@ref|text=words|x,y,w,h> [--label text], once per element, then one --title text';
         const SHOT_FLAG_NAMES = ['--max', '--scale', '--format', '--quality', '--crop', '--full', '--diff', '--box', '--label', '--title'];
         for (let i = 0; i < rest.length; i++) {
           const k = rest[i];
@@ -853,6 +853,12 @@
           if (v === undefined || (text ? SHOT_FLAG_NAMES.includes(v) : v.startsWith('--')) || ((text || k === '--box') && !v.trim())) fail(`flag ${k} needs a value${SHOT_FLAGS}`);
           if (k === '--box') {
             if (/^@e\d+\s*,/.test(v)) fail(`--box takes one element, and ${v} names several — one --box per element: ${BOX_FORM}`);
+            // P111: text=words boxes an element known only by its text (snap does
+            // not list a static text), and x,y,w,h a rectangle the caller worked out.
+            if (/^text=\s*$/.test(v)) fail('--box text= needs the words: --box "text=Saved" (part of the text as the page shows it)');
+            const nums = /^[-\d.,\s]+$/.test(v) ? v.split(',') : null;
+            if (nums && !(nums.length === 4 && nums.every((n) => n.trim() && Number.isFinite(Number(n))) && nums[2] >= 1 && nums[3] >= 1))
+              fail(`--box ${v} is no rectangle: a rectangle is 4 numbers, x,y,w,h in CSS px of the window as measure prints them, w and h at least 1`);
             (msg.boxes ||= []).push({ target: v });
             continue;
           }
@@ -1221,7 +1227,7 @@
     if (a.boxes === undefined || a.boxes === null) return [];
     if (!Array.isArray(a.boxes)) fail('chrome_shot\'s boxes must be a list: [{ "target": "@e7", "label": "Save" }]');
     return a.boxes.flatMap((b, i) => {
-      if (!b || typeof b !== 'object' || typeof b.target !== 'string' || !b.target.trim()) fail(`chrome_shot's boxes[${i}] needs target: an @eN ref from chrome_snap, or a CSS selector`);
+      if (!b || typeof b !== 'object' || typeof b.target !== 'string' || !b.target.trim()) fail(`chrome_shot's boxes[${i}] needs target: an @eN ref from chrome_snap, a CSS selector, text=<words on the page>, or x,y,w,h`);
       const extra = Object.keys(b).find((key) => key !== 'target' && key !== 'label');
       if (extra) fail(`chrome_shot's boxes[${i}] has no "${extra}" field; its fields are: target, label`);
       if (b.label !== undefined && b.label !== null && typeof b.label !== 'string') fail(`chrome_shot's boxes[${i}].label must be a string`);
@@ -1261,7 +1267,7 @@
     {
       name: 'chrome_shot', command: 'shot', title: 'Screenshot a tab', annotations: READ,
       description: 'Screenshot a tab; the image comes back in the result. Use only when pixels matter (layout, charts, images): chrome_snap reads text and controls far cheaper. Works on background tabs. boxes draws numbered red boxes around elements, for a picture that points at things (a pull request, docs): with max 0.',
-      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure); captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a numbered red box around, numbered in this order. The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match).' }, label: { type: 'string', description: 'Optional: what the legend under the picture says next to this number.' } }, required: ['target'] } }, title: { type: 'string', description: 'Optional, with boxes: a heading for the legend under the picture.' } }, ['tab']),
+      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure); captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a numbered red box around, numbered in this order. The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match). For an element known only by its text: text=<part of the text the page shows>. For a rectangle you worked out: x,y,w,h in CSS px, as chrome_measure gives them.' }, label: { type: 'string', description: 'Optional: what the legend under the picture says next to this number.' } }, required: ['target'] } }, title: { type: 'string', description: 'Optional, with boxes: a heading for the legend under the picture.' } }, ['tab']),
       argv: (a) => ['shot', str(a, 'tab', 'chrome_shot'), 'shot.png', ...num(a, 'max'), ...(opt(a, 'format') ? ['--format', a.format] : []), ...(opt(a, 'crop') ? ['--crop', a.crop] : []), ...flag(a.full, '--full'), ...boxArgs(a), ...(opt(a, 'title') ? ['--title', a.title] : [])],
     },
     {

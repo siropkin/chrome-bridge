@@ -14,6 +14,7 @@
   #far { left: 100px; top: 2600px; width: 200px; height: 30px; margin: 0; }
   .copy { left: 400px; top: 300px; width: 120px; height: 24px; }
   #ghost { left: 400px; top: 380px; width: 120px; height: 24px; visibility: hidden; }
+  #split { left: 600px; top: 300px; width: 200px; height: 24px; margin: 0; }
   #fine { left: 600px; top: 200px; width: 100px; height: 20px; background: repeating-linear-gradient(90deg, #000 0 0.25px, #fff 0.25px 0.5px); }
 </style>
 </head>
@@ -34,6 +35,10 @@
   <div class="copy at" style="display: none">Hidden copy</div>
   <div class="copy at">Shown copy</div>
   <div id="ghost" class="at">Ghost</div>
+  <!-- P111: words that run through an inline tag, with a line break in the
+       source: no single text node holds them -->
+  <p id="split" class="at">Saved
+    <b>a moment</b> ago</p>
   <!-- P64: stripes a quarter of a CSS px wide, finer than any screen draws.
        Only a capture drawn bigger than the screen (--crop with --scale) holds
        them as stripes; an enlarged copy of a native capture can't. -->

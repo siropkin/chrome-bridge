@@ -521,7 +521,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     anything else as JSON) and prints only "saved …";
                                     top-level const/let are scoped to each call — re-running
                                     the same snippet never collides (set globals via window.x)
-  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]
+  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]
                                     <out> ending .pdf: the page printed as Chrome's Save as
                                     PDF, as it is now in the tab (the whole page: --full is
                                     not needed; text and links kept; no picture flags; the
@@ -549,6 +549,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                       shot <match> pr.png --max 0 --title "Checkout"
                                         --box @e7 --label "New button"
                                         --box "#total" --label "Updated sum"
+                                    An element known only by its text (snap lists no static
+                                    text): --box "text=Saved" boxes the smallest element whose
+                                    text holds those words (capitals do not count). A
+                                    rectangle you worked out: --box x,y,w,h, CSS px of the
+                                    window as measure prints them.
                                     The page is not touched (the boxes are drawn on the
                                     saved picture); an element outside the capture is an
                                     error that names it; not with --diff

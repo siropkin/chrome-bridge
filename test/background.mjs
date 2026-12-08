@@ -4206,7 +4206,7 @@ test('cloud: shot needs no file name, and its typed tool returns the image', asy
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
   // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
   const dash = await call('chrome', { command: 'shot github -x' });
-  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)']);
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {
@@ -5532,6 +5532,8 @@ test('shot --box says when the default cap made the picture small, refuses a box
   }
   assert.deepEqual(calls, [], 'refused before anything is decoded or drawn');
   await context.drawBoxes('PNG', {}, [SAVE], { x: 239, y: 119, w: 500, h: 500 }, () => ''); // one px inside: drawn, cut by the edge
+  // P111: a rectangle has nothing to scroll to: its own sentence, whatever the capture's is.
+  await assert.rejects(context.drawBoxes('PNG', {}, [{ ...SAVE, target: '5000,80,140,40', name: 'a rectangle 140×40', x: 5000 }], { x: 0, y: 0, w: 400, h: 200 }, (r) => `go to ${r.target}`), (e) => e.noFallback === true && e.message === '--box 5000,80,140,40 (a rectangle 140×40) is outside the capture — its numbers are CSS px from the top-left corner of what is on screen now, as measure prints them: measure again, then give the rectangle');
   const tall = boxDrawer({ width: 100, height: 32760 });
   await assert.rejects(tall.context.drawBoxes('PNG', {}, [{ ...SAVE, label: 'x' }], { x: 0, y: 0, w: 500, h: 163800 }, () => ''), (e) => e.noFallback === true && /^this picture is 32760 px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop$/.test(e.message));
 });
@@ -5572,6 +5574,12 @@ test('shot --box: an element that is not there, or has no size, is the caller\'s
   shot.drawBoxes = async (b64, msg, rects, area, how, capped) => json({ y: rects[0].y, area, capped, how: how(rects[0]) });
   assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: '#save' }] }), json({ y: 60, area: { x: 0, y: 0, w: 1280, h: 800 }, capped: true, how: 'it is not on screen: scroll it into view first (scroll <match> #save), or take the whole page with --full' }));
   assert.deepEqual(order, ['measure', 'capture', 'measure']);
+  // P111: a text has no selector to scroll to: the step is the scroll that looks for the words.
+  shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=Saved "today"' });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=Saved "today"' }] }), 'it is not on screen: scroll it into view first (scroll <match> down --until "Saved \\"today\\""), or take the whole page with --full');
+  // … in the element's own capitals (said), since scroll --until reads them as they are
+  shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=far below', said: 'Far below' });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=far below' }] }), 'it is not on screen: scroll it into view first (scroll <match> down --until "Far below"), or take the whole page with --full');
   // --full: "past the cap" only for an element that is; otherwise the page's own scroll area does not hold it
   Object.assign(shot, { settleFrames: async () => {}, dprOf: () => 1, captureScreenshot: async () => ({ data: 'PNG' }) });
   shot.chrome.debugger = { sendCommand: async () => ({ cssContentSize: { width: 1280, height: 20000 }, cssVisualViewport: { clientWidth: 1265, clientHeight: 800, pageX: 0, pageY: 300 } }) };
