@@ -82,7 +82,7 @@ export const SEE_HOLDER = (port) =>
 export class LocalAuthError extends Error {
   constructor(code, message) {
     super(message);
-    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable' | 'blocked' (this program could not make the connection: nothing is known about the port) | 'badport' | 'badhost' (bridgeFetch was given a base that is not http://127.0.0.1:<port>, or a path with no "/" in front: nothing was dialed)
+    this.code = code; // 'unverified' | 'silent' (no answer in time, or no answer a bridge gives: it hung up, it speaks no HTTP) | 'unsafe' | 'unreadable' | 'blocked' (this program could not make the connection: nothing is known about the port) | 'badport' | 'proxy' (this Node would send it through a proxy: nothing was sent) | 'badhost' (bridgeFetch was given a base that is not http://127.0.0.1:<port>, or a path with no "/" in front: nothing was dialed)
   }
 }
 
@@ -216,6 +216,8 @@ const onUncaught = (e) => {
   }
 };
 export async function portFetch(url, init) {
+  const proxied = viaProxy(Number(/^http:\/\/127\.0\.0\.1:(\d+)/.exec(url)?.[1]));
+  if (proxied) throw proxied;
   let reject;
   const reset = new Promise((_, r) => (reject = r));
   if (!readsInFlight.size) process.on('uncaughtException', onUncaught);
@@ -226,6 +228,29 @@ export async function portFetch(url, init) {
     readsInFlight.delete(reject);
     if (!readsInFlight.size) process.off('uncaughtException', onUncaught);
   }
+}
+
+// NODE_USE_ENV_PROXY=1 or --use-env-proxy (Node 22.21 and 24) makes fetch send
+// every request to the proxy in HTTP_PROXY, one for 127.0.0.1 too unless
+// NO_PROXY names it (measured): every command then said "holds the port and
+// does not answer … quit it" of a healthy server, and the server's read of
+// its own port went there as it started (P110). Refused before anything is
+// sent, so every read of the port takes it. Whether the switch is on is
+// Node's call (its fetch then goes through an EnvHttpProxyAgent; 18 and 20
+// have none). NO_PROXY counts only in the spellings Node 22 and 24 both take
+// (measured: they read `a,*` and `1` differently): `*`, 127.0.0.1, or a
+// `.` or `*.` ending of it, each with no port or this one. Any other is
+// refused, and the step works on both.
+export function viaProxy(port, env = process.env) {
+  const proxy = env.http_proxy !== undefined ? 'http_proxy' : 'HTTP_PROXY';
+  const skip = env.no_proxy !== undefined ? 'no_proxy' : 'NO_PROXY';
+  const list = env[skip] ?? '';
+  if (globalThis[Symbol.for('undici.globalDispatcher.1')]?.constructor?.name !== 'EnvHttpProxyAgent' || !env[proxy] || list === '*') return null;
+  const named = list.split(/[,\s]/).some((entry) => {
+    const [, host, at] = /^(.+?)(?::(\d+))?$/.exec(entry.toLowerCase()) ?? [];
+    return !!host && (!at || Number(at) === port) && (host === '127.0.0.1' || (/^\*?\../.test(host) && '127.0.0.1'.endsWith(host.replace(/^\*/, ''))));
+  });
+  return named ? null : new LocalAuthError('proxy', `this Node sends its requests through the proxy in ${proxy} (NODE_USE_ENV_PROXY=1 or --use-env-proxy), and ${skip} does not name 127.0.0.1, so nothing was sent to 127.0.0.1:${port}. Next: add 127.0.0.1 to ${skip} (${skip}=127.0.0.1, or ,127.0.0.1 at the end of its list), then run the command again`);
 }
 
 // Client side: fetch(base + path, init), signed — and only after the server
@@ -366,6 +391,7 @@ export async function bridgeFetch(base, path, init = {}, dir = stateDir()) {
       });
       break;
     } catch (e) {
+      if (e instanceof LocalAuthError) throw e; // viaProxy: nothing was sent
       clearTimeout(timer); // the look below has its own limit
       if (badPort(e, port)) throw badPort(e, port, !(await connectError('127.0.0.1', port))); // fetch dialed nothing: the look only says whether a program listens there
       if (!limit?.signal.aborted && !init.signal?.aborted && e?.cause && !e.cause.code) e.cause = (await connectError('127.0.0.1', port)) ?? e.cause;

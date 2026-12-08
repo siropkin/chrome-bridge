@@ -1122,7 +1122,7 @@ server.on('error', (e) => {
 // this server (P107). `start` refuses such a port before it starts one; a
 // server run by hand asks itself once, and ends in the CLI's words. The
 // refusal comes before anything is dialed; the limit is for a request that
-// was (a proxy setting can send it elsewhere: the line below waited on it).
+// was. (Under a proxy setting nothing is sent: viaProxy.)
 server.listen(PORT, '127.0.0.1', async () => {
   const bad = await portFetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(2000) }).then(() => null, (e) => badPort(e, PORT));
   if (bad) {

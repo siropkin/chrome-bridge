@@ -176,9 +176,9 @@ function wsClient(port, id = 'alpha-test', name, install, vOverride, boot, opts 
 
 // NOTE: must be async — a spawnSync here would freeze this process's event
 // loop, and the fake extension (same process) could never answer.
-function cliRaw(args, input, extraEnv = {}) {
+function cliRaw(args, input, extraEnv = {}, timeout = 0) {
   return new Promise((resolve) => {
-    const p = spawn('node', [`${ROOT}/cli.mjs`, ...args], { env: { ...env, ...extraEnv } });
+    const p = spawn('node', [`${ROOT}/cli.mjs`, ...args], { env: { ...env, ...extraEnv }, timeout });
     if (input != null) {
       p.stdin.write(input);
       p.stdin.end();
@@ -2603,9 +2603,9 @@ try {
     // while every command in the same shell said "is no port number", and
     // 65536 or abc ended the server with a RangeError's stack. One that
     // listens is stopped as it says so.
-    const serve = (port) =>
+    const serve = (port, extra = {}) =>
       new Promise((resolve) => {
-        const p = spawn('node', [`${ROOT}/server.mjs`], { env: { ...env, BRIDGE_PORT: port } });
+        const p = spawn('node', [`${ROOT}/server.mjs`], { env: { ...env, BRIDGE_PORT: port, ...extra } });
         let out = '';
         let err = '';
         const kill = setTimeout(() => p.kill(), 10000);
@@ -2622,6 +2622,36 @@ try {
       served.slice(0, 6).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n')
     );
     assert(served.slice(6).every((r) => r.out.includes(`[bridge] ws + control on 127.0.0.1:${own}\n`)), 'server: a BRIDGE_PORT the CLI reads as a port (leading zeros, a line end behind it, a space on either side) is listened on, under its number', served.slice(6).map((r) => `${JSON.stringify(r.port)} → exit ${r.status}: ${r.out}${r.err.slice(0, 300)}`).join('\n'));
+    // P110: NODE_USE_ENV_PROXY=1 (Node 22.21 and 24) sends fetch's requests to
+    // the proxy in HTTP_PROXY, one for 127.0.0.1 too unless NO_PROXY names it:
+    // a healthy server read "holds the port and does not answer", and the
+    // server's read of its own port went there as it started. Refused before
+    // anything is sent; nothing may ever arrive at the proxy. On a Node with
+    // no such switch (18, 20) every case reaches the server.
+    {
+      let reached = 0;
+      const proxy = http.createServer((req, res) => (reached++, res.end('{}')));
+      proxy.on('connect', (req, socket) => (reached++, socket.end()));
+      await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+      const via = { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: `http://127.0.0.1:${proxy.address().port}`, http_proxy: undefined, NO_PROXY: undefined, no_proxy: undefined };
+      const honors = Number(process.versions.node.split('.')[0]) >= 24;
+      const words = (skip) => `ERROR: this Node sends its requests through the proxy in HTTP_PROXY (NODE_USE_ENV_PROXY=1 or --use-env-proxy), and ${skip} does not name 127.0.0.1, so nothing was sent to 127.0.0.1:${PORT}. Next: add 127.0.0.1 to ${skip} (${skip}=127.0.0.1, or ,127.0.0.1 at the end of its list), then run the command again`;
+      const refusedCases = [[['health'], {}], ...(honors ? [[['stop'], {}]] : []), [['tabs'], { NO_PROXY: '*1' }], [['health'], { NO_PROXY: 'a,*' }], [['health'], { NO_PROXY: `127.0.0.1:${PORT + 1}` }], [['health'], { no_proxy: '', NO_PROXY: '127.0.0.1' }]];
+      const refusedRuns = [];
+      for (const [args, extra] of refusedCases) refusedRuns.push({ extra, ...(await cliRaw(args, null, { ...via, ...extra }, 20000)) }); // a limit: the CLI from before spun at full speed for minutes under a proxy that closes the tunnel
+      const passRuns = [];
+      for (const extra of [{ NO_PROXY: '127.0.0.1' }, { NO_PROXY: `localhost, .0.0.1:${PORT}` }, { NO_PROXY: '*' }]) passRuns.push(await cliRaw(['health'], null, { ...via, ...extra }, 20000));
+      const own2 = await freePort();
+      const selfRead = await serve(String(own2), via);
+      proxy.closeAllConnections?.();
+      proxy.close();
+      const up = JSON.parse((await cli('health')).stdout).ok === true;
+      assert(
+        reached === 0 && up && refusedRuns.every((r) => (r.status === 1 && r.stdout === '' && r.stderr.trim() === words('no_proxy' in r.extra ? 'no_proxy' : 'NO_PROXY')) || !honors) && passRuns.every((r) => r.stdout.startsWith('{"ok":true')) && selfRead.out.includes(`[bridge] ws + control on 127.0.0.1:${own2}\n`),
+        'NODE_USE_ENV_PROXY=1 with HTTP_PROXY: every read of the port is refused before anything is sent, with the step, unless NO_PROXY names 127.0.0.1 (health, stop, a command, the server\'s read of its own port); nothing reaches the proxy',
+        `reached the proxy: ${reached}, server up after: ${up}\n` + [...refusedRuns, ...passRuns].map((r) => `exit ${r.status}: ${r.stdout.slice(0, 80)}${r.stderr.slice(0, 300)}`).join('\n') + `\nserver: ${selfRead.out}${selfRead.err.slice(0, 300)}`
+      );
+    }
     // P103: a port this account may not listen on. The server ended with a
     // stack (listen EACCES) and `start` said "server did not come up in 5s"
     // after its 5 s. One line from the server, and `start` relays it at once.
