@@ -584,6 +584,18 @@ s_net() {
   assert_grep "follow-up fetch rides the kept tab" "$OUT/06-scratch2.log" '^200|status.{0,4}200'
   assert_ngrep "no second scratch tab opened" "$OUT/06-scratch2.log" 'scratch tab'
   "${CLI[@]}" close "9334/api" --all --profile "$P1" >/dev/null 2>&1
+  # P111: net --reload captures a page's own load in one command. The fixture
+  # asks for /api/data once, as it loads: a capture of the idle page holds no
+  # such line, and one with --reload does, on a page that was loaded again.
+  "${CLI[@]}" open "$FX/netreload.html" --profile "$P1" >/dev/null
+  "${CLI[@]}" wait netreload.html --text "load: done" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" net netreload.html --dur 1500 --profile "$P1" >"$OUT/06-reload0.log" 2>&1
+  assert_ngrep "net without --reload holds no request of the page's load" "$OUT/06-reload0.log" '/api/data'
+  "${CLI[@]}" net netreload.html --reload --dur 3000 --filter /api/data --profile "$P1" >"$OUT/06-reload.log" 2>&1
+  assert_grep "net --reload captures the request the page makes as it loads" "$OUT/06-reload.log" '^GET 200 /api/data'
+  assert_ngrep "net --reload of a page that finished loading says nothing of a cut" "$OUT/06-reload.log" 'still loading'
+  [ "$("${CLI[@]}" eval netreload.html "performance.getEntriesByType('navigation')[0].type" --profile "$P1" 2>/dev/null)" = reload ] && ok "net --reload loaded the page again" || bad "net --reload: the page was not reloaded"
+  "${CLI[@]}" close netreload.html --profile "$P1" >/dev/null 2>&1
 }
 
 # ---------------------------------------------------------------- focus (P69)

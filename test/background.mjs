@@ -550,7 +550,7 @@ test('cloud policy (D3): arm/policy sets the rules, the blocked websites and the
   assert.equal(context.blockedSite('www.chase.com'), null, 'a malformed list blocks nothing (the hub sends the whole policy every time)');
 });
 
-function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], postData = {} } = {}) {
+function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], postData = {}, tabStatus = 'complete' } = {}) {
   const netSource = source.slice(source.indexOf('// --- Network capture (CDP)'), source.indexOf('// --- Page-side scripts'));
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   let listener;
@@ -561,7 +561,7 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], 
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
       debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return postData[params.requestId] || { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
-      tabs: { get: async () => ({ id: 7, url: tabUrl }) },
+      tabs: { get: async () => ({ id: 7, url: tabUrl, status: tabStatus }), reload: async (id) => { sent.push(['tabs.reload', id]); } },
       runtime: { getManifest: () => ({ version: 'test' }) },
     },
   });
@@ -580,6 +580,19 @@ function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], 
   };
   return { capture, bodies, sent, context };
 }
+
+test('net --reload: the page is loaded again only once the capture is on, and a load that outlasts the window says so (P111)', async () => {
+  const h = netHarness();
+  const lines = await h.context.captureNetwork(7, 30, undefined, undefined, false, false, false, true);
+  assert.deepEqual(h.sent.map(([method]) => method).filter((m) => m === 'Network.enable' || m === 'tabs.reload'), ['Network.enable', 'tabs.reload'], 'Network is on before the reload, so the first request is seen');
+  assert.doesNotMatch(lines, /still loading/);
+  const plain = netHarness();
+  await plain.context.captureNetwork(7, 30, undefined, undefined, false, false, false);
+  assert.ok(!plain.sent.some(([method]) => method === 'tabs.reload'), 'no reload without the flag');
+  const slow = netHarness({ tabStatus: 'loading' });
+  assert.match(await slow.context.captureNetwork(7, 30, undefined, undefined, false, false, false, true), /^… the page was still loading when the capture ended — a longer --dur shows the rest \(30000 at most\)$/);
+  assert.doesNotMatch(await netHarness({ tabStatus: 'loading' }).context.captureNetwork(7, 30, undefined, undefined, false, false, false), /still loading/, 'a capture that reloaded nothing says nothing of a load');
+});
 
 test('emulate dark|light on a background tab draws one frame under lent focus, so the page hears the change (seen by hand: its matchMedia change never fired)', async () => {
   const start = source.indexOf("  if (msg.type === 'emulate') {");
@@ -3596,6 +3609,7 @@ test('ownership: another link may only read a driven tab — every other command
     assert.equal((await context.findTab({ type, urlMatch: 'a.test', _link: 'local' })).id, 7, type);
   }
   await assert.rejects(context.findTab({ type: 'perf', load: true, urlMatch: 'a.test', _link: 'local' }), /driven through the cloud link/, 'perf --load reloads the page: not a read');
+  await assert.rejects(context.findTab({ type: 'net', reload: true, urlMatch: 'a.test', _link: 'local' }), /driven through the cloud link/, 'net --reload reloads the page: not a read');
   assert.equal(context.tabOwner.get(7), 'cloud', 'a read never moves ownership');
   assert.deepEqual(marked, [], 'a read on a driven tab never re-marks it');
   // The owner drives as before.
@@ -4135,7 +4149,7 @@ test('cloud hello: the registry lists every browser command in people\'s words, 
   const label = Object.fromEntries(registry.map((e) => [e.name, e.title]));
   assert.deepEqual(
     ['console', 'perf', 'grid', 'net', 'eval', 'doctor', 'mark'].map((n) => label[n]),
-    ["Read a page's hidden log and error messages", 'Check how hard a page works your computer (can reload it)', 'Draw guide lines over a page', 'Record what a page sends and receives', 'Run a program the AI wrote inside a page', 'Check tabs for AI marks left behind', 'Use a tab again after you took it back'],
+    ["Read a page's hidden log and error messages", 'Check how hard a page works your computer (can reload it)', 'Draw guide lines over a page', 'Record what a page sends and receives (can reload it)', 'Run a program the AI wrote inside a page', 'Check tabs for AI marks left behind', 'Use a tab again after you took it back'],
   );
   assert.equal(label.fetch, 'Send requests from a page, signed in as you');
   for (const e of registry) assert.ok(!/\b(console|CPU|network|grid|markers?)\b/i.test(e.title), `${e.name}: no developer's word (${e.title})`);
@@ -6753,7 +6767,7 @@ test('record: start takes a picture; a step that can change the page adds one, a
   const h = recordHarness({ shoot: (n) => (n === 2 ? later.promise : 'data:image/png;base64,UE5H') });
   assert.equal(await h.record('start'), 'recording id:7 — a picture now and after every step on this tab that can change the page, each taken as shot takes it (the debugger attaches). Save it: record <match> stop <file.png>');
   assert.deepEqual(h.shots, [[7, '{}']], "shot's own capture, its defaults: the viewport, png, 1280 px");
-  for (const type of ['snap', 'shot', 'measure', 'console', 'note', 'perf']) h.step({ type }); // perf without --load reads (it is no longer readOnly: --load reloads)
+  for (const type of ['snap', 'shot', 'measure', 'console', 'note', 'perf', 'net']) h.step({ type }); // perf without --load and net without --reload read (they are not readOnly: those flags reload)
   h.step({ type: 'click', target: '@e5' });
   h.step({ type: 'fill', target: '#name', value: 'hunter2' });
   h.step({ type: 'click', target: '@e9', _tabId: 8 });

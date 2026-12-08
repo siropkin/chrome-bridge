@@ -3466,7 +3466,8 @@ const SENT_STAYS_LOCAL = "what the page sent is not shown to Cloud AI apps (it c
 const headerOf = (hdrs, name) => Object.entries(hdrs || {}).find(([k]) => k.toLowerCase() === name)?.[1];
 
 // publicOnly: the caller is a cloud link (see refuseOffLimitsTab).
-async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publicOnly = false) {
+// reload: net --reload (P111) — the page is loaded again once the capture is on.
+async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publicOnly = false, reload = false) {
   await attachDbg(tabId);
   const c = new Map();
   c.publicOnly = publicOnly;
@@ -3496,6 +3497,10 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     // iframe there (a blocked site's reCAPTCHA or video embed) only loses its
     // own requests. Unknown main frame: every document load counts.
     if (publicOnly) c.mainFrame = (await Promise.race([chrome.debugger.sendCommand({ tabId }, 'Page.getFrameTree'), c.dead]).catch(() => null))?.frameTree?.frame?.id || null;
+    // The debugger is attached and Network is on, so the load is seen from its
+    // first request: the docs taught a reload on a timer of one second, started
+    // before net, and a script of the owner's went by way of about:blank.
+    if (reload) await Promise.race([chrome.tabs.reload(tabId), c.dead]);
     await Promise.race([new Promise((r) => setTimeout(r, Math.min(duration || 4000, 30000))), new Promise((r) => (c.wake = r))]); // onDetach wakes us — a cut-short capture reports now, not after the full --dur
     if ((bodyFilter || har) && !c.detached) {
       // An answer the page never read has no loadingFinished (a fetch whose
@@ -3599,6 +3604,8 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
       if (c.wsFrames.length >= 200) lines.push('… frame cap 200 reached — run another capture for more');
     }
   }
+  // A load that outlasts the window is cut where the window ends, and its lines read like a whole one.
+  if (reload && (await chrome.tabs.get(tabId).catch(() => null))?.status === 'loading') lines.push('… the page was still loading when the capture ended — a longer --dur shows the rest (30000 at most)');
   const text = lines.join('\n') || '(no requests captured — is the page idle? trigger the action, then run net again)';
   if (!har) return text;
   // HAR 1.2 (DevTools/Burp/Caido open it): everything here was already riding
@@ -8005,8 +8012,8 @@ function askRefusal(q, answer) {
 // needs special routing) · background.js handle() · ACT_VERBS (pill narration) · MUTATING.
 const MUTATING = new Set(['click', 'fill', 'clear', 'select', 'paste', 'type', 'press', 'upload', 'eval', 'hover', 'scroll', 'grid', 'emulate', 'resize', 'drag', 'dialog', 'fetch']);
 // What a link may run on a tab ANOTHER link drives: pure reads (selftest:
-// readOnly in the commands.js registry, never MUTATING; perf is not readOnly
-// for its --load, which assertLinkMayDrive refuses here). Everything else —
+// readOnly in the commands.js registry, never MUTATING; perf and net are not
+// readOnly for --load and --reload, which assertLinkMayDrive refuses here). Everything else —
 // actions, nav/close, page code, waits, note, mark/release — belongs to the
 // owner.
 const CROSS_LINK_READS = new Set(['snap', 'shot', 'measure', 'console', 'ask', 'perf', 'net']);
@@ -8054,8 +8061,8 @@ function assertLinkOn(msg) {
 const linkLabel = (id) => links.get(id)?.label || id;
 function assertLinkMayDrive(tabId, msg) {
   const owner = ownerOf(tabId);
-  // perf --load reloads the page: an act, not a read (backlog 32).
-  if (!owner || owner === msg._link || (CROSS_LINK_READS.has(msg.type) && !(msg.type === 'perf' && msg.load))) return;
+  // perf --load and net --reload reload the page: an act, not a read (backlog 32, P111).
+  if (!owner || owner === msg._link || (CROSS_LINK_READS.has(msg.type) && !(msg.type === 'perf' && msg.load) && !(msg.type === 'net' && msg.reload))) return;
   throw new Error(
     `⚠ this tab is driven through the ${linkLabel(owner)} link — from ${linkLabel(msg._link)} you can only read it (${[...CROSS_LINK_READS].join(', ')}), nothing ran. To act on that page, open your own tab (open <url>), or ask the user to have the other agent release this one`
   );
@@ -9560,8 +9567,8 @@ async function clipPicture(tabId, rec, step) {
 function recordStep(msg) {
   const tabId = tabAlias.get(msg._tabId) ?? msg._tabId; // Chrome replaced the tab during the step: the clip moved with it
   const rec = recordings.get(tabId);
-  // perf is not readOnly only for --load (a reload); a plain perf changes nothing to picture.
-  if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false || (msg.type === 'perf' && !msg.load)) return;
+  // perf and net are not readOnly only for --load and --reload (a reload); a plain one changes nothing to picture.
+  if (!rec || globalThis.BridgeCommands.lookup(msg.type)?.readOnly !== false || (msg.type === 'perf' && !msg.load) || (msg.type === 'net' && !msg.reload)) return;
   const step = clipStep(msg);
   rec.q = rec.q.then(() => clipPicture(tabId, rec, step));
 }
@@ -10336,7 +10343,7 @@ async function handle(msg) {
 
   if (msg.type === 'net') {
     const tab = await findTab(msg);
-    return await withCdp(tab.id, () => captureNetwork(tab.id, msg.duration, msg.filter, msg.body, msg.har, msg.ws, cloudLink(msg._link)));
+    return await withCdp(tab.id, () => captureNetwork(tab.id, msg.duration, msg.filter, msg.body, msg.har, msg.ws, cloudLink(msg._link), msg.reload === true));
   }
 
   if (msg.type === 'wait') {

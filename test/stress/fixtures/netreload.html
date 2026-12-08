@@ -1,0 +1,16 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>stress net reload</title>
+</head>
+<body>
+  <h1>A page that asks for its data as it loads, and never again</h1>
+  <div id="out" role="status">load: asking</div>
+  <script>
+    // net --reload (P111): the one request below is made while the page loads,
+    // so a capture holds it only when the capture was on before the load began.
+    fetch('http://localhost:9334/api/data').then((r) => r.json()).then((j) => { document.getElementById('out').textContent = 'load: done ' + j.ok; }, (e) => { document.getElementById('out').textContent = 'load: failed ' + e.message; });
+  </script>
+</body>
+</html>

@@ -67,7 +67,7 @@
     wait: 'Wait for something on a page, or hand a tab to you',
     eval: 'Run a program the AI wrote inside a page',
     shot: 'Take screenshots',
-    net: 'Record what a page sends and receives',
+    net: 'Record what a page sends and receives (can reload it)',
     fetch: 'Send requests from a page, signed in as you',
     perf: 'Check how hard a page works your computer (can reload it)',
     measure: 'Measure sizes and positions on a page',
@@ -122,7 +122,7 @@
     entry('wait', 'Hand-off', B, 'wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]', { pageCode: '--js' }),
     entry('eval', 'Page code', B, 'eval <match> <js|-> [--out file]', { destructive: true, pageCode: '<js|->', diskBound: '--out' }),
     entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
-    entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]', { readOnly: true, diskBound: '--har' }),
+    entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]', { diskBound: '--har' }), // not readOnly: --reload reloads the page, as perf --load does (the owner's decision there, 2026-12-05)
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
     entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]'), // not readOnly: --load reloads the page (the owner's decision, 2026-12-05)
     entry('measure', 'Observe', B, 'measure <match> <css|@ref>', RO),
@@ -689,8 +689,10 @@
         let body = null;
         let har = null;
         let ws = false;
+        let reload = false;
         for (let i = 0; i < rest.length; i++) {
-          if (rest[i] === '--dur') {
+          if (rest[i] === '--reload') reload = true; // P111: the page's load, captured from its first request
+          else if (rest[i] === '--dur') {
             duration = Number(rest[++i]);
             if (!Number.isFinite(duration) || duration < 0) fail('--dur needs a number (ms)');
             // The extension silently clamps at 30s — fail here instead so the
@@ -710,11 +712,11 @@
             har = rest[++i];
             if (har === undefined) fail('--har needs a file path');
             fileName(har, 'net <match> --har <out.har>');
-          } else fail(`unknown flag ${rest[i]} (flags: --dur ms, --filter s, --body s, --ws, --har out.har)`);
+          } else fail(`unknown flag ${rest[i]} (flags: --dur ms, --filter s, --body s, --ws, --har out.har, --reload)`);
         }
-        if (!match) fail('usage: net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]');
+        if (!match) fail('usage: net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]');
         if (body && !filter) filter = body; // --body implies you only want those lines
-        return out({ type: 'net', urlMatch: match, duration, filter, body, ...(ws ? { ws: true } : {}), ...(har ? { har: true } : {}) }, { har });
+        return out({ type: 'net', urlMatch: match, duration, filter, body, ...(ws ? { ws: true } : {}), ...(har ? { har: true } : {}), ...(reload ? { reload: true } : {}) }, { har });
       }
 
       case 'wait': {
@@ -1146,7 +1148,7 @@
     net: (m) =>
       `net ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}${m.filter ? ' --filter ' + shellq(m.filter) : ''}${
         m.body ? ' --body ' + shellq(m.body) : ''
-      }${m.ws ? ' --ws' : ''}${m.har ? ' --har net-replay.har' : ''}`,
+      }${m.ws ? ' --ws' : ''}${m.har ? ' --har net-replay.har' : ''}${m.reload ? ' --reload' : ''}`,
     perf: (m) => `perf ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}${m.load ? ' --load' : ''}`,
     measure: (m) => `measure ${shellq(m.urlMatch)} ${shellq(m.selector)}`,
     console: (m) => `console ${shellq(m.urlMatch)}${m.clear ? ' --clear' : ''}${m.ask ? (m.ask === true ? ' --ask' : ' --ask ' + shellq(m.ask)) : ''}`,

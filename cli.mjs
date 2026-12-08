@@ -569,9 +569,13 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     or update, a worker restart, a release (⏏, Local AI
                                     agents off) or a closed tab ends it unsaved. The command
                                     line only
-  net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har]
+  net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]
                                     capture network for N ms, capped at 30s (CDP, one line per
                                     request, each naming its initiator: ⟵ script:line);
+                                    --reload loads the page again once the capture is on, so
+                                    its load is captured from the first request (unsaved
+                                    input is lost, @refs expire; a load longer than --dur is
+                                    cut there, and the last line says so);
                                     --ws also captures WebSocket frames (→ sent / ← received,
                                     300 chars each, 200 per capture — chat/streaming apps);
                                     --body s also captures JSON/text response bodies for URLs

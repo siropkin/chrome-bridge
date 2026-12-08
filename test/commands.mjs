@@ -98,7 +98,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   await assert.rejects(() => parse('snap m main .post --diff'), /^Error: unexpected extra argument '\.post' — usage: snap <match> \[css\|@ref\] .* \(a selector with a space is one quoted word\)$/);
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
   await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms, --load\)$/);
-  await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har\)$/);
+  await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har, --reload\)$/);
   const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref>, --label text, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
@@ -354,6 +354,10 @@ test('net: --har rides only in view (the wire msg just sets har:true)', async ()
   assert.equal(p.view.har, 'out.har');
   const noHar = await parse('net m');
   assert.equal(noHar.view.har, null);
+  // --reload (P111) rides the message, in any place among the flags.
+  assert.equal(json((await parse('net m --reload --dur 8000 --filter /api')).msg), json({ type: 'net', urlMatch: 'm', duration: 8000, filter: '/api', body: null, reload: true }));
+  assert.equal(json((await parse('net m --body /api --reload')).msg), json({ type: 'net', urlMatch: 'm', duration: null, filter: '/api', body: '/api', reload: true }));
+  assert.equal('reload' in noHar.msg, false);
 });
 
 test('fetch: match/url/flags parse into msg, outFile/keep/host ride in view for the scratch-tab retry', async () => {
@@ -465,6 +469,13 @@ test('perf is not readOnly: perf --load reloads the page, so no AI app may skip 
   assert.ok(!C.TOOLS.some((t) => t.command === 'perf' && t.annotations.readOnlyHint), 'no typed tool for it claims readOnlyHint');
 });
 
+test('net is not readOnly: net --reload reloads the page, as perf --load does, and the settings page says it can (P111)', () => {
+  const net = C.lookup('net');
+  assert.equal(net.readOnly, false);
+  assert.equal(net.title, 'Record what a page sends and receives (can reload it)');
+  assert.ok(!C.TOOLS.some((t) => t.command === 'net'), 'no typed tool runs it, so none claims readOnlyHint for it');
+});
+
 test('MCP tools: typed arguments build argv that the real grammar parses', async () => {
   const io = { resolveFile: async (f) => ({ token: f }) };
   const cases = [
@@ -571,7 +582,7 @@ test('replayLine: every browser command and flag comes back from its replay line
     'press gh Enter @e1 --diff --trusted', 'press gh Tab', 'hover gh @e1 --diff --trusted', 'paste gh @e1 --diff --html -- <b>hunter2</b>', 'paste gh', 'scroll gh down --diff', 'scroll gh "#list" --until "Item 437" --diff',
     'upload gh @e1 a.txt b.txt --chooser --diff', 'ask gh "what now?"', 'wait gh .done', 'wait gh --text Saved --timeout 5000', 'wait gh --js "a === 1" --world main', 'wait gh --human', 'wait gh --pixel-change',
     'eval gh 1+1', 'eval gh document.title --world main', 'shot gh out.png', 'shot gh out.png --max 800 --scale 2 --format jpeg --quality 70 --crop 0,0,10,10', 'shot gh o.png --full', 'shot gh o.png --diff', 'shot gh o.png --max 0 --box @e1 --label "New button" --box "#a b" --title "What changed"',
-    'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
+    'net gh', 'net gh --dur 3000 --filter api --body "q" --ws --har x.har', 'net gh --reload', 'fetch gh https://a.test/api', 'fetch gh https://a.test/api --csrf --keep --header "Authorization: Bearer hunter2"', 'fetch gh https://a.test/api --out f.json',
     'perf gh --dur 2000', 'measure gh .x', 'console gh', 'console gh --clear', 'console gh --ask', 'console gh --ask "why?"', 'grid gh', 'mark gh', 'release gh', 'activate gh', 'note gh "hello there"',
     'emulate gh 390 844 mobile dsf=3', 'emulate gh 1280 800', 'emulate gh focus', 'emulate gh dark', 'emulate gh slow', 'nav gh --back', 'nav gh --forward --diff', 'click gh @e2 --right --trusted --diff', 'select gh @e4 "ready now" --diff', 'select gh @e4', 'shot gh page.pdf', 'click gh --at 640,380 --right --trusted', 'hover gh --at 3,4 --diff', 'perf gh --load', 'emulate gh geo 38.7223 -9.1393', 'unemulate gh', 'resize gh 1200 800',
   ];
