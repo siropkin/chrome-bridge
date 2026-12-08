@@ -803,7 +803,7 @@ s_focus() {
 # count is the same after every shot, the refused ones included.
 s_boxes() {
   SECTION=boxes
-  local U="boxes.html?x=boxes" L="$OUT/boxes.log" W H WF n0 n1 ref r y
+  local U="boxes.html?x=boxes" L="$OUT/boxes.log" W H WF n0 n1 ref r y DPR
   bget() { "${CLI[@]}" eval "$U" "$1" --profile "$P1" 2>/dev/null; }
   # px <file> <cssWidth> <check…>: one line, "ok" or what was found where
   px() { node "$S/png.mjs" "$@" 2>&1; }
@@ -895,6 +895,27 @@ s_boxes() {
   "${CLI[@]}" shot "$U" "$OUT/box-no.png" --box 100,5000,160,24 --profile "$P1" >"$L" 2>&1 && bad "a rectangle off screen must fail" || true
   assert_grep "a rectangle off screen says what its numbers count from" "$L" '^ERROR: --box 100,5000,160,24 \(a rectangle 160×24\) is outside the capture — its numbers are CSS px from the top-left corner'
   [ ! -e "$OUT/box-no.png" ] && ok "a refused shot by text or rectangle saves no picture" || bad "a refused shot by text or rectangle left a picture"
+  # P111: --crop <element>. The dock is pinned to the window's bottom right
+  # corner (200x40, green). Chrome's debugging bar makes the page shorter
+  # while a shot runs, so a rect measured before the shot is off by the bar:
+  # cropped by name, the picture is the dock, corner to corner.
+  DPR=$(bget 'devicePixelRatio')
+  "${CLI[@]}" shot "$U" "$OUT/crop-dock.png" --max 0 --crop '#dock' --profile "$P1" >"$L" 2>&1
+  assert_grep "--crop <element>: the answer says what the picture holds and where it was" "$L" '^cropped to <div>: 200×40 at x=[0-9]+, y=[0-9]+$'
+  pxok "--crop to an element pinned to the window's bottom: the picture is that element, corner to corner" "$OUT/crop-dock.png" 200 "size@200,40,$DPR" rgb@1,1,0,128,0 rgb@198,1,0,128,0 rgb@1,38,0,128,0 rgb@198,38,0,128,0 rgb@100,20,0,128,0
+  "${CLI[@]}" shot "$U" "$OUT/crop-text.png" --max 0 --crop "text=row TWO" --profile "$P1" >"$L" 2>&1
+  assert_grep "--crop by text names the element it found" "$L" '^cropped to <div> "Row two": 160×24 at x=100, y=340$'
+  pxok "--crop by text: the picture is the row, in its own colour to the edges" "$OUT/crop-text.png" 160 "size@160,24,$DPR" rgb@158,1,238,238,255 rgb@158,22,238,238,255 rgb@100,12,238,238,255
+  # below the screen, with a box and a label: both notes, and the legend under the crop
+  "${CLI[@]}" shot "$U" "$OUT/crop-far.png" --max 0 --crop '#far' --box '#far' --label "Far" --profile "$P1" >"$L" 2>&1
+  assert_grep "--crop to an element below the screen, with a box: both are named" "$L" '^cropped to <p> "Far below": 200×30 at x=100, y=2600 · boxed: 1 <p> "Far below"$'
+  pxok "--crop with a labelled box: the legend is under a picture as wide as the element" "$OUT/crop-far.png" 200 taller@30
+  rm -f "$OUT/crop-no.png"
+  "${CLI[@]}" shot "$U" "$OUT/crop-no.png" --crop '#nope' --profile "$P1" >"$L" 2>&1 && bad "--crop to an element that is not there must fail" || true
+  assert_grep "--crop to an element that is not there is refused in the crop's name" "$L" '^ERROR: --crop: element not found: #nope — check the selector against a fresh snap$'
+  "${CLI[@]}" shot "$U" "$OUT/crop-no.png" --crop '#gone' --profile "$P1" >"$L" 2>&1 && bad "--crop to a hidden element must fail" || true
+  assert_grep "--crop to a hidden element is refused, named" "$L" '^ERROR: --crop #gone \(<div> "Not shown"\) does not show on the page: it is hidden or empty — crop to an element that shows$'
+  [ ! -e "$OUT/crop-no.png" ] && ok "a refused --crop saves no picture" || bad "a refused --crop left a picture"
   # a scrolled page: a plain shot counts from the screen's corner, --full from the page's
   "${CLI[@]}" scroll "$U" '#far' --profile "$P1" >/dev/null 2>&1
   y=$(bget 'Math.round(document.querySelector("#far").getBoundingClientRect().top) + 15')

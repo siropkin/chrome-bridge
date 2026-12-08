@@ -7,6 +7,10 @@
 //   clear@x,y  the pixel is not red
 //   nored      the picture holds no red pixel at all
 //   taller@h   the picture is taller than h (CSS px): a legend was added
+//   rgb@x,y,r,g,b  the pixel is that colour, give or take 24 a channel (a
+//              screen's colour profile moves a capture's values a little)
+//   size@w,h,dpr  the picture is w by h CSS px on a screen of that
+//              devicePixelRatio: w×dpr by h×dpr picture px, give or take 1
 //   edges@y,n  the row at y holds at least n hard edges (a dark pixel beside a
 //              light one): fine stripes came out as stripes, not as a blur
 // x,y are CSS px of the picture (cssWidth is how many CSS px its width holds,
@@ -51,6 +55,14 @@ if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop()
       if (n) bad.push(`nored: ${n} red pixels`);
     } else if (kind === 'taller') {
       if (!(img.height > Number(arg) * k + 1)) bad.push(`taller@${arg}: the picture is ${img.height} px tall, ${Math.round(img.height / k)} CSS px`);
+    } else if (kind === 'rgb') {
+      const [cx, cy, ...want] = arg.split(',').map(Number);
+      const x = Math.min(Math.round(cx * k), img.width - 1), y = Math.min(Math.round(cy * k), img.height - 1);
+      const got = img.at(x, y);
+      if (!want.every((c, i) => Math.abs(c - got[i]) <= 24)) bad.push(`${check}: rgb(${got}) at picture px ${x},${y}`);
+    } else if (kind === 'size') {
+      const [w, h, dpr = 1] = arg.split(',').map(Number);
+      if (Math.abs(img.width - w * dpr) > 1 || Math.abs(img.height - h * dpr) > 1) bad.push(`${check}: the picture is ${img.width}x${img.height} px`);
     } else if (kind === 'edges') {
       const [cy, want] = arg.split(',').map(Number), y = Math.round(cy * k);
       let n = 0;

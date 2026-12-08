@@ -4206,7 +4206,7 @@ test('cloud: shot needs no file name, and its typed tool returns the image', asy
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
   // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
   const dash = await call('chrome', { command: 'shot github -x' });
-  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)']);
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {
@@ -5585,6 +5585,57 @@ test('shot --box: an element that is not there, or has no size, is the caller\'s
   shot.chrome.debugger = { sendCommand: async () => ({ cssContentSize: { width: 1280, height: 20000 }, cssVisualViewport: { clientWidth: 1265, clientHeight: 800, pageX: 0, pageY: 300 } }) };
   shot.drawBoxes = async (b64, msg, rects, area, how, capped) => json({ area, capped, low: how({ y: 16200, target: '#low' }), panel: how({ y: 900, target: '#in-panel' }) });
   assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', full: true, max: 0, boxes: [{ target: '#save' }] }), json({ area: { x: -0, y: -300, w: 1280, h: 16384 }, capped: false, low: 'it is past the 16384 px of height a --full shot holds: take that part with --crop', panel: "it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> #in-panel) and take the shot without --full" }));
+});
+
+test('shot --crop <element>: measured with the debugger attached, cropped whole px outward, taken again if it moved, and the answer says what it holds (P111)', async () => {
+  const calls = [];
+  let rects, clips;
+  const shot = vm.createContext({
+    shotBaselines: new Map(), navSeq: new Map(), drivenTabs: new Set(), emulatedDsf: new Map(), emulatedNet: new Map(), errText: (e) => String(e?.message || e),
+    awaitMark: async () => {}, withDbg: (_id, fn) => { calls.push('attach'); return fn(); }, removeBannerForCapture: async () => false, restoreBanner: async () => {}, maxOf: (m) => (m.max === 0 ? Infinity : m.max ?? 1280),
+    settleFrames: async () => { calls.push('settle'); }, dprOf: () => 2,
+    boxRects: async (_id, boxes, flag = '--box') => { calls.push(flag + ' ' + boxes.map((b) => b.target).join(' ')); return { rects: flag === '--crop' ? [rects.length > 1 ? rects.shift() : rects[0]] : [{ ...SAVE }], view: { w: 1280, h: 800 } }; },
+    captureScreenshot: async (_id, params) => { calls.push('capture'); clips.push(params.clip); assert.equal(params.captureBeyondViewport, true); return { data: 'PNG' + clips.length }; },
+    chrome: { tabs: { query: async () => [{ id: 7 }], captureVisibleTab: async () => { throw new Error('no fallback here'); } }, debugger: { sendCommand: async (_t, method) => { assert.equal(method, 'Page.getLayoutMetrics'); return { cssVisualViewport: { clientWidth: 1265, clientHeight: 744, pageX: 0, pageY: 300 } }; } } },
+  });
+  vm.runInContext(source.slice(source.indexOf('const shotErr = '), source.indexOf('\n', source.indexOf('const shotErr = '))) + '\n' + source.slice(source.indexOf('const named = (r) => r.name'), source.indexOf('// Page.captureScreenshot answers with')) + '\n' + source.slice(source.indexOf('const shotFallbackQ = new Map();'), source.indexOf('// Cloud links stay on the public web')), shot);
+  const DOCK = { x: 1065.4, y: 704.2, w: 200.3, h: 39.6, n: 1, past: 0, name: '<div> "Dock"' };
+  const run = (msg, list) => { rects = list.map((r) => ({ ...r })); clips = []; calls.length = 0; return shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', ...msg }); };
+  // The element is looked up after the attach (its bar is open by then) and a settle, then again after the capture.
+  assert.equal(json(await run({ cropTo: '#dock', max: 0 }, [DOCK])), json({ note: 'cropped to <div> "Dock": 201×40 at x=1065, y=704', data: 'data:image/png;base64,PNG1' }));
+  assert.deepEqual(calls, ['attach', 'settle', '--crop #dock', 'capture', '--crop #dock']);
+  assert.equal(json(clips), json([{ x: 1065, y: 1004, width: 201, height: 40, scale: 1 }]), 'whole px outward, and page-absolute: the viewport is 300 px down the page');
+  // It moved while the first picture was taken (the bar still opening): taken again where it is now.
+  assert.equal(json(await run({ cropTo: '#dock', max: 0 }, [DOCK, { ...DOCK, y: 648.2 }])), json({ note: 'cropped to <div> "Dock": 201×40 at x=1065, y=648', data: 'data:image/png;base64,PNG2' }));
+  assert.equal(json(clips.map((c) => c.y)), json([1004, 948]));
+  // A page that never rests: three pictures at most, the last one kept.
+  await run({ cropTo: '#dock', max: 0 }, [DOCK, { ...DOCK, y: 600 }, { ...DOCK, y: 500 }, { ...DOCK, y: 400 }]);
+  assert.equal(json(clips.map((c) => c.y)), json([1004, 900, 800]));
+  // The first of several matches is said, and the default cap too (a note hides the CLI's own reminder).
+  assert.equal((await run({ cropTo: '.card' }, [{ x: 0, y: 0, w: 1265, h: 400, n: 3, past: 1, name: '<div> "Card"' }])).note, 'cropped to <div> "Card" (the first of 3 matches that shows): 1265×400 at x=0, y=0 — long edge capped at the 1280px default (sized for agent reading): for a PR, an issue or docs re-run with --max 0');
+  assert.equal(clips[0].scale, 1280 / (1265 * 2));
+  // Partly off the page's left edge and above its top: the part on the page (a clip that starts off the page comes back blank).
+  assert.equal(json(await run({ cropTo: '#drawer', max: 0 }, [{ x: -60, y: -340, w: 120, h: 100, n: 1, past: 0, name: '<div> "Drawer"' }])), json({ note: 'cropped to <div> "Drawer": 60×60 at x=0, y=-300', data: 'data:image/png;base64,PNG1' }));
+  assert.equal(json(clips), json([{ x: 0, y: 0, width: 60, height: 60, scale: 1 }]));
+  await assert.rejects(run({ cropTo: '#drawer', max: 0 }, [{ x: -300, y: 10, w: 120, h: 100, n: 1, past: 0, name: '<div> "Drawer"' }]), (e) => e.noFallback === true && e.message === `--crop #drawer (<div> "Drawer") is off the page's edge, at x=-300, y=10: no scroll reaches it, so no picture can hold it — crop to an element on the page`);
+  assert.deepEqual(clips, [], 'nothing is captured');
+  // With boxes: both notes, and a box outside the element names both.
+  shot.drawBoxes = async (b64, msg, r, area, how, capped) => ({ note: 'boxed: 1 button "Save changes"', data: json({ b64, area, how: how({ x: 10, y: 20, w: 30, h: 40 }) }) });
+  const both = await run({ cropTo: '#dock', max: 0, boxes: [{ target: '#save' }] }, [DOCK]);
+  assert.equal(both.note, 'cropped to <div> "Dock": 201×40 at x=1065, y=704 · boxed: 1 button "Save changes"');
+  assert.equal(both.data, json({ b64: 'PNG1', area: { x: 1065, y: 704, w: 201, h: 40 }, how: 'the --crop element #dock (<div> "Dock", at 1065,704,201,40) does not reach it: the element is at x=10, y=20, 30×40 — crop to an element that holds both' }));
+  // The rectangle form is as before: no lookup, no second look, a plain data URL.
+  assert.equal(await run({ crop: [10, 20, 300, 200], max: 0 }, [DOCK]), 'data:image/png;base64,PNG1');
+  assert.deepEqual(calls, ['attach', 'settle', 'capture']);
+  assert.equal(json(clips), json([{ x: 10, y: 320, width: 300, height: 200, scale: 1 }]));
+  assert.equal(json((await run({ crop: [10, 20, 300, 200], max: 0, boxes: [{ target: '#x' }] }, [DOCK])).data), json(json({ b64: 'PNG1', area: { x: 10, y: 20, w: 300, h: 200 }, how: 'the --crop rect 10,20,300,200 does not reach it: the element is at x=10, y=20, 30×40 — widen the crop to hold it' })));
+});
+
+test('shot --crop <element>: an element that is not there or does not show is refused in the crop\'s own name (P111)', async () => {
+  const { context } = boxDrawer();
+  const rects = (result) => { context.runEval = async () => { if (result instanceof Error) throw result; return JSON.stringify({ w: 1280, h: 800, rects: result }); }; return context.boxRects(7, [{ target: '#card' }], '--crop'); };
+  await assert.rejects(rects(new Error('async: element not found: #card — check the selector against a fresh snap')), (e) => e.noFallback === true && e.message === '--crop: element not found: #card — check the selector against a fresh snap');
+  await assert.rejects(rects([{ ...SAVE, shows: false, name: '<div> "Not shown"' }]), { message: '--crop #card (<div> "Not shown") does not show on the page: it is hidden or empty — crop to an element that shows' });
 });
 
 // Backlog 2 and 3 (research 2026-12-04): a question Chrome answered "no" in a hidden

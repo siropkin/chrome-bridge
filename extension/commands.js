@@ -121,7 +121,7 @@
     entry('ask', 'Observe', B, 'ask <match> <question>', RO),
     entry('wait', 'Hand-off', B, 'wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]', { pageCode: '--js' }),
     entry('eval', 'Page code', B, 'eval <match> <js|-> [--out file]', { destructive: true, pageCode: '<js|->', diskBound: '--out' }),
-    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
+    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
     entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]', { diskBound: '--har' }), // not readOnly: --reload reloads the page, as perf --load does (the owner's decision there, 2026-12-05)
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
     entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]'), // not readOnly: --load reloads the page (the owner's decision, 2026-12-05)
@@ -832,10 +832,10 @@
 
       case 'shot': {
         const [match, shotOut, ...rest] = args;
-        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]');
+        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]');
         fileName(shotOut, 'shot <match> <out> [flags]');
         const msg = { type: 'shot', urlMatch: match };
-        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
+        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
         // --box <css|@ref> [--label text], repeated: numbered red boxes drawn on
         // the saved picture, in the order given; --label names the box before it.
         const BOX_FORM = '--box <css|@ref|text=words|x,y,w,h> [--label text], once per element, then one --title text';
@@ -878,21 +878,30 @@
           else if (k === '--scale') msg.scale = Number(v);
           else if (k === '--format') msg.format = v;
           else if (k === '--quality') msg.quality = Number(v);
-          else if (k === '--crop') msg.crop = v.split(',').map(Number);
+          // P111: --crop also takes one element, named the way --box names one,
+          // and the worker measures it inside the capture's own debugger session
+          // (a rect from measure is from before the debugging bar opened, so
+          // whatever is anchored to the bottom has moved by the capture).
+          else if (k === '--crop' && /^[-\d.,\s]+$/.test(v)) msg.crop = v.split(',').map(Number);
+          else if (k === '--crop') {
+            if (/^@e\d+\s*,/.test(v)) fail(`--crop takes one element, and ${v} names several — crop to the element that holds them, or give the rectangle: --crop x,y,w,h`);
+            if (/^text=\s*$/.test(v)) fail('--crop text= needs the words: --crop "text=Saved" (part of the text as the page shows it)');
+            msg.cropTo = v;
+          }
           else fail(`unknown flag ${k}${SHOT_FLAGS}`);
         }
         // <out> ending .pdf: the page printed to a PDF (backlog 23), with its
         // links and text, as Chrome's Save as PDF makes it. No picture flags.
         if (/\.pdf$/i.test(shotOut)) {
-          const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'diff', 'boxes', 'title'].find((k) => msg[k] !== undefined);
-          if (pictureOnly) fail(`a .pdf is the page printed, not a picture: --${pictureOnly === 'boxes' ? 'box' : pictureOnly} is for a .png or .jpg`);
+          const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'cropTo', 'diff', 'boxes', 'title'].find((k) => msg[k] !== undefined);
+          if (pictureOnly) fail(`a .pdf is the page printed, not a picture: --${{ boxes: 'box', cropTo: 'crop' }[pictureOnly] || pictureOnly} is for a .png or .jpg`);
           msg.format = 'pdf';
           // --full is no picture flag to refuse: the file holds the whole page anyway (Part 3 review: it was ignored without a word).
           return out(msg, { out: shotOut, max: undefined, ...(msg.full ? { note: 'note: --full changes nothing for a .pdf — a PDF holds the whole page anyway' } : {}) });
         }
-        if (msg.full && msg.crop) fail('--full and --crop are mutually exclusive');
+        if (msg.full && (msg.crop || msg.cropTo)) fail('--full and --crop are mutually exclusive');
         // --diff compares whole-viewport shots — crop/full have no baseline to diff
-        if (msg.diff && (msg.full || msg.crop)) fail('--diff is exclusive with --full/--crop');
+        if (msg.diff && (msg.full || msg.crop || msg.cropTo)) fail('--diff is exclusive with --full/--crop');
         // The diff path always captures png — jpeg/quality would be silently dropped.
         if (msg.diff && (msg.format === 'jpeg' || msg.quality !== undefined)) fail('--diff is exclusive with --format jpeg/--quality (the diff captures png)');
         // Boxes are drawn on the saved picture, and --diff saves the changed region of a comparison.
@@ -1144,7 +1153,7 @@
     shot: (m) =>
       m.format === 'pdf' ? `shot ${shellq(m.urlMatch)} shot-replay.pdf${m.full ? ' --full' : ''}` :
       `shot ${shellq(m.urlMatch)} shot-replay.png${m.full ? ' --full' : ''}${
-        Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(Number.isFinite) ? ' --crop ' + m.crop.join(',') : ''
+        Array.isArray(m.crop) && m.crop.length === 4 && m.crop.every(Number.isFinite) ? ' --crop ' + m.crop.join(',') : typeof m.cropTo === 'string' ? ' --crop ' + shellq(m.cropTo) : ''
       }` +
       `${m.max != null ? ' --max ' + m.max : ''}${m.scale != null ? ' --scale ' + m.scale : ''}` +
       `${m.format ? ' --format ' + m.format : ''}${m.quality != null ? ' --quality ' + m.quality : ''}${m.diff ? ' --diff' : ''}` +
@@ -1267,7 +1276,7 @@
     {
       name: 'chrome_shot', command: 'shot', title: 'Screenshot a tab', annotations: READ,
       description: 'Screenshot a tab; the image comes back in the result. Use only when pixels matter (layout, charts, images): chrome_snap reads text and controls far cheaper. Works on background tabs. boxes draws numbered red boxes around elements, for a picture that points at things (a pull request, docs): with max 0.',
-      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure); captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a numbered red box around, numbered in this order. The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match). For an element known only by its text: text=<part of the text the page shows>. For a rectangle you worked out: x,y,w,h in CSS px, as chrome_measure gives them.' }, label: { type: 'string', description: 'Optional: what the legend under the picture says next to this number.' } }, required: ['target'] } }, title: { type: 'string', description: 'Optional, with boxes: a heading for the legend under the picture.' } }, ['tab']),
+      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure), or one element to crop to: an @eN ref from chrome_snap, a CSS selector, or text=<words on the page>. Captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a numbered red box around, numbered in this order. The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match). For an element known only by its text: text=<part of the text the page shows>. For a rectangle you worked out: x,y,w,h in CSS px, as chrome_measure gives them.' }, label: { type: 'string', description: 'Optional: what the legend under the picture says next to this number.' } }, required: ['target'] } }, title: { type: 'string', description: 'Optional, with boxes: a heading for the legend under the picture.' } }, ['tab']),
       argv: (a) => ['shot', str(a, 'tab', 'chrome_shot'), 'shot.png', ...num(a, 'max'), ...(opt(a, 'format') ? ['--format', a.format] : []), ...(opt(a, 'crop') ? ['--crop', a.crop] : []), ...flag(a.full, '--full'), ...boxArgs(a), ...(opt(a, 'title') ? ['--title', a.title] : [])],
     },
     {

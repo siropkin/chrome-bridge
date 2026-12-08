@@ -99,7 +99,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
   await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms, --load\)$/);
   await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har, --reload\)$/);
-  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop x,y,w,h, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
+  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
@@ -291,6 +291,32 @@ test('shot: parses flags into the wire msg, keeps <out> and the effective --max 
   assert.equal(json(p.msg), json({ type: 'shot', urlMatch: 'm', max: 0, diff: true }));
   assert.equal(json(p.view), json({ out: 'out.png', max: 0 }));
   await assert.rejects(() => parse('shot m out.png --full --crop 1,2,3,4'), /mutually exclusive/);
+});
+
+test('shot --crop takes one element as well as 4 numbers (P111: a rect from measure is from before the debugging bar opened, and the crop of anything anchored to the bottom landed off)', async () => {
+  const crop = async (line) => { const { msg } = await parse(line); return json([msg.crop, msg.cropTo]); };
+  assert.equal(await crop('shot m o.png --crop 1,2,30,40'), json([[1, 2, 30, 40], undefined]), 'numbers stay the rectangle');
+  assert.equal(await crop('shot m o.png --crop "#card .title"'), json([undefined, '#card .title']));
+  assert.equal(await crop('shot m o.png --crop @e7'), json([undefined, '@e7']));
+  assert.equal(await crop('shot m o.png --crop "text=Total: 42"'), json([undefined, 'text=Total: 42']));
+  // Numbers that are no rectangle keep the old words, byte for byte.
+  await assert.rejects(() => parse('shot m o.png --crop 1,2,3'), { message: '--crop needs 4 numbers: x,y,w,h' });
+  await assert.rejects(() => parse('shot m o.png --crop -1,2,3,4'), { message: '--crop needs x,y >= 0 and w,h >= 1' });
+  await assert.rejects(() => parse('shot m o.png --crop "@e1, @e2"'), { message: '--crop takes one element, and @e1, @e2 names several — crop to the element that holds them, or give the rectangle: --crop x,y,w,h' });
+  await assert.rejects(() => parse('shot m o.png --crop text='), { message: '--crop text= needs the words: --crop "text=Saved" (part of the text as the page shows it)' });
+  // The same exclusions as the rectangle.
+  await assert.rejects(() => parse('shot m o.png --full --crop "#card"'), { message: '--full and --crop are mutually exclusive' });
+  await assert.rejects(() => parse('shot m o.png --diff --crop "#card"'), { message: '--diff is exclusive with --full/--crop' });
+  await assert.rejects(() => parse('shot m o.pdf --crop "#card"'), { message: 'a .pdf is the page printed, not a picture: --crop is for a .png or .jpg' });
+  await assert.rejects(() => parse('shot m o.pdf --crop 1,2,3,4'), { message: 'a .pdf is the page printed, not a picture: --crop is for a .png or .jpg' });
+  // With boxes, and through the typed tool.
+  assert.equal(json((await parse('shot m o.png --crop "#card" --box @e3 --label New')).msg), json({ type: 'shot', urlMatch: 'm', cropTo: '#card', boxes: [{ target: '@e3', label: 'New' }] }));
+  assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'm', crop: '@e7' }))).msg), json({ type: 'shot', urlMatch: 'm', cropTo: '@e7' }));
+  assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'm', crop: '0,0,10,10' }))).msg), json({ type: 'shot', urlMatch: 'm', crop: [0, 0, 10, 10] }));
+  assert.match(C.TOOLS.find((t) => t.name === 'chrome_shot').inputSchema.properties.crop.description, /one element to crop to: an @eN ref from chrome_snap, a CSS selector, or text=<words on the page>/);
+  // The replay line names the element; a /cmd body with a crop that is neither is left out.
+  assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', cropTo: '#card .title', max: 0 }), 'shot m shot-replay.png --crop "#card .title" --max 0');
+  assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', cropTo: 7 }), 'shot m shot-replay.png');
 });
 
 // P56: numbered red boxes. --box once per element, --label names the box

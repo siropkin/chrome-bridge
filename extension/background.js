@@ -5543,15 +5543,16 @@ const boxRectsSrc = (targets) => `JSON.stringify((() => {
   }) };
 })())`;
 // → { rects, view }: view is the viewport, { w, h } in CSS px, scrollbars included.
-async function boxRects(tabId, boxes) {
+// flag: whose targets these are, for the errors (--crop <element> looks its one up here too).
+async function boxRects(tabId, boxes, flag = '--box') {
   let page;
   try {
     page = JSON.parse(await runEval(tabId, boxRectsSrc(boxes.map((b) => b.target))));
   } catch (e) {
-    throw shotErr('--box: ' + errText(e).replace(/^(Error: )?(async: )?/, ''));
+    throw shotErr(flag + ': ' + errText(e).replace(/^(Error: )?(async: )?/, ''));
   }
   const rects = page.rects.map((r, i) => {
-    if (!r.shows) throw shotErr(`--box ${boxes[i].target} (${r.name}) does not show on the page: it is hidden or empty${r.n > 1 ? `, and so are the other ${r.n - 1} that match` : ''} — box an element that shows`);
+    if (!r.shows) throw shotErr(`${flag} ${boxes[i].target} (${r.name}) does not show on the page: it is hidden or empty${r.n > 1 ? `, and so are the other ${r.n - 1} that match` : ''} — ${flag === '--box' ? 'box' : 'crop to'} an element that shows`);
     return { ...r, target: boxes[i].target, label: boxes[i].label };
   });
   return { rects, view: { w: page.w, h: page.h } };
@@ -5650,9 +5651,12 @@ async function drawBoxes(b64, msg, rects, area, how, capped) {
 // What the answer says about a boxed shot: which element each number is on,
 // so the agent checks it boxed what it meant. capped: the reminder the CLI
 // gives a plain capped shot, which a note hides.
-const boxNote = (rects, capped) =>
-  'boxed: ' + rects.map((r, i) => `${i + 1} ${r.name}${r.n > 1 ? ` (the first of ${r.n} matches${r.past ? ' that shows' : ''})` : ''}`).join(' · ') +
-  (capped ? ' — long edge capped at the 1280px default (sized for agent reading): for a PR, an issue or docs re-run with --max 0' : '');
+const named = (r) => r.name + (r.n > 1 ? ' (the first of ' + r.n + ' matches' + (r.past ? ' that shows' : '') + ')' : '');
+const CAPPED_NOTE = ' — long edge capped at the 1280px default (sized for agent reading): for a PR, an issue or docs re-run with --max 0';
+const boxNote = (rects, capped) => 'boxed: ' + rects.map((r, i) => `${i + 1} ${named(r)}`).join(' · ') + (capped ? CAPPED_NOTE : '');
+// --crop <element>: what the picture was cropped to, and where that is, so
+// the agent checks it is the element it meant.
+const cropNote = (r, crop) => 'cropped to ' + named(r) + ': ' + crop[2] + '×' + crop[3] + ' at x=' + crop[0] + ', y=' + crop[1];
 
 // Page.captureScreenshot answers with the tab's next frame, and a background
 // tab whose page is not changing never draws one on Linux: the call hung to the
@@ -8888,7 +8892,7 @@ async function cmdShot(tab, msg) {
         const capped = (s) => msg.max == null && s < (msg.scale || 1);
         const params = { format: boxed ? 'png' : format };
         if (params.format === 'jpeg') params.quality = msg.quality ?? 80;
-        let area, how;
+        let area, how, aim, cropTo;
         // Downscale to a long edge of `max` px (0 = native). Claude resizes
         // anything past ~1568px on read anyway, so a native-res capture of a big
         // window buys file size, never detail — smaller capture, same answer.
@@ -8917,18 +8921,41 @@ async function cmdShot(tab, msg) {
           how = (r) => r.y - area.y >= 16384
             ? 'it is past the 16384 px of height a --full shot holds: take that part with --crop'
             : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> ${scrollTo(r)}) and take the shot without --full`;
-        } else if (msg.crop) {
-          // --crop x,y are viewport-relative (measure output); clip is page-absolute.
-          // Same whole-px rounding as captureViewport — fractional viewport
-          // offsets (infobar settle) would otherwise re-AA high-contrast edges
-          // between captures.
-          const m = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.getLayoutMetrics');
-          const v = m.cssVisualViewport;
-          dpr = emulatedDsf.get(tab.id) || dprOf(m);
-          params.captureBeyondViewport = true;
-          params.clip = { x: Math.round(msg.crop[0] + v.pageX), y: Math.round(msg.crop[1] + v.pageY), width: msg.crop[2], height: msg.crop[3], scale: cap(msg.crop[2], msg.crop[3]) };
-          area = { x: msg.crop[0], y: msg.crop[1], w: msg.crop[2], h: msg.crop[3] };
-          how = (r) => `the --crop rect ${msg.crop.join(',')} does not reach it: the element is at x=${Math.round(r.x)}, y=${Math.round(r.y)}, ${Math.round(r.w)}×${Math.round(r.h)} — widen the crop to hold it`;
+        } else if (msg.crop || msg.cropTo) {
+          aim = async () => {
+            let crop = msg.crop;
+            // --crop <element> (P111): its place is read here, with the
+            // debugger attached. A rect from measure is from before the
+            // debugging bar opened: the window's page is shorter by the bar
+            // during the capture, so whatever is anchored to the bottom or
+            // centred has moved (the owner's notes: 831 against 887 px).
+            // Whole px outward, so the element's own edge pixels are in.
+            if (msg.cropTo) {
+              cropTo = (await boxRects(tab.id, [{ target: msg.cropTo }], '--crop')).rects[0];
+              crop = [Math.floor(cropTo.x), Math.floor(cropTo.y), Math.ceil(cropTo.x + cropTo.w) - Math.floor(cropTo.x), Math.ceil(cropTo.y + cropTo.h) - Math.floor(cropTo.y)];
+            }
+            // --crop x,y are viewport-relative (measure output); clip is page-absolute.
+            // Same whole-px rounding as captureViewport — fractional viewport
+            // offsets (infobar settle) would otherwise re-AA high-contrast edges
+            // between captures.
+            const m = await chrome.debugger.sendCommand({ tabId: tab.id }, 'Page.getLayoutMetrics');
+            const v = m.cssVisualViewport;
+            if (cropTo) {
+              // The part of it that is on the page: a clip that starts left of
+              // the page or above it comes back blank, all of it (measured
+              // 2026-12-08, Chrome for Testing 1248: a drawer parked at -60 px).
+              const x0 = Math.max(crop[0], -Math.round(v.pageX)), y0 = Math.max(crop[1], -Math.round(v.pageY));
+              crop = [x0, y0, crop[0] + crop[2] - x0, crop[1] + crop[3] - y0];
+              if (crop[2] < 1 || crop[3] < 1) throw shotErr(`--crop ${msg.cropTo} (${cropTo.name}) is off the page's edge, at x=${Math.round(cropTo.x)}, y=${Math.round(cropTo.y)}: no scroll reaches it, so no picture can hold it — crop to an element on the page`);
+            }
+            dpr = emulatedDsf.get(tab.id) || dprOf(m);
+            params.captureBeyondViewport = true;
+            params.clip = { x: Math.round(crop[0] + v.pageX), y: Math.round(crop[1] + v.pageY), width: crop[2], height: crop[3], scale: cap(crop[2], crop[3]) };
+            area = { x: crop[0], y: crop[1], w: crop[2], h: crop[3] };
+            how = (r) => `the --crop ${msg.cropTo ? `element ${msg.cropTo} (${cropTo.name}, at ${crop.join(',')})` : `rect ${crop.join(',')}`} does not reach it: the element is at x=${Math.round(r.x)}, y=${Math.round(r.y)}, ${Math.round(r.w)}×${Math.round(r.h)} — ${msg.cropTo ? 'crop to an element that holds both' : 'widen the crop to hold it'}`;
+          };
+          // An element is looked up after the frames below have settled.
+          if (!msg.cropTo) await aim();
         } else {
           // Viewport: cssVisualViewport fields are pageX/pageY/clientWidth/
           // clientHeight (no x/y/width/height — that's what broke --scale).
@@ -8999,9 +9026,25 @@ async function cmdShot(tab, msg) {
         // this sendCommand doesn't go through it — same timing-proof removal.
         await settleFrames(tab.id);
         await removeBannerForCapture(tab.id);
-        const res = await captureScreenshot(tab.id, params);
-        if (boxed) return await drawBoxes(res.data, msg, (await boxRects(tab.id, msg.boxes)).rects, area, how, capped(params.clip.scale));
-        return `data:image/${format};base64,${res.data}`;
+        if (msg.cropTo) await aim();
+        let res = await captureScreenshot(tab.id, params);
+        // --crop <element>: look where it is now, and take the picture again
+        // if it moved while the first was taken (the debugging bar still
+        // opening, the resize a capture beyond the viewport fires on the
+        // page). Twice at most: a page that never rests gets the last one.
+        for (let again = 0; cropTo && again < 2; again++) {
+          const was = cropTo;
+          await aim();
+          if (['x', 'y', 'w', 'h'].every((k) => Math.abs(was[k] - cropTo[k]) < 0.5)) break;
+          res = await captureScreenshot(tab.id, params);
+        }
+        const cropped = cropTo ? cropNote(cropTo, [area.x, area.y, area.w, area.h]) : '';
+        if (boxed) {
+          const drawn = await drawBoxes(res.data, msg, (await boxRects(tab.id, msg.boxes)).rects, area, how, capped(params.clip.scale));
+          return cropped ? { ...drawn, note: cropped + ' · ' + drawn.note } : drawn;
+        }
+        const data = `data:image/${format};base64,${res.data}`;
+        return cropped ? { note: cropped + (capped(params.clip.scale) ? CAPPED_NOTE : ''), data } : data;
       } finally {
         await restoreBanner(tab.id, bannered);
       }

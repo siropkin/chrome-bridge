@@ -14,6 +14,7 @@
   #far { left: 100px; top: 2600px; width: 200px; height: 30px; margin: 0; }
   .copy { left: 400px; top: 300px; width: 120px; height: 24px; }
   #ghost { left: 400px; top: 380px; width: 120px; height: 24px; visibility: hidden; }
+  #dock { position: fixed; right: 0; bottom: 0; width: 200px; height: 40px; background: rgb(0, 128, 0); }
   #split { left: 600px; top: 300px; width: 200px; height: 24px; margin: 0; }
   #fine { left: 600px; top: 200px; width: 100px; height: 20px; background: repeating-linear-gradient(90deg, #000 0 0.25px, #fff 0.25px 0.5px); }
 </style>
@@ -39,6 +40,11 @@
        source: no single text node holds them -->
   <p id="split" class="at">Saved
     <b>a moment</b> ago</p>
+  <!-- P111: shot --crop <element>. A bar pinned to the window's bottom: where
+       it is depends on the window's height, which Chrome's debugging bar
+       changes while a shot runs. Green, so a crop that is on it holds nothing
+       else. -->
+  <div id="dock"></div>
   <!-- P64: stripes a quarter of a CSS px wide, finer than any screen draws.
        Only a capture drawn bigger than the screen (--crop with --scale) holds
        them as stripes; an enlarged copy of a native capture can't. -->

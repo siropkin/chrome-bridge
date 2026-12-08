@@ -521,7 +521,7 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     anything else as JSON) and prints only "saved …";
                                     top-level const/let are scoped to each call — re-running
                                     the same snippet never collides (set globals via window.x)
-  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]
+  shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]
                                     <out> ending .pdf: the page printed as Chrome's Save as
                                     PDF, as it is now in the tab (the whole page: --full is
                                     not needed; text and links kept; no picture flags; the
@@ -540,6 +540,11 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     the tree can't see); --crop takes a measure rect (CSS px,
                                     viewport-relative) and renders beyond the viewport — an
                                     off-screen or taller-than-viewport element captures whole;
+                                    or it names the element itself (--crop "#card", --crop @e7,
+                                    --crop "text=Total"): measured during the capture, so a bar
+                                    pinned to the bottom is where the picture looks (a rect from
+                                    measure is from before Chrome's debugging bar opened), and
+                                    the answer says what the picture was cropped to;
                                     --full = whole page (16384px cap), exclusive with --crop;
                                     --box draws a numbered red box around an element (repeat
                                     it: boxes are numbered in the order given), --label names
