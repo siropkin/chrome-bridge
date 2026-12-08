@@ -259,7 +259,12 @@ s_interact() {
   local st
   st=$("${CLI[@]}" eval rich.html "JSON.stringify({name:document.getElementById('name').value, sel:document.getElementById('sel').value, auto:document.getElementById('auto').value, drop:document.getElementById('drop-state').textContent, ce:document.getElementById('ce').textContent})")
   echo "$st" > "$OUT/03-state.json"
-  for pair in '"name":"Ivan Test"' '"sel":"b"' '"auto":"apple valley"' 'POINTER-DROPPED' '"ce":"pasted via bridge' ; do
+  # The drop: #drag-src is draggable, so the drag goes as real input, and whether
+  # Chrome starts its own drag and drop (pointercancel, then drop: HTML5-DROPPED)
+  # or the pointer events run on (pointerup on the target: POINTER-DROPPED)
+  # depends on the window (a background tab on macOS: the first; CI: the second).
+  # Either is the drop landing on the target.
+  for pair in '"name":"Ivan Test"' '"sel":"b"' '"auto":"apple valley"' '"drop":" (POINTER|HTML5)-DROPPED"' '"ce":"pasted via bridge' ; do
     assert_grep "page state $pair" "$OUT/03-state.json" "$pair"
   done
   # #31 rich paste: markup into an owning-model editor arrives as text/html
