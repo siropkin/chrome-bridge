@@ -4804,12 +4804,18 @@ const pasteSrc = (target, value, html) => `(async () => {
   }
   if (ce && !handled && later) await turn(30);
   const copies = gained(read());
+  // A paste handler that took the field out of the page (a dialog that
+  // closes as it uploads what was pasted, its frame with it): the text went
+  // where the page sent it, and "pasted" said nothing of the box being gone
+  // (P110). A frame taken out has no window any more.
+  const left = el.isConnected === false || !el.ownerDocument.defaultView;
   // The step is what worked in the chat box this was found in. It names what
   // type --trusted does with a line break, and type's own limit: a doubled
   // text is often long, and the step must not end in a refusal or a send.
   const at = sel || '<@ref|css>';
   const twice = copies >= 2 ? " — ⚠ the field now holds this text " + copies + " times: the page's own paste handler put it in as well. Before you send or save it: clear <match> " + at + ", then type <match> " + at + " --trusted -- <text>, a line at a time (--trusted sends a line break as the Enter key, and a chat box sends on Enter) and 2000 characters at most each time" : '';
-  return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '') + twice;
+  const gone = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran. Before you paste again, snap to see where the text went";
+  return 'pasted ' + text.length + ' chars' + (asHtml ? ' (html)' : '') + ' into ' + (sel || '<' + el.tagName.toLowerCase() + '>') + (handled ? ' (editor paste handler)' : '') + (left ? gone : twice);
 })()`;
 
 // snap --find: Nano-picked shortlist.

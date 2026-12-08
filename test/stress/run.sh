@@ -1726,6 +1726,14 @@ s_type() {
   "${CLI[@]}" eval "x=shadow" "'keys ' + inner('keys').textContent" --profile "$P1" >>"$OUT/type-host-key.log" 2>&1
   assert_grep "a key aimed at a component that delegates focus goes to the field inside it" "$OUT/type-host-key.log" '^pressed Enter on <input>$'
   assert_grep "and that field's own listener ran" "$OUT/type-host-key.log" '^keys name:Enter $'
+  # P110: a paste handler that takes its own frame out of the page (a
+  # paste-to-upload dialog that closes): the answer said "pasted 56 chars"
+  # of a box that was gone.
+  "${CLI[@]}" eval "x=shadow" "document.getElementById('gone').contentDocument.getElementById('g').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" paste "x=shadow" --profile "$P1" -- "$said" >"$OUT/type-paste-gone.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "'frame there: ' + !!document.getElementById('gone')" --profile "$P1" >>"$OUT/type-paste-gone.log" 2>&1
+  assert_grep "a paste whose handler took the field out of the page says so" "$OUT/type-paste-gone.log" '^pasted 56 chars into <div> — ⚠ the field is no longer in the page: .*snap to see where the text went$'
+  assert_grep "(the fixture's handler did take its frame out)" "$OUT/type-paste-gone.log" '^frame there: false$'
   "${CLI[@]}" eval "x=shadow" "inner('next').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "x=shadow" '#name' --profile "$P1" >"$OUT/type-shadow-click.log" 2>&1
   assert_grep "a click that moves the focus inside one component is an effect" "$OUT/type-shadow-click.log" '^clicked #name$'

@@ -1448,7 +1448,12 @@ test('paste counts the page\'s timers without changing whose they are, sees a ti
   assert.deepEqual([top.setTimeout === topsOwn, around.timers, topTimers], [true, [0, 0, 30], [5]], 'both windows have their setTimeout back, and the waits were on the field\'s window');
   // A paste handler that takes the frame out of the page: its window runs no timer again, and the script waits on its own.
   const gone = pasteBox((ev, el) => { el.ownerDocument.defaultView.gone = true; el.ownerDocument.defaultView = null; }, { top });
-  assert.equal(await Promise.race([gone.paste(said), new Promise((r) => setTimeout(() => r('no answer in 300 ms'), 300))]), 'pasted 19 chars into #box');
+  const GONE = " — ⚠ the field is no longer in the page: the page's own paste handler took it out while the paste ran. Before you paste again, snap to see where the text went";
+  assert.equal(await Promise.race([gone.paste(said), new Promise((r) => setTimeout(() => r('no answer in 300 ms'), 300))]), 'pasted 19 chars into #box' + GONE, 'and says the box is gone (P110: it said "pasted" of a box that was gone)');
+  const removed = pasteBox((ev, el) => { el.isConnected = false; });
+  assert.equal(await removed.paste(said), 'pasted 19 chars into #box' + GONE, 'a box its handler took out of the top page');
+  const kept = pasteBox((ev, el) => { el.isConnected = true; });
+  assert.equal(await kept.paste(said), 'pasted 19 chars into #box', 'a box still in the page gets no such line');
   // Two pastes on one tab at once: the second wraps the first one's count, and each puts back what is under its own.
   const two = pasteBox(), theirs = two.view.setTimeout;
   await Promise.all([two.paste(said), two.paste(said)]);

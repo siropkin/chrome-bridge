@@ -17,6 +17,8 @@
   <!-- A same-origin frame that holds a field (an editor's box, P110): while the caret is
        there, document.activeElement is the <iframe>. -->
   <iframe id="frame" title="Framed field" srcdoc="<input id=f aria-label=Framed><p id=k></p>"></iframe>
+  <!-- A box whose paste closes the frame it is in (a paste-to-upload dialog, P110). -->
+  <iframe id="gone" title="A box its paste closes" srcdoc="<div id=g contenteditable=true style='min-height:1.4em;border:1px solid #999'></div>"></iframe>
   <script>
     customElements.define('my-field', class extends HTMLElement {
       constructor() {
@@ -45,6 +47,8 @@
     const frame = document.getElementById('frame');
     frame.addEventListener('load', () => { const d = frame.contentDocument; d.getElementById('f').addEventListener('keydown', (e) => { d.getElementById('k').textContent += 'f:' + e.key + ' '; }); });
     window.framed = (id) => frame.contentDocument.getElementById(id);
+    const gone = document.getElementById('gone');
+    gone.addEventListener('load', () => gone.contentDocument.getElementById('g').addEventListener('paste', () => gone.remove()));
   </script>
 </body>
 </html>
