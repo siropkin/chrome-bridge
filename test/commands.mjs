@@ -196,8 +196,31 @@ test('render: eval truncates past 50000 chars, every other command is untouched'
   const small = C.render(await parse('eval m 1+1'), { x: 1 });
   assert.equal(small.text, '{"x":1}');
   const big = C.render(await parse('eval m 1+1'), 'x'.repeat(50_010));
-  assert.equal(big.text.length, 50_000 + '\n… eval output truncated at 50000 chars — return less (select narrower, slice in-page) or fetch --out the data instead'.length);
-  assert.ok(big.text.startsWith('x'.repeat(50_000) + '\n… eval output truncated at 50000 chars'));
+  assert.equal(big.text, 'x'.repeat(50_000) + '\n… eval output truncated at 50000 chars — return less (select narrower, slice in-page), or save it whole: eval <match> <js|-> --out <file>');
+  // --out (P111): the caller writes the text to the file, so none of it is cut.
+  assert.equal(C.render(await parse('eval m 1+1 --out big.txt'), 'x'.repeat(50_010)).text, 'x'.repeat(50_010));
+});
+
+test('eval --out (P111): a word of its own anywhere, a file name checked like every other, never on the wire', async () => {
+  const want = { name: 'eval', msg: { type: 'eval', urlMatch: 'm', code: 'rows()', world: 'auto' }, view: { outFile: 'rows.json' } };
+  assert.equal(json(await parse('eval m rows() --out rows.json')), json(want));
+  assert.equal(json(await parse('eval --out rows.json m rows()')), json(want), 'before the match too, like --world');
+  assert.equal(json((await parse('eval m rows() --out rows.json --world main')).view), json({ outFile: 'rows.json' }));
+  assert.equal(json((await parse('eval m rows()')).view), json({ outFile: null }));
+  assert.equal((await parse('eval m "a --out b"')).msg.code, 'a --out b', 'code that is one argument is never read for the flag');
+  await assert.rejects(() => parse('eval m rows() --out'), /^Error: --out needs a file name: eval <match> <js\|-> --out <file>$/);
+  await assert.rejects(() => parse('eval m rows() --out --world'), /^Error: '--world' is where the file name goes, but it starts with '-' like a flag — the form is: eval <match> <js\|-> --out <file>/);
+  await assert.rejects(() => parse('eval m --out f.txt'), /^Error: usage: eval <match> <js\|-> \[--out file\]$/);
+  // A batch line (and Cloud Bridge's chrome tool): the code rides as written, the flag is split off its end.
+  const split = (line) => json(C.splitLine(line).argv);
+  assert.equal(split('eval m document.querySelector("a").href --out a.txt'), json(['eval', 'm', 'document.querySelector("a").href', '--out', 'a.txt']));
+  assert.equal(split('eval m "rows()" --out "my rows.json"'), json(['eval', 'm', 'rows()', '--out', 'my rows.json']));
+  assert.equal(split('eval m "rows()" --out r.json --world main'), json(['eval', 'm', 'rows()', '--world', 'main', '--out', 'r.json']));
+  assert.equal(split('eval m "rows()" --world main --out r.json'), json(['eval', 'm', 'rows()', '--world', 'main', '--out', 'r.json']));
+  assert.equal(split('eval m document.title = "x --out y"'), json(['eval', 'm', 'document.title = "x --out y"']), 'a string the code ends with stays code');
+  assert.equal(split('eval m n --out'), json(['eval', 'm', 'n --out']), 'no file name after it: code, as before');
+  assert.throws(() => C.splitLine('eval m --out f.txt'), /usage: eval <match> <js\|-> \[--out file\]/);
+  assert.equal(C.replayLine((await parse('eval m rows() --out rows.json')).msg), 'eval m rows()', 'a replay prints: the file was the caller\'s');
 });
 
 test('replyWarnings: server warnings, then page errors with control characters stripped', () => {

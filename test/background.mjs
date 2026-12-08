@@ -4252,10 +4252,11 @@ test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — 
   assert.match(ws.sent.find((m) => m.id === 'up').result.content[0].text, /^the connection to Cloud Bridge dropped before it answered$/);
 });
 
-test('cloud: fetch --out and net --har hand the file to the hub and return its link (no disk here)', async () => {
+test('cloud: fetch --out, eval --out and net --har hand the file to the hub and return its link (no disk here)', async () => {
   const results = {
     fetch: (m) => (m.url.endsWith('.png') ? { status: 200, ct: 'image/png', binary: true, body: 'iVBORw0KGgo=' } : { status: 200, ct: 'application/json; charset=utf-8', body: '{"a":1}' }),
     net: () => ({ lines: 'GET 200 https://github.com/api', har: { log: { version: '1.2', entries: [{ request: { headers: [{ name: 'Cookie', value: 's=1' }] } }] } } }),
+    eval: (m) => (m.code === 'rows()' ? { rows: 'r'.repeat(60_000) } : 'x'.repeat(60_000)),
   };
   const h = await cloudArm({ handle: (msg) => results[msg.type]?.(msg) ?? 'ok' });
   const { call, ws } = h;
@@ -4289,7 +4290,20 @@ test('cloud: fetch --out and net --har hand the file to the hub and return its l
   assert.equal(kept[2].name, 'capture.har');
   assert.deepEqual(JSON.parse(kept[2].text).log.entries[0].request.headers, [{ name: 'Cookie', value: 's=1' }]);
   assert.equal(net.content[2].type, 'resource_link');
+  // eval --out (P111): the whole result, past the 50,000 characters a printed one is cut at; an object goes as JSON.
+  const cut = await call('chrome', { command: 'eval github big()' });
+  assert.match(h.text(cut), /^x{50000}\n… eval output truncated at 50000 chars — return less \(select narrower, slice in-page\), or save it whole: eval <match> <js\|-> --out <file>$/);
+  const whole = await call('chrome', { command: 'eval github big() --out /tmp/out/big.txt' });
+  assert.equal(whole.isError, false);
+  assert.deepEqual(kept[3], { name: 'big.txt', mimeType: 'text/plain', text: 'x'.repeat(60_000) }, 'the result whole, and only the file name');
+  assert.match(whole.content[0].text, /^saved big\.txt \(59 KB, 60000 characters\) → https:\/\/hub\.test\/files\//);
+  assert.equal(whole.content[1].type, 'resource_link');
+  await call('chrome', { command: 'eval github rows() --out rows.json' });
+  assert.deepEqual({ ...kept[4], text: kept[4].text.length }, { name: 'rows.json', mimeType: 'application/json', text: 60_011 });
   hub = 'full';
+  const lost = await call('chrome', { command: 'eval github big() --out big.txt' });
+  assert.equal(lost.isError, true);
+  assert.match(h.text(lost), /^big\.txt wasn't saved: Cloud Bridge keeps no more files today/);
   const full = await call('chrome', { command: 'net github --har capture.har' });
   assert.equal(full.isError, true);
   assert.equal(full.content[0].text, 'GET 200 https://github.com/api', 'the capture still comes back');
@@ -4426,11 +4440,11 @@ test('cloud: refusals name the next step and run nothing', async () => {
   // P51: `help snap` was an unknown word and `snap --help` looked for a tab named --help.
   const snapHelp = 'usage: snap <match> [css|@ref] [--diff] [--href] [--skeleton] [--no-fold] [--find "nl"] [--text [--from N]]\nOr call chrome_snap / chrome_text: a typed tool takes named arguments and describes each.';
   for (const command of ['help snap', 'snap --help', 'help snap github']) assert.deepEqual([text(await call('chrome', { command })), (await call('chrome', { command })).isError], [snapHelp, false], command);
-  assert.equal(text(await call('chrome', { command: 'help eval' })), 'usage: eval <match> <js|->', 'a command with no typed tool and no file: its usage line alone');
+  assert.equal(text(await call('chrome', { command: 'help note' })), 'usage: note <match> <text>', 'a command with no typed tool and no file: its usage line alone');
   assert.match(text(await call('chrome', { command: 'help shot' })), /^usage: shot <match> <out> .*\nThrough Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how\.\nOr call chrome_shot: /);
   assert.equal(text(await call('chrome', { command: 'paste --help' })), 'usage: paste <match> [@ref|css] [--diff] [--html] [-- <text>]\nThrough Cloud Bridge there is no clipboard to read: give the text after --.');
   const evalHelp = await call('chrome', { command: 'eval --help' }); // eval's line is split by hand, before any of this (review)
-  assert.deepEqual([text(evalHelp), evalHelp.isError], ['usage: eval <match> <js|->', false]);
+  assert.deepEqual([text(evalHelp), evalHelp.isError], ["usage: eval <match> <js|-> [--out file]\nThrough Cloud Bridge the part that is a file on the CLI's computer differs: the chrome tool's description says how.", false]);
   for (const command of ['help', 'help help']) assert.match(text(await call('chrome', { command })), /^Commands: tabs, .*\. One command's form: help <command>$/);
   assert.match(text(await call('chrome', { command: 'help frobnicate' })), /^Unknown command: frobnicate\. Commands: tabs, /);
   assert.match(text(await call('chrome', { command: 'help start' })), /^start manages the user's local chrome-bridge install/);

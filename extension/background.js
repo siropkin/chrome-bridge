@@ -976,7 +976,7 @@ async function askFiles(link, msg, ends) {
   msg.files = files;
 }
 
-// fetch --out / net --har over the cloud: there is no disk here, so the hub
+// fetch --out / eval --out / net --har over the cloud: there is no disk here, so the hub
 // keeps the file for an hour and answers with a link that opens only for the
 // signed-in Cloud Bridge account (a HAR carries cookies). The AI app gets it as
 // a resource_link it can read back with resources/read.
@@ -1406,6 +1406,16 @@ async function cloudRun(link, parsed, sent, report, ask) {
     out = C.render(parsed, reply.result);
   } catch (err) {
     return cloudText(errMsg(err), true);
+  }
+  // eval --out (P111): the result whole, as a link, like fetch --out.
+  if (parsed.name === 'eval' && parsed.view?.outFile) {
+    const post = warnings.length ? [{ type: 'text', text: warnings.join('\n') }] : [];
+    try {
+      const kept = await cloudKeep(link, parsed.view.outFile, typeof reply.result === 'string' ? 'text/plain' : 'application/json', { text: out.text }, `${out.text.length} characters`);
+      return { content: [...kept, ...post], isError: false };
+    } catch (err) {
+      return { content: [{ type: 'text', text: errMsg(err) }, ...post], isError: true };
+    }
   }
   return cloudText([out.text, ...out.warnings, ...warnings].join('\n'));
 }

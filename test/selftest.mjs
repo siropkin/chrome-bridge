@@ -873,6 +873,16 @@ try {
   // eval output cap: 60K in, 50K + a named-remedy note out.
   const evBig = await cli('eval', 'example.com', 'BIGEVAL');
   assert(evBig.status === 0 && evBig.stdout.length < 51000 && evBig.stdout.includes('truncated at 50000 chars'), 'cli eval caps huge output with a truncation note', `len=${evBig.stdout.length}`);
+  // eval --out (P111): the same 60K whole in a file, and only "saved …" printed.
+  const evOutDir = join(tmpdir(), `bridge-selftest-eval-${process.pid}`); // not there yet: --out makes the folder, as shot does
+  const evOutFile = join(evOutDir, 'big.txt');
+  const evOut = await cli('eval', 'example.com', 'BIGEVAL', '--out', evOutFile);
+  assert(evOut.status === 0 && evOut.stdout === `saved ${evOutFile} (59 KB)\n` && fs.readFileSync(evOutFile, 'utf8') === 'y'.repeat(60_000), 'cli eval --out saves the whole result and prints only the saved line', evOut.stdout.slice(0, 200) + evOut.stderr);
+  const evOutJson = await cli('eval', 'example.com', 'document.title', '--out', evOutFile);
+  assert(evOutJson.status === 0 && JSON.parse(fs.readFileSync(evOutFile, 'utf8')).match === 'example.com', 'cli eval --out saves a result that is no string as JSON', evOutJson.stdout + evOutJson.stderr);
+  fs.rmSync(evOutDir, { recursive: true, force: true });
+  const evOutBad = await cli('eval', 'example.com', 'document.title', '--out');
+  assert(evOutBad.status !== 0 && evOutBad.stderr.includes('--out needs a file name: eval <match> <js|-> --out <file>'), 'cli eval --out with no file name is refused with the form', evOutBad.stdout + evOutBad.stderr);
   const evSmall = await cli('eval', 'example.com', 'document.title');
   assert(evSmall.status === 0 && !evSmall.stdout.includes('truncated'), 'cli eval small output passes through uncapped', evSmall.stdout + evSmall.stderr);
 

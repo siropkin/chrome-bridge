@@ -515,8 +515,10 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     The person can also start it from the extension's
                                     popup (Point at an element for my agent) and paste
                                     you the line: id:<tab> @eN --profile <p> — …
-  eval <match> <js|->               '-' reads JS from stdin; output
-                                    caps at 50K chars — return less (slice in-page), or fetch --out;
+  eval <match> <js|-> [--out file]  '-' reads JS from stdin; output
+                                    caps at 50K chars — return less (slice in-page), or
+                                    --out file saves the whole result (a string as it is,
+                                    anything else as JSON) and prints only "saved …";
                                     top-level const/let are scoped to each call — re-running
                                     the same snippet never collides (set globals via window.x)
   shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop x,y,w,h] [--full] [--diff] [--box <css|@ref> [--label text]]... [--title text]
@@ -1578,7 +1580,16 @@ async function runCommand(cmdName, args) {
 
     case 'eval': {
       const parsed = await parse([cmdName, ...args], io);
-      emit(render(parsed, await cmd(parsed.msg)));
+      const shown = render(parsed, await cmd(parsed.msg));
+      const { outFile } = parsed.view;
+      if (!outFile) emit(shown);
+      else {
+        // --out (P111): the result whole, past the printout's 50K cut — what
+        // callers read back part by part from a window variable before.
+        fs.mkdirSync(dirname(outFile), { recursive: true });
+        fs.writeFileSync(outFile, shown.text);
+        console.log(`saved ${outFile} (${Math.round(Buffer.byteLength(shown.text) / 1024)} KB)`);
+      }
       break;
     }
 
