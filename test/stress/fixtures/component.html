@@ -14,6 +14,9 @@
   <input id="outside" aria-label="Outside the component">
   <my-field></my-field>
   <my-button id="dead"></my-button>
+  <!-- A same-origin frame that holds a field (an editor's box, P110): while the caret is
+       there, document.activeElement is the <iframe>. -->
+  <iframe id="frame" title="Framed field" srcdoc="<input id=f aria-label=Framed><p id=k></p>"></iframe>
   <script>
     customElements.define('my-field', class extends HTMLElement {
       constructor() {
@@ -38,6 +41,10 @@
       }
     });
     window.inner = (id) => document.querySelector('my-field').shadowRoot.getElementById(id);
+    // The frame's field writes down every key it gets.
+    const frame = document.getElementById('frame');
+    frame.addEventListener('load', () => { const d = frame.contentDocument; d.getElementById('f').addEventListener('keydown', (e) => { d.getElementById('k').textContent += 'f:' + e.key + ' '; }); });
+    window.framed = (id) => frame.contentDocument.getElementById(id);
   </script>
 </body>
 </html>

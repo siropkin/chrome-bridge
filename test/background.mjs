@@ -1281,6 +1281,21 @@ test('trusted typing takes an element with an EditContext as a text field (P61: 
   assert.throws(() => focused({ tagName: 'MY-FIELD', shadowRoot: { activeElement: null } }), /no text field focused/, 'a host whose root holds no focus is no field');
 });
 
+test('press sends a key with no target to the field in a same-origin frame or a component, and one aimed at a component that delegates focus to the field inside it (P110: the <iframe> and the host got it, past the field\'s own listeners)', () => {
+  const built = vm.runInContext('pressSrc("Enter", "")', loadWorker());
+  const into = vm.runInContext(`(${/const into = (\(el\) => \{[^\n]*\});/.exec(built)[1]})`, vm.createContext({ shadowOf: (e) => e.shadowRoot || null }));
+  const field = { tagName: 'INPUT' };
+  assert.equal(into({ tagName: 'IFRAME', contentDocument: { activeElement: field } }), field, 'the caret in a same-origin frame');
+  assert.equal(into({ tagName: 'IFRAME', contentDocument: { activeElement: { tagName: 'MY-FIELD', shadowRoot: { activeElement: field } } } }), field, 'a component inside a frame');
+  assert.equal(into({ tagName: 'MY-FIELD', shadowRoot: { activeElement: { tagName: 'IFRAME', contentDocument: { activeElement: field } } } }), field, 'a frame inside a component');
+  const other = { tagName: 'IFRAME', contentDocument: null };
+  assert.equal(into(other), other, 'a frame from another website stays the frame');
+  const sealed = { tagName: 'IFRAME', get contentDocument() { throw new Error('blocked'); } };
+  assert.equal(into(sealed), sealed, 'a frame that throws on the look stays the frame');
+  // Before the target's focus() and after it: focusing a frame resets its caret, and a host that delegates focus hands it on.
+  assert.match(built, /let el = into\(sel \? mustQuery\(sel\) : document\.activeElement \|\| document\.body\);\n\s*if \(sel\) \{\n\s*el\.focus\?\.\(\);\n\s*el = into\(el\);/);
+});
+
 // P94: the page's half of paste, on a stub editor. Real editors (Quill 1's
 // hidden box, a composer that looks for pictures): the stress suite's type
 // section, fixtures/composer.html.

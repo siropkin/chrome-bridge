@@ -1712,6 +1712,20 @@ s_type() {
   "${CLI[@]}" eval "x=shadow" "inner('keys').textContent + '· focus on ' + document.querySelector('my-field').shadowRoot.activeElement?.id" --profile "$P1" >>"$OUT/type-shadow-key.log" 2>&1
   assert_grep "a key with no target goes to the field in the shadow root" "$OUT/type-shadow-key.log" '^pressed Enter on <input>$'
   assert_grep "and the field's own listener ran (it moved the focus on)" "$OUT/type-shadow-key.log" '^name:Enter · focus on next$'
+  # P110: the caret in a same-origin frame (an editor's box): a key with no
+  # target went to the <iframe> element and read "no observable page effect";
+  # a target that names a component that delegates focus kept the key on the
+  # host, past the field the focus had just been put in.
+  "${CLI[@]}" eval "x=shadow" "framed('f').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" press "x=shadow" Enter --profile "$P1" >"$OUT/type-frame-key.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "'keys ' + framed('k').textContent" --profile "$P1" >>"$OUT/type-frame-key.log" 2>&1
+  assert_grep "a key with no target goes to the field in a same-origin frame" "$OUT/type-frame-key.log" '^pressed Enter on <input>$'
+  assert_grep "and the frame's own listener ran" "$OUT/type-frame-key.log" '^keys f:Enter $'
+  "${CLI[@]}" eval "x=shadow" "inner('keys').textContent = ''; document.getElementById('outside').focus(); 'reset'" --profile "$P1" >/dev/null 2>&1
+  "${CLI[@]}" press "x=shadow" Enter 'my-field' --profile "$P1" >"$OUT/type-host-key.log" 2>&1
+  "${CLI[@]}" eval "x=shadow" "'keys ' + inner('keys').textContent" --profile "$P1" >>"$OUT/type-host-key.log" 2>&1
+  assert_grep "a key aimed at a component that delegates focus goes to the field inside it" "$OUT/type-host-key.log" '^pressed Enter on <input>$'
+  assert_grep "and that field's own listener ran" "$OUT/type-host-key.log" '^keys name:Enter $'
   "${CLI[@]}" eval "x=shadow" "inner('next').focus(); 'focused'" --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" click "x=shadow" '#name' --profile "$P1" >"$OUT/type-shadow-click.log" 2>&1
   assert_grep "a click that moves the focus inside one component is an effect" "$OUT/type-shadow-click.log" '^clicked #name$'

@@ -6136,13 +6136,17 @@ async function aimedStill(p, look) {
 const pressSrc = (keyIn, target) => `(async () => {
   ${DEEPQ}
   const sel = ${JSON.stringify(target || '')}, keyIn = ${JSON.stringify(keyIn)};
-  let el = document.activeElement || document.body;
   // A key goes to the field that holds the focus, also inside a component's
-  // open shadow root: sent to the host, the field's own listeners never saw it (P97).
-  while (shadowOf(el)?.activeElement) el = shadowOf(el).activeElement;
+  // open shadow root (P97) or a same-origin frame (P110): sent to the host or
+  // to the <iframe>, the field's own listeners never saw it. The same descent
+  // as paste's, before the target's focus() (focusing an <iframe> resets its
+  // document's caret to <body>) and after it (a component that delegates
+  // focus puts it on the field inside).
+  const into = (el) => { try { for (let inner; (inner = shadowOf(el)?.activeElement || (el.tagName === 'IFRAME' && el.contentDocument?.activeElement)); ) el = inner; } catch {} return el; };
+  let el = into(sel ? mustQuery(sel) : document.activeElement || document.body);
   if (sel) {
-    el = mustQuery(sel);
     el.focus?.();
+    el = into(el);
   }
   const MODS = { Control:'ctrlKey', Ctrl:'ctrlKey', Shift:'shiftKey', Alt:'altKey', Meta:'metaKey', Cmd:'metaKey', Command:'metaKey' };
   const o = { bubbles: true, cancelable: true, composed: true };
