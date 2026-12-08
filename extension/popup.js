@@ -87,6 +87,9 @@ function render() {
   // sign-out in Settings answers with it, before the next bridge-state).
   const c = cloudState;
   const cloudUp = !!(c?.paired && c.enabled && c.connected);
+  // Whose Cloud Bridge account, where a person looks first (a code can be
+  // approved under another account than they meant). Empty with a hub that sends no name.
+  const cloudAs = cloudUp && c.login ? ' as @' + c.login : '';
   $('cloud-wait').hidden = !c?.pairing;
   // The rating ask waits until it has worked: this profile's own local link, or the cloud link.
   $('rate').hidden = !(bridgeState?.connected === true || cloudUp);
@@ -105,7 +108,7 @@ function render() {
     if (cloudUp) {
       showIdle();
       if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
-      else setStatus('Ready for cloud AI apps', 'ok');
+      else setStatus('Ready for cloud AI apps' + cloudAs, 'ok');
       return;
     }
     // Nor while a code waits: someone who came for Claude.ai clicked Connect,
@@ -151,7 +154,7 @@ function render() {
   else if (askState === 'unread') setStatus('Agents are refused: check ⚙ Settings', 'warn');
   else if (askState) setStatus('Ready: agents need your Allow first', 'ok');
   else if (busy) setStatus(`AI is working in ${n} tab${n > 1 ? 's' : ''}`, 'busy');
-  else setStatus('Ready for your AI agent', 'ok');
+  else setStatus('Ready for your AI agent' + (cloudAs && ' · cloud AI apps' + cloudAs), 'ok');
   if (bridgeState) showIdle(); // the tab ID stays copyable while the agent works
 }
 

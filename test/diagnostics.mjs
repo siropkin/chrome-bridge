@@ -1042,6 +1042,20 @@ test('popup: a cloud connection on its way shows on the first screen — a waiti
   }
 });
 
+test('popup: the first screen names the Cloud Bridge account while the cloud link is up (P113)', async () => {
+  const up = { paired: true, enabled: true, connected: true, hub: 'https://cb.example', profile: 'poplar', pairing: null, notice: '', login: 'octo-cat' };
+  for (const [name, healthDown, local, cloud, status] of [
+    ['cloud only', true, false, up, 'Ready for cloud AI apps as @octo-cat'],
+    ['local and cloud', false, true, up, 'Ready for your AI agent · cloud AI apps as @octo-cat'],
+    ['a hub that sends no name', true, false, { ...up, login: '' }, 'Ready for cloud AI apps'],
+    ['local, cloud link down: no name', false, true, { ...up, connected: false }, 'Ready for your AI agent'],
+  ]) {
+    const { element, settle } = popupHarness(async (m) => (m.type === 'bridge-state' ? { count: 0, active: false, connected: local, profile: 'poplar', cloud } : {}), { tab: { id: 7 }, healthDown });
+    await settle();
+    assert.equal(element('status-text').textContent, status, name);
+  }
+});
+
 test('popup: the first screen follows a sign-out made in Settings', async () => {
   let cloud = { paired: true, enabled: true, connected: true, hub: 'https://cb.example', profile: 'poplar', pairing: null, notice: '' };
   const { element, settle } = popupHarness(async (m) => {
