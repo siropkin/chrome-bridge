@@ -328,6 +328,9 @@ const USAGE = `chrome-bridge CLI — drive the user's real Chrome. One command's
                                     popup's Copy button — targets exactly that tab, no ambiguity
                                     (ids die on browser restart. A tab Chrome replaces gets a new
                                     id: the old one goes on naming it, and a ⚠ line says the new one).
+                                    Every row says which window its tab is in ("window": rows with
+                                    the same number share a window; "active":true is the front tab
+                                    of its own window, one per window).
                                     A driven tab's row names the AI session that drove it last
                                     ("session"): BRIDGE_SESSION=<name> in the environment, else
                                     Claude Code's own session id (its first 8 characters)

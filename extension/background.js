@@ -9932,6 +9932,7 @@ async function handle(msg) {
       id: t.id,
       url: t.url, // whole — agents pick their <match> substring from this
       title: (t.title || '').slice(0, 80),
+      window: t.windowId, // rows with the same number share a window (P115: a tab moved into another window was seen by nobody); active is per window
       ...(t.groupId !== -1 ? { group: gTitles.get(t.groupId) ?? '' } : {}), // strip visibility: the Bridge group is one of the driven-tab markers
       ...(t.active ? { active: true } : {}),
       ...(drivenTabs.has(t.id) ? { driven: true } : {}),

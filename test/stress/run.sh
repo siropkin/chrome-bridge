@@ -1008,6 +1008,11 @@ s_marks() {
     "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "with a popup window as the profile's last-used one, a driven tab is grouped in its own window" || bad "with a popup window as the profile's last-used one, the driven tab is not grouped"
     "${CLI[@]}" release "static.html?x=marks" >/dev/null
   fi
+  # P115: every tabs row says which window its tab is in, and the popup's tab
+  # is in another one than the page that opened it.
+  "${CLI[@]}" tabs --profile "$P1" >"$OUT/07-window.log" 2>&1
+  n=$(node -e 'const rows = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const at = (m) => rows.find((r) => String(r.url).includes(m))?.window; const page = at("popup.html?x=marks"), pop = at("static.html?x=popwin"); console.log(rows.every((r) => Number.isInteger(r.window)) && page !== pop ? "ok" : "page " + page + ", popup " + pop + ", rows with no window: " + rows.filter((r) => !Number.isInteger(r.window)).length);' "$OUT/07-window.log" 2>&1)
+  if [ "$n" = ok ]; then ok "every tabs row says which window its tab is in, and the popup's tab is in another one than its opener"; else bad "tabs rows and their windows: $n (see out/07-window.log)"; fi
   "${CLI[@]}" close "static.html?x=popwin" --all --profile "$P1" >/dev/null 2>&1
   "${CLI[@]}" close "popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
   if [ -n "$app0" ]; then

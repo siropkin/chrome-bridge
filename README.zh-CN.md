@@ -290,7 +290,7 @@ node cli.mjs extreload   # 仅限解压安装,且 health 提示时才需要
 
 **多个 Chrome 配置。** 在每个配置里加载扩展即可,智能体可以并行驱动它们。如果多个配置里都有匹配的标签页,命令会被拒绝,直到智能体用 `--profile <name>` 指明(`cli.mjs profiles` 会列出它们),或在环境变量里设 `BRIDGE_PROFILE=<name>`,对整个任务生效。这样智能体绝不会在你以为操作工作浏览器时点进个人浏览器。不要在同一个配置里同时加载应用商店版和解压版,桥接器同样会拒绝并提示你移除其中一个。
 
-**多个 AI 会话。** 每条命令都带着发出它的会话名:环境变量 `BRIDGE_SESSION=<name>`,未设置时用 Claude Code 自己的会话 id。`tabs` 会在每个被驱动的标签页上显示它(`"session":"<name>"`,即最后驱动该标签页的会话),`watch` 和 `history` 的每一行也会显示(`[<name>]`),这样一个会话能分清别的会话的标签页,你也能看到谁做了什么。同一会话的助手(子智能体)共用它的 Claude Code id:并行驱动 Chrome 的助手需要各自设置 `BRIDGE_SESSION`。会给每个标签页一个 id 的终端应用,可以在 shell 配置里把 `BRIDGE_SESSION` 设成它。当智能体在某个标签页里等你操作时(`wait --human`、`pick`),该标签页的行还会写着 `"handoff":"wait"` 或 `"handoff":"pick"`,这样的应用就能提醒你轮到你了。
+**多个 AI 会话。** 每条命令都带着发出它的会话名:环境变量 `BRIDGE_SESSION=<name>`,未设置时用 Claude Code 自己的会话 id。`tabs` 会在每个被驱动的标签页上显示它(`"session":"<name>"`,即最后驱动该标签页的会话),`watch` 和 `history` 的每一行也会显示(`[<name>]`),这样一个会话能分清别的会话的标签页,你也能看到谁做了什么。同一会话的助手(子智能体)共用它的 Claude Code id:并行驱动 Chrome 的助手需要各自设置 `BRIDGE_SESSION`。会给每个标签页一个 id 的终端应用,可以在 shell 配置里把 `BRIDGE_SESSION` 设成它。当智能体在某个标签页里等你操作时(`wait --human`、`pick`),该标签页的行还会写着 `"handoff":"wait"` 或 `"handoff":"pick"`,这样的应用就能提醒你轮到你了。每一行还写着该标签页所在的 Chrome 窗口(`"window":<编号>`:编号相同的行在同一个窗口里)。
 
 **AI 功能。** `ask`、`snap --find` 和 `console --ask` 使用 Chrome 内置的 Gemini Nano,需要 Chrome ≥ 148(它们在页面里运行,Prompt API 在页面中比在扩展中晚提供)。这些命令在 Chrome 已有模型后才使用它,不会自己触发下载(数 GB;在任意页面的 DevTools 控制台运行 `await LanguageModel.create()` 可触发)。Chrome 只在桌面电脑上提供该模型:Chrome 配置文件所在磁盘至少有 22 GB 可用空间,并且显存超过 4 GB,或内存 16 GB 且 CPU 4 核以上([Chrome 的要求](https://developer.chrome.com/docs/ai/prompt-api));没有它,其他命令照常工作。
 

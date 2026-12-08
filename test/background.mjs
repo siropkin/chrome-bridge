@@ -7542,3 +7542,16 @@ test('P114: after a hand-off nobody acted in the pill says it is still the perso
   assert.ok(cut('chrome.tabs.onRemoved.addListener((tabId) => {', 'function remapTabId(').includes('  stillTurnEnd(tabId);'), 'a closed tab');
   assert.ok(source.includes('  pillBusy.delete(oldTabId);\n  stillTurnEnd(oldTabId); // its timer names the old id'), 'a replaced tab');
 });
+
+test('P115: every tabs row says which window its tab is in, also a row whose address is hidden from the link', async () => {
+  const branch = source.slice(source.indexOf("  if (msg.type === 'tabs') {"), source.indexOf("  if (msg.type === 'doctor') {"));
+  const context = vm.createContext({
+    drivenTabs: new Set(), tabSession: new Map(), tabOwner: new Map(), humanTurn: new Map(), picks: new Map(), ownerOf: () => null, linkLabel: (l) => l, oldIdsOf: () => [],
+    tabRowFor: (link, t, row) => (t.id === 9 ? { ...row, url: '', title: '', offLimits: 'hidden' } : row),
+    chrome: { tabs: { query: async () => [{ id: 7, windowId: 3, url: 'https://a.test/', title: 'A', groupId: -1, active: true }, { id: 8, windowId: 3, url: 'https://b.test/', title: 'B', groupId: -1 }, { id: 9, windowId: 5, url: 'http://localhost/', title: 'C', groupId: -1, active: true }] }, tabGroups: { query: async () => [] } },
+  });
+  vm.runInContext(`this.tabsFor = async (msg) => { ${branch} }`, context);
+  const rows = JSON.parse(JSON.stringify(await context.tabsFor({ type: 'tabs', _link: 'cloud' })));
+  assert.deepEqual(rows.map((r) => [r.id, r.window, r.active ?? false]), [[7, 3, true], [8, 3, false], [9, 5, true]], 'one front tab for each window');
+  assert.deepEqual(Object.keys(rows[0]), ['id', 'url', 'title', 'window', 'active'], 'after what names the tab, before what is only sometimes there');
+});
