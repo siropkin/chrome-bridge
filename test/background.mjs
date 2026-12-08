@@ -550,18 +550,18 @@ test('cloud policy (D3): arm/policy sets the rules, the blocked websites and the
   assert.equal(context.blockedSite('www.chase.com'), null, 'a malformed list blocks nothing (the hub sends the whole policy every time)');
 });
 
-function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], postData = {}, tabStatus = 'complete' } = {}) {
+function netHarness({ tabUrl = 'https://example.com/', mainFrame, blocked = [], postData = {}, tabStatus = 'complete', held = false } = {}) {
   const netSource = source.slice(source.indexOf('// --- Network capture (CDP)'), source.indexOf('// --- Page-side scripts'));
   const offSource = source.slice(source.indexOf('function privateHost('), source.indexOf('// --- end off-limits'));
   let listener;
   const bodies = [];
   const sent = [];
   const context = vm.createContext({
-    URL, setTimeout, emulatedNet: new Map(), atob, TextDecoder, TextEncoder,
+    URL, setTimeout, emulatedNet: new Map(), navSeq: new Map(), atob, TextDecoder, TextEncoder,
     attachDbg: async () => {}, detachDbg: async () => {},
     chrome: {
       debugger: { onEvent: { addListener: (fn) => (listener = fn) }, sendCommand: async (_src, method, params) => { sent.push([method, params]); if (method === 'Network.getResponseBody') { bodies.push(params.requestId); if (params.requestId.startsWith('unread')) throw new Error('No resource with given identifier found'); return { body: 'BODY-' + params.requestId, base64Encoded: false }; } if (method === 'Network.getRequestPostData') return postData[params.requestId] || { postData: 'BIG-' + params.requestId }; if (method === 'Page.getFrameTree' && mainFrame) return { frameTree: { frame: { id: mainFrame } } }; return {}; } },
-      tabs: { get: async () => ({ id: 7, url: tabUrl, status: tabStatus }), reload: async (id) => { sent.push(['tabs.reload', id]); } },
+      tabs: { get: async () => ({ id: 7, url: tabUrl, status: tabStatus }), reload: async (id) => { sent.push(['tabs.reload', id]); if (!held) context.navSeq.set(id, (context.navSeq.get(id) || 0) + 1); } }, // held: Chrome asks the person first, and no new document starts
       runtime: { getManifest: () => ({ version: 'test' }) },
     },
   });
@@ -592,6 +592,9 @@ test('net --reload: the page is loaded again only once the capture is on, and a 
   const slow = netHarness({ tabStatus: 'loading' });
   assert.match(await slow.context.captureNetwork(7, 30, undefined, undefined, false, false, false, true), /^… the page was still loading when the capture ended — a longer --dur shows the rest \(30000 at most\)$/);
   assert.doesNotMatch(await netHarness({ tabStatus: 'loading' }).context.captureNetwork(7, 30, undefined, undefined, false, false, false), /still loading/, 'a capture that reloaded nothing says nothing of a load');
+  // Chrome held the reload back to ask the person (unsaved input, a sent form): said, not "is the page idle?" (review).
+  assert.equal(await netHarness({ held: true }).context.captureNetwork(7, 30, undefined, undefined, false, false, false, true), "… the page did not start loading again, so these lines are not its load: Chrome may be asking in that tab whether to leave the page (unsaved input) or to send a form again — that question is the person's to answer");
+  assert.doesNotMatch(lines + (await netHarness({ held: true }).context.captureNetwork(7, 30, undefined, undefined, false, false, false)), /did not start loading/, 'not after a reload that ran, and not without the flag');
 });
 
 test('emulate dark|light on a background tab draws one frame under lent focus, so the page hears the change (seen by hand: its matchMedia change never fired)', async () => {
@@ -4988,6 +4991,23 @@ test('cloud Ask (P36, H6): with upload set to Ask the hub fetches nothing until 
   // What can be checked without a request still is, before anybody is asked.
   assert.match(text(await call('chrome', { command: 'upload github @e3 /Users/me/a.png' })), /is not a URL/);
   assert.equal(handled.length, 1);
+  // paste --file gives a page a file too: upload's rule covers it, with paste itself on Allow (review of P111: it ran unasked, the link fetched).
+  await call('chrome', { command: 'paste github @e3 --file https://files.test/shot.png' });
+  assert.deepEqual([handled[1]._ask.command, handled[1]._ask.title, handled[1]._ask.line, handled[1]._ask.note], ['upload', 'Upload files', 'paste github @e3 --file https://files.test/shot.png', FILE_NOTE]);
+  assert.deepEqual([asked.length, plain(handled[1].files)], [1, [{ url: 'https://files.test/shot.png' }]], 'the link waits for the yes');
+  await call('chrome', { command: 'paste github @e3 -- --file is only text here' });
+  assert.deepEqual([handled[2].type, handled[2].value, handled[2]._ask], ['paste', '--file is only text here', undefined], 'a paste of text is paste\'s own rule (Allow)');
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { upload: 'off' } } });
+  await flush();
+  const off = await call('chrome', { command: 'paste github @e3 --file https://files.test/shot.png' });
+  assert.deepEqual([off.isError, text(off)], [true, "paste --file gives a page a file, which the rule for upload covers: upload is turned off for this Chrome profile in the user's Cloud Bridge settings, so nothing ran. Do the task without it, or ask the user to allow it there."]);
+  assert.deepEqual([handled.length, asked.length], [3, 1], 'Off: nothing ran and the hub was not sent to the address');
+  await call('chrome', { command: 'paste github @e3 -- still text' });
+  assert.equal(handled.length, 4, 'and a paste of text still runs');
+  handled.splice(1);
+  asked.length = 0;
+  await ws.recv({ jsonrpc: '2.0', method: 'arm/policy', params: { commands: { upload: 'ask' } } });
+  await flush();
   // A link that fails after the yes says why, and nothing is uploaded.
   await call('chrome', { command: 'upload github @e3 https://gone.test/x' });
   await assert.rejects(handled[1]._ask.after(handled[1]), /^Error: https:\/\/gone\.test\/x answered 404/);
@@ -5586,8 +5606,11 @@ test('shot --box: an element that is not there, or has no size, is the caller\'s
   assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: '#save' }] }), json({ y: 60, area: { x: 0, y: 0, w: 1280, h: 800 }, capped: true, how: 'it is not on screen: scroll it into view first (scroll <match> #save), or take the whole page with --full' }));
   assert.deepEqual(order, ['measure', 'capture', 'measure']);
   // P111: a text has no selector to scroll to: the step is the scroll that looks for the words.
-  shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=Saved "today"' });
-  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=Saved "today"' }] }), 'it is not on screen: scroll it into view first (scroll <match> down --until "Saved \\"today\\""), or take the whole page with --full');
+  shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=saved "today"', said: 'Saved "today"' });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=saved "today"' }] }), 'it is not on screen: scroll it into view first (scroll <match> down --until "Saved \\"today\\""), or take the whole page with --full');
+  // Words no single text node holds (through a tag, a line break, cells): scroll --until would not find them, so no step is named (review: it named one that did not move the page).
+  shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=saved a moment ago' });
+  assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=saved a moment ago' }] }), 'it is not on screen: scroll it into view first, or take the whole page with --full');
   // … in the element's own capitals (said), since scroll --until reads them as they are
   shot.drawBoxes = async (b64, msg, rects, area, how) => how({ target: 'text=far below', said: 'Far below' });
   assert.equal(await shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', boxes: [{ target: 'text=far below' }] }), 'it is not on screen: scroll it into view first (scroll <match> down --until "Far below"), or take the whole page with --full');
@@ -5607,14 +5630,15 @@ test('shot --crop <element>: measured with the debugger attached, cropped whole 
     settleFrames: async () => { calls.push('settle'); }, dprOf: () => 2,
     boxRects: async (_id, boxes, flag = '--box') => { calls.push(flag + ' ' + boxes.map((b) => b.target).join(' ')); return { rects: flag === '--crop' ? [rects.length > 1 ? rects.shift() : rects[0]] : [{ ...SAVE }], view: { w: 1280, h: 800 } }; },
     captureScreenshot: async (_id, params) => { calls.push('capture'); clips.push(params.clip); assert.equal(params.captureBeyondViewport, true); return { data: 'PNG' + clips.length }; },
-    chrome: { tabs: { query: async () => [{ id: 7 }], captureVisibleTab: async () => { throw new Error('no fallback here'); } }, debugger: { sendCommand: async (_t, method) => { assert.equal(method, 'Page.getLayoutMetrics'); return { cssVisualViewport: { clientWidth: 1265, clientHeight: 744, pageX: 0, pageY: 300 } }; } } },
+    chrome: { scripting: { insertCSS: async (o) => { calls.push('bar off'); assert.equal(json(o), json({ target: { tabId: 7 }, css: 'html { scrollbar-width: none !important; }', origin: 'USER' })); }, removeCSS: async () => { calls.push('bar back'); } }, tabs: { query: async () => [{ id: 7 }], captureVisibleTab: async () => { throw new Error('no fallback here'); } }, debugger: { sendCommand: async (_t, method) => { assert.equal(method, 'Page.getLayoutMetrics'); return { cssVisualViewport: { clientWidth: 1265, clientHeight: 744, pageX: 0, pageY: 300 } }; } } },
   });
   vm.runInContext(source.slice(source.indexOf('const shotErr = '), source.indexOf('\n', source.indexOf('const shotErr = '))) + '\n' + source.slice(source.indexOf('const named = (r) => r.name'), source.indexOf('// Page.captureScreenshot answers with')) + '\n' + source.slice(source.indexOf('const shotFallbackQ = new Map();'), source.indexOf('// Cloud links stay on the public web')), shot);
   const DOCK = { x: 1065.4, y: 704.2, w: 200.3, h: 39.6, n: 1, past: 0, name: '<div> "Dock"' };
   const run = (msg, list) => { rects = list.map((r) => ({ ...r })); clips = []; calls.length = 0; return shot.cmdShot({ id: 7, windowId: 1 }, { type: 'shot', ...msg }); };
   // The element is looked up after the attach (its bar is open by then) and a settle, then again after the capture.
   assert.equal(json(await run({ cropTo: '#dock', max: 0 }, [DOCK])), json({ note: 'cropped to <div> "Dock": 201×40 at x=1065, y=704', data: 'data:image/png;base64,PNG1' }));
-  assert.deepEqual(calls, ['attach', 'settle', '--crop #dock', 'capture', '--crop #dock']);
+  // The page's scroll bar is gone from before the first look until after the last: the picture is drawn without it (review: 15 px off where a bar takes room).
+  assert.deepEqual(calls, ['attach', 'settle', 'bar off', '--crop #dock', 'capture', '--crop #dock', 'bar back']);
   assert.equal(json(clips), json([{ x: 1065, y: 1004, width: 201, height: 40, scale: 1 }]), 'whole px outward, and page-absolute: the viewport is 300 px down the page');
   // It moved while the first picture was taken (the bar still opening): taken again where it is now.
   assert.equal(json(await run({ cropTo: '#dock', max: 0 }, [DOCK, { ...DOCK, y: 648.2 }])), json({ note: 'cropped to <div> "Dock": 201×40 at x=1065, y=648', data: 'data:image/png;base64,PNG2' }));
@@ -6284,6 +6308,10 @@ test('a selector that names a web component and then a field inside its open sha
   assert.equal(find('#deep'), inner, 'one part: the deep walk, as before');
   assert.throws(() => find('profile-card textarea'), /^Error: element not found: profile-card textarea — check the selector against a fresh snap \(an element inside a web component: use its @ref from snap\)$/);
   assert.throws(() => find('a, b'), /element not found/, 'a comma list is not split');
+  // The bridge's own pill is a shadow host: on a page with no other, a miss is not said to be inside a web component (it was, on every driven tab).
+  const plain = vm.createContext({ document: asRoot({ children: [el('main', '', [el('input', 'email')]), el('div', 'bridge-banner', [], [el('span', 'pill')])] }), getComputedStyle: () => ({}) });
+  plain.window = plain;
+  assert.throws(() => vm.runInContext(`(() => { ${context.deepq}; return mustQuery('#nope'); })()`, plain), /^Error: element not found: #nope — check the selector against a fresh snap$/);
 });
 
 test('snap --text on a PDF says it is one and names fetch --out and #page=N (backlog 18: "no visible text — the page may still be loading", 20 calls of screenshots)', async () => {

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>stress cropbar</title>
+<style>
+  /* A scroll bar that takes room on every platform: a styled one is never an
+     overlay, so macOS gets the 16 px that Linux and Windows have by default.
+     A capture beyond the viewport is drawn without it, 16 px wider. */
+  html::-webkit-scrollbar { width: 16px; background: #ccc; }
+  html::-webkit-scrollbar-thumb { background: #888; }
+  body { margin: 0; background: #fff; height: 3000px; }
+  /* Grey: the same number on a wide-colour screen, where a capture holds the screen's values. */
+  #dock { position: fixed; right: 0; bottom: 0; width: 200px; height: 40px; background: rgb(64, 64, 64); }
+  #low { position: absolute; right: 0; top: 2000px; width: 120px; height: 30px; background: rgb(64, 64, 64); }
+  #kept { position: absolute; left: 100px; top: 2400px; margin: 0; }
+</style>
+<div id="dock"></div>
+<div id="low"></div>
+<p id="kept">Kept <b>a while</b> back</p>
+</html>

@@ -546,7 +546,10 @@ function summarize(msg) {
     // total like the replay formatters (commands.js REPLAY): a non-array files ({"files":"a.txt"}
     // from a raw /cmd caller) must not throw here either — the ring would lose
     // the whole entry ('logging failed for upload').
-    (Array.isArray(msg.files) ? msg.files.map((f) => String(f).split('/').pop()).join(', ') : '') || '';
+    // How many, never their names: a paste with no target reached this branch
+    // (upload's target always comes first), and "paste chat Offer letter
+    // 2027.pdf" stood in watch and history (review of P111).
+    (Array.isArray(msg.files) && msg.files.length ? msg.files.length + (msg.files.length === 1 ? ' file' : ' files') : '') || '';
   if (extra) s.push(String(extra).slice(0, 40));
   return s.join(' ');
 }

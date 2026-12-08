@@ -784,6 +784,10 @@ try {
   // paste --file (P111): the CLI checks each file and sends its whole path, and never reads the clipboard for it.
   const pasteFile = await cliRaw(['paste', 'example.com', '@e2', '--file', `${ROOT}package.json`, '--file', `${ROOT}README.md`, '--diff'], null, { BRIDGE_CLIPBOARD: 'not read' });
   assert(pasteFile.status === 0 && pasteFile.stdout.includes('"files":["') && pasteFile.stdout.includes(`${ROOT}package.json`) && pasteFile.stdout.includes(`${ROOT}README.md`) && pasteFile.stdout.includes('"diff":true') && !pasteFile.stdout.includes('"value"') && !pasteFile.stdout.includes('not read'), 'cli paste --file sends the files\' paths and no text', pasteFile.stdout + pasteFile.stderr);
+  // With no target the activity line has only the files to name: how many, never their names (review: a file's name is the person's own).
+  await cli('paste', 'example.com', '--file', `${ROOT}package.json`);
+  const pasteFileHist = await cli('history', '-n', '1');
+  assert(/ paste example\.com 1 file · ok/.test(pasteFileHist.stdout) && !pasteFileHist.stdout.includes('package.json'), 'history: a paste of files at the caret says how many, and names none', pasteFileHist.stdout + pasteFileHist.stderr);
   const pasteFileMissing = await cli('paste', 'example.com', '@e2', '--file', '/nope/missing-file.png');
   assert(pasteFileMissing.status !== 0 && pasteFileMissing.stderr.includes('file not found: /nope/missing-file.png'), 'cli paste --file refuses a missing file before the round trip', pasteFileMissing.stdout + pasteFileMissing.stderr);
   const pasteFileText = await cli('paste', 'example.com', '@e2', '--file', `${ROOT}package.json`, '--', 'and text');

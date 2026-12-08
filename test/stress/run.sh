@@ -572,6 +572,15 @@ s_net() {
   "${CLI[@]}" fetch net.html http://localhost:9334/api/data --out "$OUT/fetched.json" >"$OUT/06-fetch.log" 2>&1
   assert_grep "fetch via fallback (or in-page)" "$OUT/06-fetch.log" 'status.{0,4}200|saved'
   grep -q '"ok":true' "$OUT/fetched.json" 2>/dev/null && ok "fetch --out body written" || bad "fetch --out body"
+  # P111: eval --out saves a result whole; printed, it is cut at 50,000
+  # characters and the cut names the flag.
+  rm -f "$OUT/eval-big.txt"
+  "${CLI[@]}" eval net.html "'x'.repeat(60000) + 'END'" --out "$OUT/eval-big.txt" >"$OUT/06-evalout.log" 2>&1
+  assert_grep "eval --out says what it saved" "$OUT/06-evalout.log" '^saved .*eval-big\.txt \(59 KB\)$'
+  [ "$(wc -c <"$OUT/eval-big.txt" 2>/dev/null | tr -d ' ')" = 60003 ] && grep -q 'xEND$' "$OUT/eval-big.txt" && ok "eval --out wrote all 60,003 characters" || bad "eval --out wrote $(wc -c <"$OUT/eval-big.txt" 2>/dev/null | tr -d ' ') bytes, not 60003"
+  "${CLI[@]}" eval net.html "'x'.repeat(60000) + 'END'" >"$OUT/06-evalout.log" 2>&1
+  assert_grep "without --out the printout is cut, and the cut names --out" "$OUT/06-evalout.log" 'eval output truncated at 50000 chars — return less \(select narrower, slice in-page\), or save it whole: eval <match> <js\|-> --out <file>$'
+  rm -f "$OUT/eval-big.txt"
   # #35: no matching tab → scratch tab on the target's origin, fetched, closed
   "${CLI[@]}" fetch scratch-nomatch-9334 http://localhost:9334/api/data --out "$OUT/fetched-scratch.json" --profile "$P1" >"$OUT/06-scratch.log" 2>&1
   assert_grep "scratch-tab fetch announces itself" "$OUT/06-scratch.log" 'scratch tab'
@@ -896,13 +905,15 @@ s_boxes() {
   assert_grep "a rectangle off screen says what its numbers count from" "$L" '^ERROR: --box 100,5000,160,24 \(a rectangle 160×24\) is outside the capture — its numbers are CSS px from the top-left corner'
   [ ! -e "$OUT/box-no.png" ] && ok "a refused shot by text or rectangle saves no picture" || bad "a refused shot by text or rectangle left a picture"
   # P111: --crop <element>. The dock is pinned to the window's bottom right
-  # corner (200x40, green). Chrome's debugging bar makes the page shorter
+  # corner (200x40, grey: a capture holds the screen's own colour values, and
+  # on a wide-colour Mac screen a green of 0,128,0 read 55,126,34, while a
+  # grey is the same number everywhere). Chrome's debugging bar makes the page shorter
   # while a shot runs, so a rect measured before the shot is off by the bar:
   # cropped by name, the picture is the dock, corner to corner.
   DPR=$(bget 'devicePixelRatio')
   "${CLI[@]}" shot "$U" "$OUT/crop-dock.png" --max 0 --crop '#dock' --profile "$P1" >"$L" 2>&1
   assert_grep "--crop <element>: the answer says what the picture holds and where it was" "$L" '^cropped to <div>: 200×40 at x=[0-9]+, y=[0-9]+$'
-  pxok "--crop to an element pinned to the window's bottom: the picture is that element, corner to corner" "$OUT/crop-dock.png" 200 "size@200,40,$DPR" rgb@1,1,0,128,0 rgb@198,1,0,128,0 rgb@1,38,0,128,0 rgb@198,38,0,128,0 rgb@100,20,0,128,0
+  pxok "--crop to an element pinned to the window's bottom: the picture is that element, corner to corner" "$OUT/crop-dock.png" 200 "size@200,40,$DPR" rgb@1,1,64,64,64 rgb@198,1,64,64,64 rgb@1,38,64,64,64 rgb@198,38,64,64,64 rgb@100,20,64,64,64
   "${CLI[@]}" shot "$U" "$OUT/crop-text.png" --max 0 --crop "text=row TWO" --profile "$P1" >"$L" 2>&1
   assert_grep "--crop by text names the element it found" "$L" '^cropped to <div> "Row two": 160×24 at x=100, y=340$'
   pxok "--crop by text: the picture is the row, in its own colour to the edges" "$OUT/crop-text.png" 160 "size@160,24,$DPR" rgb@158,1,238,238,255 rgb@158,22,238,238,255 rgb@100,12,238,238,255
@@ -984,6 +995,30 @@ s_boxes() {
   assert_grep "a box inside a frame names its element" "$L" '^boxed: 1 button "Inside"$'
   pxok "a box inside a frame with a border is drawn around the element, not 35 px up and left of it" "$OUT/box-frame.png" "$W" red@169,137 red@241,137 red@205,119 red@205,155 clear@205,137 clear@134,102 clear@170,84 clear@206,102
   "${CLI[@]}" close "$B" --profile "$P1" >/dev/null 2>&1
+  # Review of P111: where the page's scroll bar takes room (Linux, Windows, a
+  # page that styles its own: this fixture, so macOS has one too) a capture
+  # beyond the viewport is drawn without it, that much wider. An element
+  # placed from the right edge was cropped 16 px off: a white strip on the
+  # left, its right edge cut.
+  local C="cropbar.html?x=cropbar"
+  "${CLI[@]}" open "$FX/$C" --profile "$P1" >/dev/null 2>&1
+  ci_vis "$C"
+  # The room is read at the dock's right edge: clientWidth read 0 px of bar on a background tab right after a load.
+  local room='Math.round(innerWidth - document.querySelector("#dock").getBoundingClientRect().right)'
+  r=$("${CLI[@]}" eval "$C" "$room" --profile "$P1" 2>/dev/null)
+  [ "${r:-0}" -ge 10 ] 2>/dev/null && ok "the fixture's scroll bar takes room (${r} px)" || bad "the fixture's scroll bar takes no room (${r:-nothing} px right of the dock), so the two checks after this prove nothing"
+  DPR=$("${CLI[@]}" eval "$C" 'devicePixelRatio' --profile "$P1" 2>/dev/null)
+  "${CLI[@]}" shot "$C" "$OUT/cropbar-dock.png" --max 0 --crop '#dock' --profile "$P1" >"$L" 2>&1
+  pxok "--crop to an element at the window's right edge, on a page whose scroll bar takes room: the element from edge to edge" "$OUT/cropbar-dock.png" 200 "size@200,40,$DPR" rgb@1,20,64,64,64 rgb@198,20,64,64,64
+  "${CLI[@]}" shot "$C" "$OUT/cropbar-low.png" --max 0 --crop '#low' --profile "$P1" >"$L" 2>&1
+  pxok "and one at the right edge below the screen" "$OUT/cropbar-low.png" 120 "size@120,30,$DPR" rgb@1,15,64,64,64 rgb@118,15,64,64,64
+  r=$("${CLI[@]}" eval "$C" "$room" --profile "$P1" 2>/dev/null)
+  [ "${r:-0}" -ge 10 ] 2>/dev/null && ok "the page has its scroll bar back after the shots" || bad "the page's scroll bar is gone after the shots (${r:-nothing} px right of the dock)"
+  # Words that run through a tag: scroll --until looks for them in one text
+  # node and would not move the page, so the error names no scroll step.
+  "${CLI[@]}" shot "$C" "$OUT/cropbar-no.png" --box "text=kept a while back" --profile "$P1" >"$L" 2>&1 && bad "a text off screen must fail" || true
+  assert_grep "a text off screen whose words run through a tag names no scroll that would not find it" "$L" '^ERROR: --box text=kept a while back \(<p> "Kept a while back"\) is outside the capture — it is not on screen: scroll it into view first, or take the whole page with --full$'
+  "${CLI[@]}" close "$C" --profile "$P1" >/dev/null 2>&1
 }
 
 s_perf() {

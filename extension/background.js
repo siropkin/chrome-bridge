@@ -1004,6 +1004,7 @@ function policyRule(link, name) {
   const rule = Object.hasOwn(commands, name) ? commands[name] : null;
   return rule === 'off' || rule === 'ask' ? rule : null;
 }
+const PASTE_FILE_RULE = 'paste --file gives a page a file, which the rule for upload covers: ';
 // An Off rule as refusal text (null = not off).
 function policyRefusal(link, name) {
   if (policyRule(link, name) !== 'off') return null;
@@ -1320,19 +1321,25 @@ async function cloudArgv(link, argv, report) {
     if (entry.name === 'shot' && argv[1] && (argv[2] === undefined || argv[2].startsWith('-'))) argv = [argv[0], argv[1], 'shot.png', ...argv.slice(2)];
     // Policy before parse: parse downloads upload files, and an Off command must not fetch anything
     // (one set to Ask fetches after the yes: cloudIo).
-    const early = policyRefusal(link, entry.name);
+    // paste --file gives a page a file from the AI app, as upload does, so
+    // upload's rule covers it too (review of P111: with Upload files set to
+    // Off or Ask and Paste on Allow, the file went in with nobody asked). Any
+    // --file before the -- counts: the rule is read before parse can fetch.
+    const dashes = argv.indexOf('--');
+    const pasteFiles = entry.name === 'paste' && argv.slice(1, dashes < 0 ? argv.length : dashes).includes('--file');
+    const early = policyRefusal(link, entry.name) || (pasteFiles && policyRefusal(link, 'upload') ? PASTE_FILE_RULE + policyRefusal(link, 'upload') : null);
     if (early) return cloudText(early, true);
     // No stdin or clipboard here: parse names the alternative. A wait gets what is left of its call.
-    parsed = await C.parse(argv, { ...cloudIo(link, policyRule(link, entry.name) === 'ask'), waitMax: Math.max(1000, CLOUD_CALL_MS - (Date.now() - report.started)) });
-    // wait --js runs page code like eval, so eval's rule covers it too.
-    const ruled = parsed.name === 'wait' && parsed.msg.js ? 'eval' : parsed.name;
-    const refused = ruled !== parsed.name ? policyRefusal(link, ruled) : null;
+    parsed = await C.parse(argv, { ...cloudIo(link, policyRule(link, entry.name) === 'ask' || (pasteFiles && policyRule(link, 'upload') === 'ask')), waitMax: Math.max(1000, CLOUD_CALL_MS - (Date.now() - report.started)) });
+    // wait --js runs page code like eval, so eval's rule covers it too; a paste with files is under upload's.
+    const ruled = parsed.name === 'wait' && parsed.msg.js ? 'eval' : parsed.name === 'paste' && Array.isArray(parsed.msg.files) ? 'upload' : parsed.name;
+    const refused = ruled !== parsed.name && policyRefusal(link, ruled) ? (ruled === 'upload' ? PASTE_FILE_RULE : '') + policyRefusal(link, ruled) : null;
     if (refused) {
       const r = cloudText(refused, true);
       report.steps.push(cloudStep(parsed.name, parsed.msg, r));
       return r;
     }
-    // Either rule set to Ask asks: wait's own, or eval's for its page code (named first).
+    // Either rule set to Ask asks: the command's own, or the one that covers what it does (eval's for page code, upload's for a pasted file), named first.
     const asking = [ruled, parsed.name].find((name) => policyRule(link, name) === 'ask');
     if (asking) ask = askFor(link, report, asking, parsed.msg);
   } catch (err) {
@@ -3467,7 +3474,9 @@ const headerOf = (hdrs, name) => Object.entries(hdrs || {}).find(([k]) => k.toLo
 
 // publicOnly: the caller is a cloud link (see refuseOffLimitsTab).
 // reload: net --reload (P111) — the page is loaded again once the capture is on.
+const RELOAD_HELD = '… the page did not start loading again, so these lines are not its load: Chrome may be asking in that tab whether to leave the page (unsaved input) or to send a form again — that question is the person\'s to answer';
 async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publicOnly = false, reload = false) {
+  let nav0 = 0;
   await attachDbg(tabId);
   const c = new Map();
   c.publicOnly = publicOnly;
@@ -3500,7 +3509,10 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     // The debugger is attached and Network is on, so the load is seen from its
     // first request: the docs taught a reload on a timer of one second, started
     // before net, and a script of the owner's went by way of about:blank.
-    if (reload) await Promise.race([chrome.tabs.reload(tabId), c.dead]);
+    if (reload) {
+      nav0 = navSeq.get(tabId) || 0;
+      await Promise.race([chrome.tabs.reload(tabId), c.dead]);
+    }
     await Promise.race([new Promise((r) => setTimeout(r, Math.min(duration || 4000, 30000))), new Promise((r) => (c.wake = r))]); // onDetach wakes us — a cut-short capture reports now, not after the full --dur
     if ((bodyFilter || har) && !c.detached) {
       // An answer the page never read has no loadingFinished (a fetch whose
@@ -3605,6 +3617,10 @@ async function captureNetwork(tabId, duration, filter, bodyFilter, har, ws, publ
     }
   }
   // A load that outlasts the window is cut where the window ends, and its lines read like a whole one.
+  // Chrome can hold a reload back and ask the person first (a page with unsaved
+  // input, one that came from a sent form): no new document started, and the
+  // lines, or none, read like an idle page (review of P111).
+  if (reload && (navSeq.get(tabId) || 0) === nav0) lines.push(RELOAD_HELD);
   if (reload && (await chrome.tabs.get(tabId).catch(() => null))?.status === 'loading') lines.push('… the page was still loading when the capture ended — a longer --dur shows the rest (30000 at most)');
   const text = lines.join('\n') || '(no requests captured — is the page idle? trigger the action, then run net again)';
   if (!har) return text;
@@ -4213,7 +4229,9 @@ const DEEPQ = `
     window.__bridgeRefs
       ? ${JSON.stringify(STALE_RERENDER)}
       : ${JSON.stringify(STALE_NAV)};
-  const queryErr = (sel) => 'element not found: ' + sel + (sel.startsWith('@') ? staleRefHint() : ' — check the selector against a fresh snap' + ([...document.querySelectorAll('*')].some((e) => e.shadowRoot) ? ' (an element inside a web component: use its @ref from snap)' : ''));
+  // The bridge's own pill is a shadow host too: it does not count, or every
+  // miss on a driven tab is said to be inside a web component.
+  const queryErr = (sel) => 'element not found: ' + sel + (sel.startsWith('@') ? staleRefHint() : ' — check the selector against a fresh snap' + ([...document.querySelectorAll('*')].some((e) => e.shadowRoot && e.id !== 'bridge-banner') ? ' (an element inside a web component: use its @ref from snap)' : ''));
   const mustQuery = (sel) => {
     const el = deepQuery(sel);
     if (!el) throw new Error(queryErr(sel));
@@ -5515,15 +5533,47 @@ const boxRectsSrc = (targets) => `JSON.stringify((() => {
   const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
   // The words as the page shows them: innerText, which leaves out a script's
   // source and what is hidden inside, and puts a space where a line breaks.
-  // textContent with no white space at all is asked first: it is cheap and
-  // holds whatever innerText can, which costs a look at the layout.
+  // SVG has none: its text nodes then, without a <title> or <desc> (a
+  // tooltip, never drawn).
+  const textOf = (el) => el.innerText ?? [...el.childNodes].map((n) => (n.nodeType === 3 ? n.data : n.nodeType === 1 && !/^(title|desc)$/i.test(n.tagName) ? textOf(n) : '')).join('');
+  // textContent with no white space at all is asked first: it is cheap, and
+  // innerText costs a look at the layout. It misses words with something
+  // hidden between them ("Saved <span hidden>not</span> today"), so a search
+  // that finds nothing runs once more without it.
+  // A frame's own body is looked at too: deepAll starts below it, and words
+  // that run over its top-level children are held by nothing else.
+  // ponytail: words that run over a shadow root's top-level children are not
+  // found (the root is no element to box); box the host by its selector.
   const byText = (words) => {
-    const low = words.toLowerCase(), tight = low.replace(/ /g, ''), seen = new Map();
-    const has = (el) => {
-      if (!seen.has(el)) seen.set(el, !/^(HEAD|TITLE|SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(el.tagName) && String(el.textContent).replace(/\\s+/g, '').toLowerCase().includes(tight) && norm(el.innerText ?? el.textContent).toLowerCase().includes(low));
-      return seen.get(el);
+    const low = words.toLowerCase(), tight = low.replace(/ /g, '');
+    const all = deepAll('*', document);
+    for (const f of deepAll('iframe,frame', document)) { try { if (f.contentDocument?.body) all.push(f.contentDocument.body); } catch {} }
+    const find = (quick) => {
+      const seen = new Map();
+      const has = (el) => {
+        if (!seen.has(el)) seen.set(el, !/^(HEAD|TITLE|DESC|SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(el.tagName) && (!quick || String(el.textContent).replace(/\\s+/g, '').toLowerCase().includes(tight)) && norm(textOf(el)).toLowerCase().includes(low));
+        return seen.get(el);
+      };
+      return all.filter((el) => !(el.getRootNode().host || el).closest('#bridge-banner') && has(el) && ![...el.children].some(has));
     };
-    return deepAll('*', document).filter((el) => !(el.getRootNode().host || el).closest('#bridge-banner') && has(el) && ![...el.children].some(has));
+    const found = find(true);
+    return found.length ? found : find(false);
+  };
+  // The words as scroll --until can find them, or nothing: it looks for them
+  // in the top page's text as shown and then in one text node, capitals as
+  // they are. Words that run through tags, a line break or cells, that CSS
+  // puts in capitals, or that are in a frame or a component get no scroll
+  // step named (review of P111: the step answered "brought it into view" and
+  // had not moved).
+  const saidIn = (el, words) => {
+    if (el.getRootNode() !== document) return;
+    const shown = textOf(el), walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const lower = n.data.toLowerCase(), at = lower.indexOf(words.toLowerCase());
+      // a letter whose lower case is longer (İ) moves the index: no step then
+      const said = at >= 0 && lower.length === n.data.length ? n.data.substr(at, words.length) : '';
+      if (said && shown.includes(said)) return said;
+    }
   };
   return { w: innerWidth, h: innerHeight, rects: targets.map((sel) => {
     const box = /^[-\\d.,\\s]+$/.test(sel) ? sel.split(',').map(Number) : null;
@@ -5536,9 +5586,7 @@ const boxRectsSrc = (targets) => `JSON.stringify((() => {
     const [x, y] = toTop(el, r.left, r.top);
     const role = roleOf(el);
     const name = nameOf(el, role);
-    // said: the words as this element spells them, for a scroll --until (it reads capitals as they are)
-    const shown = words != null ? norm(el.innerText ?? el.textContent) : '';
-    const said = words != null ? shown.substr(shown.toLowerCase().indexOf(words.toLowerCase()), words.length) : undefined;
+    const said = words != null ? saidIn(el, words) : undefined;
     return { x, y, w: r.width, h: r.height, shows: shows(el), n: all.length, past: all.indexOf(el), said, name: (role || '<' + el.tagName.toLowerCase() + '>') + (name ? ' ' + JSON.stringify(name) : '') };
   }) };
 })())`;
@@ -8648,9 +8696,9 @@ const SET_FILE_BYTES = `function (files) {
   this.dispatchEvent(new Event('change', { bubbles: true }));
 }`;
 const byteFile = (f) => f && typeof f === 'object' && typeof f.name === 'string' && typeof f.data === 'string';
-function checkUploadFiles(files) {
+function checkUploadFiles(files, word = 'upload') {
   if (!Array.isArray(files) || !files.length || !(files.every((f) => typeof f === 'string') || files.every(byteFile)))
-    throw new Error('upload files must all be paths, or all { name, mimeType, data (base64) }');
+    throw new Error(word + ' files must all be paths, or all { name, mimeType, data (base64) }');
 }
 async function setInputFiles(tabId, node, files) {
   if (files.every((f) => typeof f === 'string')) return chrome.debugger.sendCommand({ tabId }, 'DOM.setFileInputFiles', { ...node, files });
@@ -8720,7 +8768,7 @@ const PASTE_FILES = `function (files) {
 }`;
 const PASTE_NOT_TAKEN = ' — ⚠ the page did not claim this paste (nothing cancelled the event), so the file may not be there: look with snap or shot. A field with a file input takes a file with upload <match> <@ref|css> <file...>';
 async function cmdPasteFiles(tab, msg) {
-  checkUploadFiles(msg.files);
+  checkUploadFiles(msg.files, 'paste');
   const paths = typeof msg.files[0] === 'string';
   return await actAndVerify(tab.id, msg, async (beforeDispatch = () => {}) => {
     let said;
@@ -8934,9 +8982,12 @@ async function shotPdf(tab, msg) {
   return 'data:application/pdf;base64,' + bannered;
 }
 
-// What scroll takes to bring a boxed element into view: its own target, or
-// for text=words the scroll that goes on until the words show.
-const scrollTo = (r) => (r.target.startsWith('text=') ? 'down --until ' + JSON.stringify(r.said || r.target.slice(5)) : r.target);
+// The scroll that brings a boxed element into view, in brackets: its own
+// target, or for text=words the scroll that goes on until the words show
+// (said: as one text node spells them; with none no step is named).
+const scrollTo = (r) => (!r.target.startsWith('text=') ? ` (scroll <match> ${r.target})` : r.said ? ` (scroll <match> down --until ${JSON.stringify(r.said)})` : '');
+// The page's own scroll bar taken away, as a user style: no page CSP refuses it and no page rule wins over it.
+const NO_BAR = (tabId) => ({ target: { tabId }, css: 'html { scrollbar-width: none !important; }', origin: 'USER' });
 async function cmdShot(tab, msg) {
   if (msg.format === 'pdf') return shotPdf(tab, msg);
   const format = msg.format === 'jpeg' ? 'jpeg' : 'png';
@@ -8957,6 +9008,7 @@ async function cmdShot(tab, msg) {
       // frame border are bridge UI and must not be in the shot (the band
       // artifact, the self-triggering pill — see removeBannerForCapture).
       const bannered = await removeBannerForCapture(tab.id);
+      let noBar = false; // the page's scroll bar is taken away (--crop <element>): put back in the finally
       try {
         // --box: measured now, so an element that is not there is refused
         // before any capture, and again right after the capture, which is what
@@ -8999,7 +9051,7 @@ async function cmdShot(tab, msg) {
           // parked off the left edge), and --crop would not reach it either.
           how = (r) => r.y - area.y >= 16384
             ? 'it is past the 16384 px of height a --full shot holds: take that part with --crop'
-            : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view (scroll <match> ${scrollTo(r)}) and take the shot without --full`;
+            : `it is not in the page's own scroll area (inside a panel that scrolls, or off the page's edge): scroll it into view${scrollTo(r)} and take the shot without --full`;
         } else if (msg.crop || msg.cropTo) {
           aim = async () => {
             let crop = msg.crop;
@@ -9097,7 +9149,7 @@ async function cmdShot(tab, msg) {
           if (boxed) {
             // The picture is the whole viewport, scrollbars included: innerWidth wide.
             const { rects, view } = await boxRects(tab.id, msg.boxes);
-            return await drawBoxes(cap.b64, msg, rects, { x: 0, y: 0, w: view.w, h: view.h }, (r) => `it is not on screen: scroll it into view first (scroll <match> ${scrollTo(r)}), or take the whole page with --full`, capped(cap.s));
+            return await drawBoxes(cap.b64, msg, rects, { x: 0, y: 0, w: view.w, h: view.h }, (r) => `it is not on screen: scroll it into view first${scrollTo(r)}, or take the whole page with --full`, capped(cap.s));
           }
           return `data:image/${cap.format};base64,${cap.b64}`;
         }
@@ -9105,7 +9157,21 @@ async function cmdShot(tab, msg) {
         // this sendCommand doesn't go through it — same timing-proof removal.
         await settleFrames(tab.id);
         await removeBannerForCapture(tab.id);
-        if (msg.cropTo) await aim();
+        // --crop <element>: a capture beyond the viewport is drawn with the
+        // page's scroll bar gone. Where the bar takes room (Linux, Windows, a
+        // page with its own ::-webkit-scrollbar) the page is that much wider
+        // in the picture than it was when measured, and whatever is placed
+        // from the right edge, centred or sized in % has moved: a dock at
+        // right:0 came out 15 px off (review of P111; measured 2026-12-08,
+        // Chrome for Testing 1248). So the bar is gone for the measure too,
+        // until the boxes are drawn. Emulation.setScrollbarsHidden does not
+        // do it: the bar's room stays.
+        // ponytail: the page's own bar only; a panel that scrolls inside the
+        // page keeps its bar's room (measure what a capture does to it first).
+        if (msg.cropTo) {
+          noBar = await chrome.scripting.insertCSS(NO_BAR(tab.id)).then(() => true, () => false);
+          await aim();
+        }
         let res = await captureScreenshot(tab.id, params);
         // --crop <element>: look where it is now, and take the picture again
         // if it moved while the first was taken (the debugging bar still
@@ -9125,6 +9191,7 @@ async function cmdShot(tab, msg) {
         const data = `data:image/${format};base64,${res.data}`;
         return cropped ? { note: cropped + (capped(params.clip.scale) ? CAPPED_NOTE : ''), data } : data;
       } finally {
+        if (noBar) await chrome.scripting.removeCSS(NO_BAR(tab.id)).catch(() => {});
         await restoreBanner(tab.id, bannered);
       }
     });
