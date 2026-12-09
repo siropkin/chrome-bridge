@@ -1568,11 +1568,16 @@ s_popup() {
 s_hub() {
   SECTION=hub
   local CDP=(node "$S/cdp.mjs") H=http://localhost:9334 st pid i
+  # In CI a reason to skip is a failure: the job would stay green with none of these checks run.
+  skip() { if [ -n "${CI:-}" ]; then bad "$1"; else echo "SKIP [hub] $1"; fi; }
   if ! curl -fsS -m 2 "http://127.0.0.1:${CDP_PORT:-9222}/json/version" >/dev/null 2>&1; then
-    echo "SKIP [hub] needs Chrome's debugging port (${CDP_PORT:-9222}): CI and test/stress/linux/run.sh start Chrome with it"; return
+    skip "needs Chrome's debugging port (${CDP_PORT:-9222}): CI and test/stress/linux/run.sh start Chrome with it"; return
   fi
-  st=$("${CDP[@]}" sw '({ paired: cloudState().paired, hub: cloudState().hub })' 2>&1)
-  case "$st" in *'"paired":true'*) [ "$st" = '{"paired":true,"hub":"'"$H"'"}' ] || { echo "SKIP [hub] this profile is paired to a Cloud Bridge hub ($st), and pairing it to the fake one would replace that pairing"; return; } ;; esac
+  # Only profile 1, and only this checkout's extension (cdp.mjs picks it by its unpacked id): a Chrome
+  # of someone else's that listens on the port, or another profile, is not paired here.
+  st=$("${CDP[@]}" sw '({ profile: cloudState().profile, paired: cloudState().paired, hub: cloudState().hub })' 2>&1)
+  case "$st" in '{"profile":"'"$P1"'",'*) ;; *) skip "the extension on Chrome's debugging port is not profile 1's ($P1) from this checkout ($st)"; return ;; esac
+  case "$st" in *'"paired":true'*) [ "$st" = '{"profile":"'"$P1"'","paired":true,"hub":"'"$H"'"}' ] || { skip "this profile is paired to a Cloud Bridge hub ($st), and pairing it to the fake one would replace that pairing"; return; } ;; esac
   hubset() { curl -fsS -m 5 -X POST "$H/hub/answers" -d "$1" >/dev/null; }
   pair() { "${CDP[@]}" sw "cloudPair('$H').then((r) => ({ ok: r.ok, len: [...(r.error || '')].length, error: r.error, code: r.pairing?.code }))" >"$OUT/hub-$1.log" 2>&1; }
   bar() { "${CDP[@]}" sw "chrome.action.getBadgeText({}).then(async (badge) => ({ badge, title: await chrome.action.getTitle({}) }))" >"$OUT/hub-$1-bar.log" 2>&1; }
@@ -1586,18 +1591,22 @@ s_hub() {
   assert_grep "hub: ... and the toolbar badge and tooltip show none of it" "$OUT/hub-badcode-bar.log" '^\{"badge":"","title":"chrome-bridge"\}$'
   # A code of the right shape is shown (the two checks above are not blind), and a pairing the hub
   # ends with 5,000 characters leaves the popup's Cloud AI apps line 200 of them.
-  hubset '{"start":"ok","poll":"long"}'; pair code; bar code
+  # The poll waits (pending) while the toolbar is read: it ends the pairing a second later otherwise.
+  hubset '{"start":"ok","poll":"pending"}'; pair code; bar code
   assert_grep "hub: a code of Cloud Bridge's shape goes on the toolbar and into its tooltip" "$OUT/hub-code-bar.log" '^\{"badge":"TEST","title":"chrome-bridge — Cloud Bridge code TEST-2345"\}$'
+  hubset '{"poll":"long"}'
   "${CDP[@]}" sw "new Promise((r) => { const t0 = Date.now(); (function w() { const s = cloudState(); if (s.notice || Date.now() - t0 > 10000) r({ pairing: !!s.pairing, len: [...s.notice].length, notice: s.notice }); else setTimeout(w, 200); })(); })" >"$OUT/hub-notice.log" 2>&1; bar notice
   assert_grep "hub: a pairing ended with a 5,000-character message leaves 200 on the popup's Cloud AI apps line (P88)" "$OUT/hub-notice.log" '^\{"pairing":false,"len":200,"notice":"N{199}…"\}$'
   assert_grep "hub: ... and the code leaves the toolbar" "$OUT/hub-notice-bar.log" '^\{"badge":"","title":"chrome-bridge"\}$'
   # P36: paired for real, with tabs set to Ask by the hub's rules.
   hubset '{"start":"ok","poll":"approve"}'; pair link
-  for i in $(seq 1 40); do curl -fsS -m 2 "$H/hub/state" >"$OUT/hub-state.log" 2>&1; grep -q '"hello":{' "$OUT/hub-state.log" && break; sleep 0.5; done
+  for i in $(seq 1 40); do curl -fsS -m 2 "$H/hub/state" >"$OUT/hub-state.log" 2>&1; grep -q '"linked":true,"hello":{' "$OUT/hub-state.log" && break; sleep 0.5; done
+  local revoked0; revoked0=$(grep -o '"revoked":[0-9]*' "$OUT/hub-state.log" | cut -d: -f2)
   assert_grep "hub: the paired worker links to the hub and says hello" "$OUT/hub-state.log" '"linked":true,"hello":\{"name":"[^"]+","version":"[0-9.]+","tools":[1-9]'
   ask() { # ask <once|deny>: a tools/call of chrome_tabs, the window read, then the answer clicked
+    "${CDP[@]}" gone ask.html >"$OUT/hub-ask-$1.log" 2>&1 # the last question's window closes a moment after its answer
     curl -sS -m 70 -X POST "$H/hub/call" -d '{"name":"chrome_tabs","arguments":{},"clientName":"Stress AI"}' >"$OUT/hub-$1.log" 2>&1 & pid=$!
-    "${CDP[@]}" page ask.html "new Promise((r) => { const \$ = (id) => document.getElementById(id), t0 = Date.now(); (function w() { if (!\$('once').disabled || Date.now() - t0 > 5000) r(['app', 'title', 'line', 'once'].map((id) => id + '=' + (\$(id).hidden || \$('question').hidden ? '<hidden>' : \$(id).textContent)).join(' | ')); else setTimeout(w, 100); })(); })" >"$OUT/hub-ask-$1.log" 2>&1
+    "${CDP[@]}" page ask.html "new Promise((r) => { const \$ = (id) => document.getElementById(id), t0 = Date.now(); (function w() { if (!\$('once').disabled || Date.now() - t0 > 5000) r(['app', 'title', 'line', 'once'].map((id) => id + '=' + (\$(id).hidden || \$('question').hidden ? '<hidden>' : \$(id).textContent)).join(' | ')); else setTimeout(w, 100); })(); })" >>"$OUT/hub-ask-$1.log" 2>&1
     "${CDP[@]}" click ask.html "#$1" >>"$OUT/hub-ask-$1.log" 2>&1
     wait "$pid"
   }
@@ -1609,7 +1618,8 @@ s_hub() {
   "${CDP[@]}" sw 'cloudSignOut().then((r) => ({ paired: r.paired, enabled: r.enabled }))' >"$OUT/hub-signout.log" 2>&1
   assert_grep "hub: signing out leaves the profile unpaired" "$OUT/hub-signout.log" '^\{"paired":false,"enabled":false\}$'
   for i in $(seq 1 20); do curl -fsS -m 2 "$H/hub/state" >"$OUT/hub-state-after.log" 2>&1; grep -q '"linked":false' "$OUT/hub-state-after.log" && break; sleep 0.25; done
-  assert_grep "hub: ... and tells the hub (arm/revoke), which drops the link" "$OUT/hub-state-after.log" '^\{"linked":false,"hello":.*"revoked":[1-9]'
+  assert_grep "hub: ... and the link to the hub is closed" "$OUT/hub-state-after.log" '^\{"linked":false,'
+  [ "$(grep -o '"revoked":[0-9]*' "$OUT/hub-state-after.log" | cut -d: -f2)" -gt "${revoked0:-0}" ] 2>/dev/null && ok "hub: ... and the hub is told (arm/revoke with the profile's token)" || bad "hub: signing out told the hub (revoked was ${revoked0:-?}, now: $(cat "$OUT/hub-state-after.log"))"
   "${CLI[@]}" close "9334/fixtures/static.html?x=hubpair" --all --profile "$P1" >/dev/null 2>&1
 }
 

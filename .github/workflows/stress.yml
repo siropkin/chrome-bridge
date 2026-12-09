@@ -139,17 +139,6 @@ jobs:
           node cli.mjs stop
           sleep 1
           if curl -s localhost:9333/health; then echo "server still up after cli stop"; exit 1; fi
-      # P87, read by hand: what `start` says on a port inside a range Windows
-      # set aside (Hyper-V, WSL2 and Docker reserve ranges; listen answers
-      # EACCES there whatever the account), and whether 9333 or 19333 sit in
-      # this runner's ranges.
-      - name: Measure a port Windows set aside
-        continue-on-error: true
-        run: |
-          netsh interface ipv4 show excludedportrange protocol=tcp
-          netsh int ipv4 add excludedportrange protocol=tcp startport=19444 numberofports=1 || true
-          BRIDGE_PORT=19444 node cli.mjs start; echo "start exit $?"
-          netsh int ipv4 delete excludedportrange protocol=tcp startport=19444 numberofports=1 || true
       - name: Logs on failure
         if: failure()
         run: |

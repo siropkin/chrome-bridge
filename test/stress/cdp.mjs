@@ -6,8 +6,16 @@
 //   node test/stress/cdp.mjs sw '<expression>'             evaluate in the worker, print the value as JSON
 //   node test/stress/cdp.mjs page <url part> '<expression>' the same in a page whose address holds <url part> (waits up to 10 s for it)
 //   node test/stress/cdp.mjs click <url part> <selector>    a trusted click (Input.dispatchMouseEvent) on the element's center
+//   node test/stress/cdp.mjs gone <url part>                wait up to 10 s until no page's address holds <url part>
+// The worker is this checkout's extension (its unpacked id), never another
+// extension's or another checkout's that happens to be loaded.
 // Exit 1 with the reason on stderr when there is no such target or the expression threw.
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { unpackedId } from '../../nativehost.mjs';
+
 const port = process.env.CDP_PORT || 9222;
+const WORKER = `chrome-extension://${unpackedId(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'extension'))}/background.js`;
 const [mode, a, b] = process.argv.slice(2);
 const die = (why) => {
   console.error(why);
@@ -18,12 +26,19 @@ let target;
 for (let i = 0; i < 40 && !target; i++) {
   if (i) await new Promise((r) => setTimeout(r, 250));
   const all = await list().catch(() => die(`no Chrome debugging port on 127.0.0.1:${port}`));
-  target = mode === 'sw' ? all.find((t) => t.type === 'service_worker' && /^chrome-extension:\/\/[a-p]{32}\/background\.js$/.test(t.url)) : all.find((t) => t.type === 'page' && t.url.includes(a));
+  const page = all.find((t) => t.type === 'page' && t.url.includes(a));
+  if (mode === 'gone') {
+    if (!page) process.exit(0);
+    continue;
+  }
+  target = mode === 'sw' ? all.find((t) => t.type === 'service_worker' && t.url === WORKER) : page;
   if (mode === 'sw') break;
 }
-if (!target) die(mode === 'sw' ? "no chrome-bridge service worker on Chrome's debugging port" : `no page whose address holds ${a}`);
+if (mode === 'gone') die(`a page whose address holds ${a} is still open after 10 s`);
+if (!target) die(mode === 'sw' ? `no service worker of this checkout's extension (${WORKER}) on Chrome's debugging port` : `no page whose address holds ${a}`);
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = () => j(die('could not attach to ' + target.url)))));
+ws.onclose = () => die(target.url + ' closed before it answered');
 let n = 0;
 const call = (method, params = {}) =>
   new Promise((resolve) => {

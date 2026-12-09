@@ -158,7 +158,11 @@ async function fakeHub(req, res) {
   const body = req.method === 'POST' ? await readBody(req) : '';
   if (url.pathname === '/pair/start') return json(200, HUB_ANSWERS.start[hub.start]);
   if (url.pathname === '/pair/poll') return json(200, HUB_ANSWERS.poll[hub.poll]);
-  if (url.pathname === '/arm/revoke') { hub.revoked++; return json(200, { ok: true }); }
+  if (url.pathname === '/arm/revoke') {
+    if (req.headers.authorization !== 'Bearer ' + HUB_TOKEN) return json(401, { error: 'unknown arm token' });
+    hub.revoked++;
+    return json(200, { ok: true });
+  }
   if (url.pathname === '/hub/answers') {
     const a = JSON.parse(body || '{}');
     if (a.start) hub.start = a.start;
@@ -189,7 +193,7 @@ server.on('upgrade', (req, socket) => {
     hub.arm?.destroy();
     hub.arm = socket;
     hub.hello = null;
-    socket.on('close', () => { if (hub.arm === socket) hub.arm = null; });
+    socket.on('close', () => { if (hub.arm === socket) { hub.arm = null; hub.hello = null; } });
     socket.on('error', () => {});
     const send = (m) => socket.write(wsFrame(JSON.stringify({ jsonrpc: '2.0', ...m })));
     return wsAccept(req, socket, 'cloud-bridge.v1')((text) => {
