@@ -1,5 +1,6 @@
 // Fixture server for the stress suite: static files + CORS JSON endpoints + a
-// hand-rolled WebSocket echo (the repo has no deps, so no `ws` package).
+// hand-rolled WebSocket echo (the repo has no deps, so no `ws` package), and a
+// fake Cloud Bridge hub (P53b) for the `hub` section.
 // Usage: node server.mjs   (port 9334; BRIDGE_PORT-style env not supported —
 // net.html hardcodes 9334 like the bridge hardcodes 9333.)
 import http from 'node:http';
@@ -26,6 +27,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain', ...cors });
     return res.end(VERSION);
   }
+  if (req.url.startsWith('/pair/') || req.url.startsWith('/arm/') || req.url.startsWith('/hub/')) return fakeHub(req, res);
   if (req.url === '/api/data') {
     res.writeHead(200, { 'Content-Type': 'application/json', ...cors });
     return res.end(JSON.stringify({ ok: true, items: [1, 2, 3] }));
@@ -95,14 +97,19 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res);
 });
 
-// --- minimal WebSocket echo (text frames only, client-masked, as browsers send)
-server.on('upgrade', (req, socket) => {
-  if (req.url !== '/echo') return socket.destroy();
-  const key = req.headers['sec-websocket-key'];
-  const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
-  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+// --- minimal WebSocket (text frames only, client-masked, as browsers send)
+// ponytail: text frames only — binary/fragmented frames never come from these fixtures
+const wsFrame = (text) => {
+  const body = Buffer.from(text);
+  const n = body.length;
+  const head = n < 126 ? Buffer.from([0x81, n]) : n < 65536 ? Buffer.from([0x81, 126, n >> 8, n & 0xff]) : Buffer.concat([Buffer.from([0x81, 127]), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(n)); return b; })()]);
+  return Buffer.concat([head, body]);
+};
+function wsAccept(req, socket, protocol) {
+  const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n' + (protocol ? 'Sec-WebSocket-Protocol: ' + protocol + '\r\n' : '') + '\r\n');
   let buf = Buffer.alloc(0);
-  socket.on('data', chunk => {
+  return (onText) => socket.on('data', (chunk) => {
     buf = Buffer.concat([buf, chunk]);
     while (true) {
       if (buf.length < 2) return;
@@ -117,14 +124,89 @@ server.on('upgrade', (req, socket) => {
       buf = buf.subarray(off + 4 + len);
       if (opcode === 8) return socket.end(); // close
       if (opcode === 9) { socket.write(Buffer.from([0x8a, payload.length])); socket.write(payload); continue; } // ping → pong
-      // ponytail: text frames only — binary/fragmented frames never come from these fixtures
-      const text = 'echo:' + payload.toString('utf8');
-      const head = text.length < 126
-        ? Buffer.from([0x81, text.length])
-        : Buffer.from([0x81, 126, (text.length >> 8) & 0xff, text.length & 0xff]);
-      socket.write(Buffer.concat([head, Buffer.from(text)]));
+      onText(payload.toString('utf8'));
     }
   });
+}
+
+// --- a fake Cloud Bridge hub (P53b): the worker pairs with it for real
+// (cloudPair('http://localhost:9334'), evaluated in the worker through
+// Chrome's debugging port by test/stress/cdp.mjs) and links on /arm. The
+// section sets what /pair/start and /pair/poll answer (POST /hub/answers),
+// sends a tools/call and waits for its result (POST /hub/call), and reads the
+// link (GET /hub/state). The arm's rules: tabs on Ask, the rest allowed.
+const HUB_TOKEN = 'stress-arm-token';
+const HUB_PAGE = 'http://localhost:9334/fixtures/static.html?x=hubpair';
+const HUB_ANSWERS = {
+  start: {
+    ok: { code: 'TEST-2345', pollToken: 'stress-poll', verificationUri: HUB_PAGE, interval: 1, expiresIn: 60 },
+    // P88: what a hub says is shown to the person, so it is held to 200 characters and a code of Cloud Bridge's shape.
+    long: { message: 'M'.repeat(5000) },
+    badcode: { code: '<b>WRONG</b>-' + 'C'.repeat(300), pollToken: 'stress-poll', verificationUri: HUB_PAGE },
+  },
+  poll: {
+    approve: { status: 'approved', armToken: HUB_TOKEN },
+    long: { status: 'denied', message: 'N'.repeat(5000) },
+    pending: { status: 'pending' },
+  },
+};
+const hub = { start: 'ok', poll: 'approve', arm: null, hello: null, seq: 0, pending: new Map(), revoked: 0 };
+const readBody = (req) => new Promise((r) => { let b = ''; req.on('data', (c) => (b += c)).on('end', () => r(b)); });
+async function fakeHub(req, res) {
+  const json = (code, body) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+  const url = new URL(req.url, 'http://x');
+  const body = req.method === 'POST' ? await readBody(req) : '';
+  if (url.pathname === '/pair/start') return json(200, HUB_ANSWERS.start[hub.start]);
+  if (url.pathname === '/pair/poll') return json(200, HUB_ANSWERS.poll[hub.poll]);
+  if (url.pathname === '/arm/revoke') { hub.revoked++; return json(200, { ok: true }); }
+  if (url.pathname === '/hub/answers') {
+    const a = JSON.parse(body || '{}');
+    if (a.start) hub.start = a.start;
+    if (a.poll) hub.poll = a.poll;
+    return json(200, { start: hub.start, poll: hub.poll });
+  }
+  if (url.pathname === '/hub/state') return json(200, { linked: !!hub.arm, hello: hub.hello, revoked: hub.revoked });
+  if (url.pathname === '/hub/call') {
+    if (!hub.arm) return json(409, { error: 'no arm linked' });
+    const id = 'hub-' + ++hub.seq;
+    const { name, arguments: args, clientName } = JSON.parse(body || '{}');
+    const timer = setTimeout(() => { hub.pending.delete(id); json(504, { error: 'no answer in 60 s' }); }, 60000);
+    hub.pending.set(id, (msg) => { clearTimeout(timer); json(200, msg); });
+    hub.arm.write(wsFrame(JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args || {}, _meta: { clientName: clientName || 'Stress AI' } } })));
+    return;
+  }
+  json(404, { error: 'not a fake hub route' });
+}
+
+server.on('upgrade', (req, socket) => {
+  if (req.url === '/echo') {
+    return wsAccept(req, socket)((text) => socket.write(wsFrame('echo:' + text)));
+  }
+  if (req.url === '/arm') {
+    // The token rides as a subprotocol, as browsers can't set headers on a WebSocket.
+    const offered = String(req.headers['sec-websocket-protocol'] || '').split(',').map((p) => p.trim());
+    if (!offered.includes('cbtoken.' + HUB_TOKEN)) return socket.destroy();
+    hub.arm?.destroy();
+    hub.arm = socket;
+    hub.hello = null;
+    socket.on('close', () => { if (hub.arm === socket) hub.arm = null; });
+    socket.on('error', () => {});
+    const send = (m) => socket.write(wsFrame(JSON.stringify({ jsonrpc: '2.0', ...m })));
+    return wsAccept(req, socket, 'cloud-bridge.v1')((text) => {
+      if (text === 'ping') return socket.write(wsFrame('pong'));
+      let m;
+      try { m = JSON.parse(text); } catch { return; }
+      if (m.method === 'arm/hello') {
+        hub.hello = { name: m.params?.name, version: m.params?.version, tools: (m.params?.registry || []).length };
+        send({ method: 'arm/policy', params: { commands: { tabs: 'ask' }, blockedDomains: [], settingsUrl: 'http://localhost:9334/fixtures/static.html?x=hubsettings' } });
+        send({ method: 'arm/name', params: { name: 'stress hub', login: 'stress-tester' } });
+        return;
+      }
+      const done = m.id != null && hub.pending.get(m.id);
+      if (done) { hub.pending.delete(m.id); done(m); }
+    });
+  }
+  socket.destroy();
 });
 
 server.listen(PORT, () => console.log('stress fixtures on http://localhost:' + PORT));

@@ -1556,6 +1556,63 @@ s_popup() {
   "${CLI[@]}" close "realpopup/popup.html" --all --profile "$P1" >/dev/null 2>&1
 }
 
+# P53b: the real worker paired with the fixture server's fake Cloud Bridge hub
+# (server.mjs), through Chrome's debugging port (cdp.mjs: the bridge refuses
+# chrome-extension:// pages, and the popup's messages only come from the real
+# popup). What a hub says that is too long or of the wrong shape never reaches
+# the popup or the toolbar (P88); a command on Ask opens the real question
+# window, where Allow once runs the step and Deny refuses it (P36). Only where
+# Chrome has a debugging port (CI, test/stress/linux/run.sh) and the profile
+# is paired to no other hub: pairing here replaces a profile's pairing, and an
+# old one can't be put back.
+s_hub() {
+  SECTION=hub
+  local CDP=(node "$S/cdp.mjs") H=http://localhost:9334 st pid i
+  if ! curl -fsS -m 2 "http://127.0.0.1:${CDP_PORT:-9222}/json/version" >/dev/null 2>&1; then
+    echo "SKIP [hub] needs Chrome's debugging port (${CDP_PORT:-9222}): CI and test/stress/linux/run.sh start Chrome with it"; return
+  fi
+  st=$("${CDP[@]}" sw '({ paired: cloudState().paired, hub: cloudState().hub })' 2>&1)
+  case "$st" in *'"paired":true'*) [ "$st" = '{"paired":true,"hub":"'"$H"'"}' ] || { echo "SKIP [hub] this profile is paired to a Cloud Bridge hub ($st), and pairing it to the fake one would replace that pairing"; return; } ;; esac
+  hubset() { curl -fsS -m 5 -X POST "$H/hub/answers" -d "$1" >/dev/null; }
+  pair() { "${CDP[@]}" sw "cloudPair('$H').then((r) => ({ ok: r.ok, len: [...(r.error || '')].length, error: r.error, code: r.pairing?.code }))" >"$OUT/hub-$1.log" 2>&1; }
+  bar() { "${CDP[@]}" sw "chrome.action.getBadgeText({}).then(async (badge) => ({ badge, title: await chrome.action.getTitle({}) }))" >"$OUT/hub-$1-bar.log" 2>&1; }
+  # P88: the message of a hub that gives no code, 5,000 characters, comes back as one line of 200.
+  hubset '{"start":"long"}'; pair long; bar long
+  assert_grep "hub: a 5,000-character message from /pair/start reaches the popup as 200 characters (P88)" "$OUT/hub-long.log" '^\{"ok":false,"len":200,"error":"M{199}…"\}$'
+  assert_grep "hub: ... and the toolbar shows nothing of it" "$OUT/hub-long-bar.log" '^\{"badge":"","title":"chrome-bridge"\}$'
+  # P88: a code that is not Cloud Bridge's shape (ABCD-2345) is not shown anywhere.
+  hubset '{"start":"badcode"}'; pair badcode; bar badcode
+  assert_grep "hub: a code of the wrong shape is refused with the popup's own sentence (P88)" "$OUT/hub-badcode.log" '^\{"ok":false,"len":[0-9]+,"error":"That address answered, but not with a Cloud Bridge code\. Check the address, or use the public Cloud Bridge\."\}$'
+  assert_grep "hub: ... and the toolbar badge and tooltip show none of it" "$OUT/hub-badcode-bar.log" '^\{"badge":"","title":"chrome-bridge"\}$'
+  # A code of the right shape is shown (the two checks above are not blind), and a pairing the hub
+  # ends with 5,000 characters leaves the popup's Cloud AI apps line 200 of them.
+  hubset '{"start":"ok","poll":"long"}'; pair code; bar code
+  assert_grep "hub: a code of Cloud Bridge's shape goes on the toolbar and into its tooltip" "$OUT/hub-code-bar.log" '^\{"badge":"TEST","title":"chrome-bridge — Cloud Bridge code TEST-2345"\}$'
+  "${CDP[@]}" sw "new Promise((r) => { const t0 = Date.now(); (function w() { const s = cloudState(); if (s.notice || Date.now() - t0 > 10000) r({ pairing: !!s.pairing, len: [...s.notice].length, notice: s.notice }); else setTimeout(w, 200); })(); })" >"$OUT/hub-notice.log" 2>&1; bar notice
+  assert_grep "hub: a pairing ended with a 5,000-character message leaves 200 on the popup's Cloud AI apps line (P88)" "$OUT/hub-notice.log" '^\{"pairing":false,"len":200,"notice":"N{199}…"\}$'
+  assert_grep "hub: ... and the code leaves the toolbar" "$OUT/hub-notice-bar.log" '^\{"badge":"","title":"chrome-bridge"\}$'
+  # P36: paired for real, with tabs set to Ask by the hub's rules.
+  hubset '{"start":"ok","poll":"approve"}'; pair link
+  for i in $(seq 1 40); do curl -fsS -m 2 "$H/hub/state" >"$OUT/hub-state.log" 2>&1; grep -q '"hello":{' "$OUT/hub-state.log" && break; sleep 0.5; done
+  assert_grep "hub: the paired worker links to the hub and says hello" "$OUT/hub-state.log" '"linked":true,"hello":\{"name":"[^"]+","version":"[0-9.]+","tools":[1-9]'
+  ask() { # ask <once|deny>: a tools/call of chrome_tabs, the window read, then the answer clicked
+    curl -sS -m 70 -X POST "$H/hub/call" -d '{"name":"chrome_tabs","arguments":{},"clientName":"Stress AI"}' >"$OUT/hub-$1.log" 2>&1 & pid=$!
+    "${CDP[@]}" page ask.html "new Promise((r) => { const \$ = (id) => document.getElementById(id), t0 = Date.now(); (function w() { if (!\$('once').disabled || Date.now() - t0 > 5000) r(['app', 'title', 'line', 'once'].map((id) => id + '=' + (\$(id).hidden || \$('question').hidden ? '<hidden>' : \$(id).textContent)).join(' | ')); else setTimeout(w, 100); })(); })" >"$OUT/hub-ask-$1.log" 2>&1
+    "${CDP[@]}" click ask.html "#$1" >>"$OUT/hub-ask-$1.log" 2>&1
+    wait "$pid"
+  }
+  ask once
+  assert_grep "hub: a command on Ask opens the real question window, naming the app and the exact step (P36)" "$OUT/hub-ask-once.log" '^"app=“Stress AI” \| title=[^|]+ \| line=tabs \| once=Allow once"$'
+  assert_grep "hub: Allow once runs the step, and the hub gets its result" "$OUT/hub-once.log" '"result":\{"content":\[\{"type":"text","text":"\[\{\\"id\\":[0-9]+,.*"isError":false'
+  ask deny
+  assert_grep "hub: Deny refuses the step with the sentence for the AI app (P36)" "$OUT/hub-deny.log" '"text":"The user said no when Chrome asked them to allow tabs, so nothing ran\.'
+  "${CDP[@]}" sw 'cloudSignOut().then((r) => ({ paired: r.paired, enabled: r.enabled }))' >"$OUT/hub-signout.log" 2>&1
+  assert_grep "hub: signing out leaves the profile unpaired" "$OUT/hub-signout.log" '^\{"paired":false,"enabled":false\}$'
+  for i in $(seq 1 20); do curl -fsS -m 2 "$H/hub/state" >"$OUT/hub-state-after.log" 2>&1; grep -q '"linked":false' "$OUT/hub-state-after.log" && break; sleep 0.25; done
+  assert_grep "hub: ... and tells the hub (arm/revoke), which drops the link" "$OUT/hub-state-after.log" '^\{"linked":false,"hello":.*"revoked":[1-9]'
+  "${CLI[@]}" close "9334/fixtures/static.html?x=hubpair" --all --profile "$P1" >/dev/null 2>&1
+}
+
 s_refs() {
   SECTION=refs
   # Stale-ref identity guard (#22): a ref is its snap-time role+name, not the
@@ -2553,7 +2610,7 @@ cleanup() {
 # The steps that need a tab in front are last (perf, trusted), so in CI and
 # with STRESS_ACTIVATE=1 the window is taken once. doctor stays late: the
 # first commands after its extension reload can fail on a cold worker.
-ALL="profiles churn interact dialog pixel boxes waits net focus marks misc edges ids popup refs type issues safety perf trusted doctor cleanup"
+ALL="profiles churn interact dialog pixel boxes waits net focus marks misc edges ids popup hub refs type issues safety perf trusted doctor cleanup"
 SECTIONS=${*:-$ALL}
 cd "$REPO"
 detect_profiles || { echo "FAIL: no connected profile (cli profiles)"; exit 1; }
@@ -2681,7 +2738,7 @@ for sec in $SECTIONS; do
   case $sec in
     profiles) s_profiles ;; churn) s_churn ;; interact) s_interact ;; dialog) s_dialog ;;
     pixel) s_pixel ;; boxes) s_boxes ;; waits) s_waits ;; net) s_net ;; focus) s_focus ;; perf) s_perf ;; marks) s_marks ;; misc) s_misc ;;
-    edges) s_edges ;; ids) s_ids ;; popup) s_popup ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
+    edges) s_edges ;; ids) s_ids ;; popup) s_popup ;; hub) s_hub ;; refs) s_refs ;; type) s_type ;; trusted) s_trusted ;; issues) s_issues ;; safety) s_safety ;; doctor) s_doctor ;; cleanup) cleanup ;;
     *) echo "unknown section: $sec" ;;
   esac
 done
