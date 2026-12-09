@@ -92,7 +92,7 @@ jobs:
       # stay manual; file:// fixtures become http:// (extension file-URL access
       # isn't guaranteed here — the suite's own :9334 server serves /fixtures).
       - name: Stress suite (single-profile sections)
-        run: FX=http://localhost:9334/fixtures test/stress/run.sh dialog pixel boxes waits net focus marks misc edges ids popup hub refs type issues safety trusted doctor cleanup
+        run: FX=http://localhost:9334/fixtures test/stress/run.sh dialog pixel boxes waits net focus marks misc edges ids popup hub refs type issues safety perf trusted doctor cleanup
       - name: Suite logs on failure
         if: failure()
         run: |
