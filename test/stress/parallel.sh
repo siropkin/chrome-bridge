@@ -331,7 +331,8 @@ s_robust() {
   rawcmd 'not json at all' >>"$OUT/robust.log" 2>&1
   rawcmd '{"type":"bogus"}' >>"$OUT/robust.log" 2>&1
   rawcmd '{"type":"wait","urlMatch":"x","text":123}' >>"$OUT/robust.log" 2>&1
-  local h; h=$("${CURL[@]}" -s -m 2 http://127.0.0.1:9333/health | grep -c '"ok":true')
+  # through the signed health (P87): what an unsigned /health says is whatever holds the port
+  local h; h=$("${CLI[@]}" health 2>/dev/null | grep -c '"ok":true')
   [ "$h" = 1 ] && ok "server survives a 5-hit malformed-input burst" || bad "server died on malformed input"
 }
 
@@ -355,7 +356,7 @@ s_restart() {
   # wait for BOTH seats back (SW reconnect is ~500ms hot, 30s alarm backstop)
   local t0=$SECONDS seats=0
   while [ $SECONDS -lt $((t0 + 40)) ]; do
-    seats=$("${CURL[@]}" -s -m 2 http://127.0.0.1:9333/health 2>/dev/null | grep -o '"id"' | wc -l | tr -d ' ')
+    seats=$("${CLI[@]}" profiles 2>/dev/null | grep -o '"id"' | wc -l | tr -d ' ')
     [ "$seats" -ge 2 ] && break
     sleep 1
   done

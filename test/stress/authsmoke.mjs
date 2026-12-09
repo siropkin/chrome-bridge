@@ -12,10 +12,12 @@
 //                gone, then register it again — CI only: on a real computer it
 //                rewrites the registration every installed Chrome reads.
 // Exit 0 = every check passed; each failure prints what was seen.
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { bridgeFetch, LocalAuthError } from '../../localauth.mjs';
 import { registeredHosts, registerHosts, unpackedId, unregisterHosts } from '../../nativehost.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -38,10 +40,27 @@ const cli = (...a) => {
   const r = spawnSync(process.execPath, [CLI, ...a, ...(profile ? ['--profile', profile] : [])], { encoding: 'utf8', timeout: 60_000 });
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') };
 };
+// Signed (P87): an unsigned /health is answered by whatever holds the port, and
+// this test is the Windows job's only check of the rule it would break. A
+// program that can't prove itself ends the run with the CLI's own sentence.
 const health = () =>
-  fetch('http://127.0.0.1:9333/health')
+  bridgeFetch('http://127.0.0.1:9333', '/health')
     .then((r) => r.json())
-    .catch(() => null);
+    .catch((e) => {
+      if (!(e instanceof LocalAuthError)) return null;
+      bad('the program on 127.0.0.1:9333 proves it is this user\'s bridge server', e.message);
+      process.exit(1);
+    });
+// The CLI without blocking this process: section 6's holder answers from here.
+const cliAsync = (env, ...a) =>
+  new Promise((resolve) => {
+    const t0 = Date.now();
+    const c = spawn(process.execPath, [CLI, ...a], { env: { ...process.env, ...env } });
+    let out = '';
+    c.stdout.on('data', (d) => (out += d));
+    c.stderr.on('data', (d) => (out += d));
+    c.on('close', (code) => resolve({ code, out, ms: Date.now() - t0 }));
+  });
 const seatOf = (h) => (h?.profiles || []).find((p) => (profile ? p.name === profile : true));
 
 // 1. An authenticated seat — Chrome usually starts after the server here, so
@@ -115,6 +134,24 @@ if (process.argv.includes('--uninstall')) {
   const re = registerHosts();
   re.errors.length ? bad('register again', re.errors.join('; ')) : ok('registered again');
 }
+
+// 6. This OS's answers on a port no bridge server is on (P87): nothing
+// listening (and how long a refused connection takes here: P101 waits 5 s for
+// a plain connection because Windows was said to take about 2), and a program
+// that takes the connection and hangs up (P91's holder, which only macOS and
+// Linux runs had seen).
+const freePort = () => new Promise((r) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); }); });
+const closed = await freePort();
+const t1 = Date.now();
+const refusedBy = await new Promise((r) => net.connect(closed, '127.0.0.1').on('error', (e) => r(e.code)).on('connect', function () { this.destroy(); r('connected'); }));
+console.log(`INFO a connection to a closed port on ${process.platform}: ${refusedBy} in ${Date.now() - t1} ms`);
+const free = await cliAsync({ BRIDGE_PORT: String(closed) }, 'health');
+free.code === 1 && free.out.includes('bridge server not running') ? ok(`health on a free port says not running (${free.ms} ms)`) : bad('health on a free port says not running', free.out);
+const holder = net.createServer((s) => s.destroy()).listen(0, '127.0.0.1');
+await new Promise((r) => holder.once('listening', r));
+const held = await cliAsync({ BRIDGE_PORT: String(holder.address().port) }, 'health');
+holder.close();
+held.code === 1 && held.out.includes('holds the port and does not answer like a chrome-bridge server') ? ok(`health names a program that hangs up as the port's holder (${held.ms} ms)`) : bad('health names a program that hangs up as the holder', held.out);
 
 console.log(`=== authsmoke: ${failed ? failed + ' failed' : 'all passed'} ===`);
 process.exit(failed ? 1 : 0);
