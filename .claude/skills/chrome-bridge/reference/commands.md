@@ -17,7 +17,7 @@ tabs [match]                      list tabs (compact JSON); [match] filters by U
 profiles                          list connected Chrome profiles — id and name (for --profile) + version;
                                   BRIDGE_PROFILE=<name> in the environment names one for a whole job
 doctor [--fix]                    browser-hygiene sweep: tabs wearing bridge markers the bridge
-                                  doesn't track (🟣 group, status favicon, emulation, debugger),
+                                  doesn't track (Bridge tab group, emulation, debugger),
                                   each with its last lifecycle events; --fix releases every residue
                                   tab and prunes dead-id memory (driven tabs are never touched)
 open <url> [--snap]               open + mark a new tab (waits for load, 8s cap;

@@ -3570,7 +3570,7 @@ function ownershipHarness({ driven = [], owners = [], reclaimed = [] } = {}) {
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
-    persist() {}, setFavicon: async () => {}, recordActivity: (tabId) => recorded.push(tabId),
+    persist() {}, setStatus: async () => {}, recordActivity: (tabId) => recorded.push(tabId),
     markTab: async (tabId) => { context.drivenTabs.add(tabId); marked.push(tabId); },
     chrome: { tabs: { query: async () => tabs } },
   });
@@ -3770,7 +3770,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   const maps = Object.fromEntries(['tabOwner', 'tabSession', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
   const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, stillTurnEnd() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
-  vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId) => {'), source.indexOf('function remapTabId(')), events);
+  vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId, { windowId } = {}) => {'), source.indexOf('function remapTabId(')), events);
   replaced(90, 9);
   events.hydrated = false;
   replaced(91, 90);
@@ -3820,7 +3820,7 @@ function gateHarness({ driven = [], owners = [], reclaimed = [], extra = [], ref
     tabAlias: new Map(), emulationLost: new Set(),
     links: new Map([['local', { label: 'local' }], ['cloud', { label: 'cloud' }]]),
     localOn: true, LOCAL_OFF_ERROR: 'Local AI agents was switched off', askFirstRefusal: () => null,
-    persist() {}, setFavicon: async () => {}, recordActivity() {},
+    persist() {}, setStatus: async () => {}, recordActivity() {},
     markTab: async (tabId) => { context.drivenTabs.add(tabId); marked.push(tabId); },
     // refKeys: what the page answers for a question's refs (askRefKeys runs there); none: Chrome refuses the script.
     chrome: { ...fakes.chrome, tabs: { query: async () => tabs, remove: async () => {} }, ...(refKeys ? { scripting: { executeScript: async (o) => [{ result: await refKeys(o) }] } } : {}) },
@@ -5489,21 +5489,79 @@ test('snap names the address of a link inside an SVG, whole against the page\'s 
   assert.doesNotMatch(page(true).concat(page(false)).join('\n'), /\[object/);
 });
 
-test('a driven tab is grouped in its own window: a new group names the window, an existing one is looked up there (P72: with no window Chrome made it in the last-used one, and moved the tab)', async () => {
-  const group = async (existing) => {
-    const calls = [];
-    const context = vm.createContext({
-      chrome: {
-        tabs: { get: async () => ({ windowId: 5 }), group: async (o) => { calls.push('group ' + JSON.stringify(o)); return 9; } },
-        tabGroups: { query: async (q) => { calls.push('query ' + JSON.stringify(q)); return existing; }, update: async (id, o) => { calls.push('update ' + id + ' ' + o.title); } },
+// The group code with a stub Chrome: one window (5), groups and their tabs as given.
+function groupWorld({ groups = [], members = {}, status = [] } = {}) {
+  const calls = [];
+  const context = vm.createContext({
+    drivenTabs: new Set([7]), persist() {},
+    chrome: {
+      tabs: {
+        get: async () => ({ windowId: 5 }),
+        group: async (o) => { calls.push('group ' + JSON.stringify(o)); return 9; },
+        query: async ({ groupId }) => (members[groupId] || []).map((id) => ({ id })),
       },
-    });
-    vm.runInContext(source.slice(source.indexOf('async function groupTabNow('), source.indexOf('// --- Status favicon')), context);
-    await context.groupTabNow(7);
-    return calls;
-  };
-  assert.deepEqual(await group([]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"createProperties":{"windowId":5}}', 'update 9 🟣 Bridge']);
-  assert.deepEqual(await group([{ id: 3 }]), ['query {"title":"🟣 Bridge","windowId":5}', 'group {"tabIds":7,"groupId":3}']);
+      tabGroups: {
+        query: async (q) => { calls.push('query ' + JSON.stringify(q)); return groups; },
+        update: async (id, o) => { calls.push('update ' + id + ' ' + o.title); const g = groups.find((x) => x.id === id); if (g) g.title = o.title; },
+      },
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('const groupChain = new Map()'), source.indexOf('// Takes back the ⏳')), context);
+  const tabStatus = vm.runInContext("tabStatus", context);
+  for (const [id, s] of status) tabStatus.set(id, s);
+  Object.assign(context, { tabStatus, isBridgeGroup: vm.runInContext("isBridgeGroup", context) });
+  return { context, calls };
+}
+
+test('a driven tab is grouped in its own window: a new group names the window, an existing one is looked up there (P72: with no window Chrome made it in the last-used one, and moved the tab)', async () => {
+  let w = groupWorld();
+  await w.context.groupTabNow(7);
+  assert.deepEqual(w.calls, ['query {"windowId":5}', 'group {"tabIds":7,"createProperties":{"windowId":5}}', 'update 9 🟣 Bridge']);
+  // P119: a group from before (🟣) and one whose title is a status are both the Bridge group; a person's own group is not.
+  for (const title of ['🟣 Bridge', '✅ Bridge']) {
+    w = groupWorld({ groups: [{ id: 4, title: 'Bridge work' }, { id: 3, title }], members: { 3: [7] } });
+    await w.context.groupTabNow(7);
+    assert.deepEqual(w.calls.slice(0, 2), ['query {"windowId":5}', 'group {"tabIds":7,"groupId":3}'], title);
+  }
+  // A new group made while its first command runs says so at once.
+  w = groupWorld({ status: [[7, '⏳']] });
+  await w.context.groupTabNow(7);
+  assert.equal(w.calls.at(-1), 'update 9 ⏳ Bridge');
+});
+
+test('P119: the Bridge group\'s title is its tabs\' status: ⏳ while any runs a command, else how the last one to end went, 🟣 before any; only the group\'s own tabs count', async () => {
+  const title = (status, ids = [1, 2, 3]) => groupWorld({ status }).context.groupTitle(ids);
+  assert.equal(title([]), '🟣 Bridge');
+  assert.equal(title([[1, '✅'], [2, '⏳'], [3, '✗']]), '⏳ Bridge');
+  assert.equal(title([[1, '✗'], [2, '✅']]), '✅ Bridge');
+  assert.equal(title([[2, '✅'], [1, '✗']]), '✗ Bridge');
+  assert.equal(title([[1, '✅'], [8, '⏳']]), '✅ Bridge', 'a tab in another group or window does not count');
+  // setStatus puts the tab last, so the group shows the command that ended last, and paints the tab's own group.
+  const w = groupWorld({ groups: [{ id: 3, title: '⏳ Bridge' }], members: { 3: [1, 7] }, status: [[7, '⏳'], [1, '✅']] });
+  await w.context.setStatus(7, '✗');
+  assert.deepEqual([...w.context.tabStatus.keys()], [1, 7]);
+  assert.equal(w.calls.at(-1), 'update 3 ✗ Bridge');
+  await w.context.setStatus(7, null);
+  assert.equal(w.calls.at(-1), 'update 3 ✅ Bridge', 'a released tab leaves the others\' status');
+  const n = w.calls.length;
+  await w.context.setStatus(7, null);
+  assert.equal(w.calls.length, n + 1, 'a title that is already right is not written again (one query, no update)');
+  assert.equal(w.context.isBridgeGroup({ title: 'Bridge' }), false);
+});
+
+test('P119: the page\'s own icon is left alone; release takes back an icon an older version stamped, and nothing else', () => {
+  assert.doesNotMatch(source, /faviconInject|setFavicon|link\.href = svg/);
+  const links = [
+    { dataset: { bridgeOrig: '/main.ico' }, href: 'data:image/svg+xml,x' },
+    { dataset: { bridgeMade: '1' }, href: 'data:image/svg+xml,y', removed: false, remove() { this.removed = true; } },
+  ];
+  const context = vm.createContext({ document: { querySelectorAll: (sel) => (assert.equal(sel, 'link[data-bridge-made], link[data-bridge-orig]'), links) } });
+  vm.runInContext(source.slice(source.indexOf('function faviconRestore('), source.indexOf('// In-flight marks, per tab.')), context);
+  context.faviconRestore();
+  assert.equal(links[0].href, '/main.ico');
+  assert.equal(links[0].dataset.bridgeOrig, undefined);
+  assert.equal(links[1].removed, true);
+  assert.ok(source.includes('chrome.scripting.executeScript({ target: { tabId }, func: faviconRestore })'), 'releaseTab runs it');
 });
 
 // P56: shot --box. The page's half (where an element is) and the pixels need a
@@ -7640,7 +7698,7 @@ test('P114: after a hand-off nobody acted in the pill says it is still the perso
     setInterval: (fn, ms) => (ms === 1000 ? setInterval(fn, 5) : (ticks.push(fn), 0)), clearInterval, // the hand-off's look, sped up; the pill's 5 s tick is run by hand
     persist() {}, ownerOf: () => 'local', offLimitsNow: async () => null, pageErrorsFor: async () => null, stuckTab: async () => null, offLimitsLanding: async () => null, waitForLoad: async () => true,
     wrapErr: (e) => String(e?.message ?? e), errText: (e) => String(e?.message ?? e),
-    pillWrite: (tabId, [label, , , lit]) => painted.push([label, lit]), setFavicon: (tabId, icon) => icons.push(icon),
+    pillWrite: (tabId, [label, , , lit]) => painted.push([label, lit]), setStatus: (tabId, icon) => icons.push(icon),
     runEval: async () => { snaps++; return 'tree'; },
     window: page, addEventListener() {}, tabUrl: () => url,
     chrome: { tabs: { get: async (id) => ({ id, url }) }, scripting: { executeScript: async ({ func, args = [] }) => { if (args.length) armed.push(args[0]); return [{ result: func(...args) }]; } } },
@@ -7652,10 +7710,10 @@ test('P114: after a hand-off nobody acted in the pill says it is still the perso
     cut('const humanWaits = new Set();', '// wait --pixel-change:'),
     cut('async function runCommand(link, msg, ask) {', '// A link is usable:'),
     // findTab's last lines (it looks the tab up anew for each command), then the command itself
-    'const handle = async (msg) => { msg._tabId = 7; msg._ownership = 0; setFavicon(7, \'⏳\'); recordActivity(7, msg); return msg.human ? waitHuman({ id: 7, url: tabUrl() }, msg) : \'ok\'; };',
+    'const handle = async (msg) => { msg._tabId = 7; msg._ownership = 0; setStatus(7, \'⏳\'); recordActivity(7, msg); return msg.human ? waitHuman({ id: 7, url: tabUrl() }, msg) : \'ok\'; };',
     'this.run = (msg, link = \'local\') => runCommand({ id: link }, msg); this.stillTurn = stillTurn; this.failedSinceOk = failedSinceOk; this.humanTurn = humanTurn;',
   ].join('\n'), context);
-  assert.ok(source.includes("    setFavicon(tab.id, '⏳').catch(() => {});\n    recordActivity(tab.id, msg);\n  }\n  return tab;"), 'findTab ends with the two lines the test\'s handle runs');
+  assert.ok(source.includes("    setStatus(tab.id, '⏳').catch(() => {});\n    recordActivity(tab.id, msg);\n  }\n  return tab;"), 'findTab ends with the two lines the test\'s handle runs');
   // a continued hand-off gets 300 ms, not 20: it must end at its first look, and one that does not fails here soon
   const handOff = (timeout, id) => context.run({ type: 'wait', human: true, timeout, urlMatch: '7', id });
   const fire = (ms) => timers.splice(0).filter((t) => t.ms === ms || (timers.push(t), false)).forEach((t) => t.fn());
@@ -7739,7 +7797,7 @@ test('P114: after a hand-off nobody acted in the pill says it is still the perso
   assert.equal(context.stillTurn.size, 0);
   // The turn ends with the claim, with the tab, and with a tab Chrome replaced.
   assert.ok(cut('async function releaseTab(', '// Re-banner a driven tab').includes('  stillTurnEnd(tabId);'), 'release');
-  assert.ok(cut('chrome.tabs.onRemoved.addListener((tabId) => {', 'function remapTabId(').includes('  stillTurnEnd(tabId);'), 'a closed tab');
+  assert.ok(cut('chrome.tabs.onRemoved.addListener((tabId, { windowId } = {}) => {', 'function remapTabId(').includes('  stillTurnEnd(tabId);'), 'a closed tab');
   assert.ok(source.includes('  pillBusy.delete(oldTabId);\n  stillTurnEnd(oldTabId); // its timer names the old id'), 'a replaced tab');
 });
 

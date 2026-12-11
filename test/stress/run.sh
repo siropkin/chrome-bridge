@@ -1045,7 +1045,7 @@ s_marks() {
   "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"driven":true' && ok "snap (read) re-marks the tab" || bad "snap does not mark"
   "${CLI[@]}" eval "static.html?x=marks" "!!document.getElementById('bridge-banner')" >"$OUT/07.log" 2>&1
   assert_grep "banner present on driven tab" "$OUT/07.log" '^true$'
-  "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "driven tab joins the 🟣 Bridge group" || bad "driven tab not grouped"
+  "${CLI[@]}" tabs "static.html?x=marks" | grep -qE '"group":"(🟣|⏳|✅|✗) Bridge"' && ok "driven tab joins the Bridge group" || bad "driven tab not grouped"
   # P117: the row names the session whose command drove the tab last (BRIDGE_SESSION), and none after one with no name
   BRIDGE_SESSION=stress-a "${CLI[@]}" snap "static.html?x=marks" >/dev/null
   BRIDGE_SESSION=stress-b "${CLI[@]}" tabs "static.html?x=marks" >"$OUT/07-session.log" 2>&1
@@ -1076,10 +1076,10 @@ s_marks() {
   # full run: 9 of them, and the check could not be made). Each is marked
   # again by its section's next command; cleanup closes them all.
   "${CLI[@]}" release "popup.html?x=marks" --profile "$P1" >/dev/null 2>&1
-  for id in $("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log(JSON.parse(s).filter((t) => t.group === "🟣 Bridge" && /\/fixtures\/|^http:\/\/(localhost|127\.0\.0\.1):9334\//.test(String(t.url))).map((t) => t.id).join(" ")); } catch {} })'); do
+  for id in $("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { try { console.log(JSON.parse(s).filter((t) => /^(🟣|⏳|✅|✗) Bridge$/.test(t.group) && /\/fixtures\/|^http:\/\/(localhost|127\.0\.0\.1):9334\//.test(String(t.url))).map((t) => t.id).join(" ")); } catch {} })'); do
     "${CLI[@]}" release "id:$id" --profile "$P1" >/dev/null 2>&1
   done
-  n=$("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | grep -o '"group":"🟣 Bridge"' | wc -l | tr -d ' ')
+  n=$("${CLI[@]}" tabs --profile "$P1" 2>/dev/null | grep -oE '"group":"(🟣|⏳|✅|✗) Bridge"' | wc -l | tr -d ' ')
   if ! "${CLI[@]}" tabs "static.html?x=popwin" --profile "$P1" 2>/dev/null | grep -q popwin; then
     bad "the fixture's popup window did not open ($(head -1 "$OUT/07-popup.log" | cut -c1-120))"
   elif [ "$n" != 0 ] && [ -z "${CI:-}" ]; then
@@ -1089,7 +1089,7 @@ s_marks() {
     bad "a driven tab is grouped in its own window: not checked, $n tab(s) that are not the suite's sit in a Bridge group"
   else
     "${CLI[@]}" snap "static.html?x=marks" >/dev/null
-    "${CLI[@]}" tabs "static.html?x=marks" | grep -q '"group":"🟣 Bridge"' && ok "with a popup window as the profile's last-used one, a driven tab is grouped in its own window" || bad "with a popup window as the profile's last-used one, the driven tab is not grouped"
+    "${CLI[@]}" tabs "static.html?x=marks" | grep -qE '"group":"(🟣|⏳|✅|✗) Bridge"' && ok "with a popup window as the profile's last-used one, a driven tab is grouped in its own window" || bad "with a popup window as the profile's last-used one, the driven tab is not grouped"
     "${CLI[@]}" release "static.html?x=marks" >/dev/null
   fi
   # P115: every tabs row says which window its tab is in, and the popup's tab
@@ -1111,33 +1111,30 @@ s_marks() {
   # (the trusted ⏏ click, the refusal after it and the re-claim by `mark` are
   # in `trusted`: they need a tab in front. This tab stays driven for `misc`.)
 
-  # Status favicon on release. A plain post-release eval can't see the truth
-  # (the eval itself re-marks and re-stamps first) — an observer installed
-  # before the release records the DOM across it instead.
-  # Case 1, no site icon link (static.html): the stamp is a bridge-MADE link —
-  # release must remove it (link count 1 → 0 → 1, the last 1 is the read's own
-  # re-stamp).
-  "${CLI[@]}" open "$FX/static.html?x=favicon" --profile "$P1" >/dev/null
-  "${CLI[@]}" eval "static.html?x=favicon" 'window.__favL=[document.querySelectorAll("link[rel]").length];new MutationObserver(()=>window.__favL.push(document.querySelectorAll("link[rel]").length)).observe(document.documentElement,{subtree:true,childList:true});"links at install: "+window.__favL[0]' >"$OUT/07b.log" 2>&1
-  assert_grep "stamp creates the only icon link on a link-less page" "$OUT/07b.log" 'links at install: 1'
-  "${CLI[@]}" release "static.html?x=favicon" >/dev/null 2>&1
-  sleep 2 # let a restore retry land too (the retry fires at 1.5s)
-  "${CLI[@]}" eval "static.html?x=favicon" 'window.__favL.join(",")' >"$OUT/07c.log" 2>&1
-  assert_grep "release removes the bridge-made favicon link" "$OUT/07c.log" '1,0(,|$)'
-  "${CLI[@]}" release "static.html?x=favicon" >/dev/null 2>&1 # the read re-marked it
-  "${CLI[@]}" close "static.html?x=favicon" >/dev/null 2>&1
-  # Case 2, GitHub-shaped head (favicons.html: 'alternate icon' before 'icon'):
-  # the stamp must hit the exact rel="icon" link and release must restore ITS
-  # original href — not touch the fallback. Same observer trick: the post-
-  # release read re-stamps, so the restore is read from the mutation log.
+  # P119: a driven tab's status is on its tab group, and the page is left
+  # alone. Before 1.36.170 the page's icon link became a ⏳/✅/✗ emoji
+  # (favicons.html: the GitHub shape, 'alternate icon' before 'icon'). The
+  # group's title follows the command: ⏳ while one runs, then ✅ or ✗.
   "${CLI[@]}" open "$FX/favicons.html?x=favicon" --profile "$P1" >/dev/null
-  "${CLI[@]}" eval "favicons.html?x=favicon" 'const q=r=>[...document.querySelectorAll("link[rel]")].find(l=>l.rel===r);const enc=s=>s.includes("ALT")?"ALT":s.includes("MAIN")?"MAIN":"EMOJI";window.__favH=[enc(q("icon").href)];new MutationObserver(()=>window.__favH.push(enc(q("icon").href))).observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:["href"]});"alt="+enc(q("alternate icon").href)+" main="+window.__favH[0]' >"$OUT/07d.log" 2>&1
-  assert_grep "stamp targets the exact rel=icon link" "$OUT/07d.log" 'alt=ALT main=EMOJI'
+  "${CLI[@]}" eval "favicons.html?x=favicon" '1' >/dev/null 2>&1
+  "${CLI[@]}" eval "favicons.html?x=favicon" 'new Promise((r) => setTimeout(() => r([...document.querySelectorAll("link[rel]")].map((l) => l.rel + "=" + (/ALT/.test(l.href) ? "ALT" : /MAIN/.test(l.href) ? "MAIN" : "OTHER")).join(" ")), 500))' >"$OUT/07b.log" 2>&1
+  assert_grep "a driven page keeps its own icon links (no status stamped in the page)" "$OUT/07b.log" '^alternate icon=ALT icon=MAIN$'
+  group_is() { # group_is <log> <title>: the row's group, read again for up to 2 s (the title is set just after the answer)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      "${CLI[@]}" tabs "favicons.html?x=favicon" >"$1" 2>&1
+      grep -q "\"group\":\"$2\"" "$1" && return 0
+      sleep 0.2
+    done
+    return 1
+  }
+  ( "${CLI[@]}" eval "favicons.html?x=favicon" 'new Promise((r) => setTimeout(() => r(1), 4000))' >/dev/null 2>&1 ) &
+  local busy=$!
+  group_is "$OUT/07c.log" '⏳ Bridge' && ok "the group's title says ⏳ while a command runs on its tab" || bad "the group's title says ⏳ while a command runs (got: $(grep -o '"group":"[^"]*"' "$OUT/07c.log"))"
+  wait "$busy"
+  group_is "$OUT/07d.log" '✅ Bridge' && ok "the group's title says ✅ after the command" || bad "the group's title says ✅ after the command (got: $(grep -o '"group":"[^"]*"' "$OUT/07d.log"))"
+  "${CLI[@]}" eval "favicons.html?x=favicon" 'throw new Error("p119 fails on purpose")' >/dev/null 2>&1
+  group_is "$OUT/07e.log" '✗ Bridge' && ok "the group's title says ✗ after a failed command" || bad "the group's title says ✗ after a failed command (got: $(grep -o '"group":"[^"]*"' "$OUT/07e.log"))"
   "${CLI[@]}" release "favicons.html?x=favicon" >/dev/null 2>&1
-  sleep 2
-  "${CLI[@]}" eval "favicons.html?x=favicon" 'window.__favH.join(",")' >"$OUT/07e.log" 2>&1
-  assert_grep "release restores the icon link's own href" "$OUT/07e.log" 'EMOJI,MAIN'
-  "${CLI[@]}" release "favicons.html?x=favicon" >/dev/null 2>&1 # the read re-marked it
   "${CLI[@]}" close "favicons.html?x=favicon" >/dev/null 2>&1
 }
 
@@ -2554,7 +2551,7 @@ s_doctor() {
   # becomes dead-session residue, and the boot reconciliation must reap it
   # (ungrouped, unmarked) before doctor ever has something to report.
   "${CLI[@]}" open "$FX/static.html?x=doctor" --profile "$P1" >/dev/null
-  "${CLI[@]}" tabs "x=doctor" | grep -q '"group":"🟣 Bridge"' && ok "tab grouped while driven" || bad "driven tab not grouped"
+  "${CLI[@]}" tabs "x=doctor" | grep -qE '"group":"(🟣|⏳|✅|✗) Bridge"' && ok "tab grouped while driven" || bad "driven tab not grouped"
   local t0 reloaded=""
   t0=$(node -e 'console.log(Date.now())')
   "${CLI[@]}" extreload --profile "$P1" >/dev/null 2>&1
@@ -2575,7 +2572,7 @@ s_doctor() {
   [ -n "$reloaded" ] && "${CLI[@]}" health 2>/dev/null | grep -q '"extension":true' || bad "extension reconnected after extreload"
   sleep 2 # hydration + reap trail the seat
   "${CLI[@]}" tabs "x=doctor" >"$OUT/doctor-1.log" 2>&1
-  assert_ngrep "boot reaps the dead-session group membership" "$OUT/doctor-1.log" '🟣 Bridge'
+  assert_ngrep "boot reaps the dead-session group membership" "$OUT/doctor-1.log" '"group":"(🟣|⏳|✅|✗) Bridge"'
   assert_ngrep "boot reap clears driven state" "$OUT/doctor-1.log" '"driven":true'
   "${CLI[@]}" doctor --profile "$P1" >"$OUT/doctor-2.log" 2>&1
   assert_ngrep "doctor: no residue rows after the reap" "$OUT/doctor-2.log" 'static.html'

@@ -184,8 +184,8 @@ s_churn() {
   # group sanity after churn: no duplicate 🟣 Bridge groups in the window
   "${CLI[@]}" open "$FX/static.html?ps=chgrp" --profile "$P1" >/dev/null
   sleep 1
-  local g; g=$("${CLI[@]}" eval "static.html?ps=chgrp" "1" --profile "$P1" >/dev/null 2>&1; "${CLI[@]}" tabs "ps=chgrp" --profile "$P1" 2>/dev/null | grep -c '🟣 Bridge')
-  [ "$g" -ge 1 ] && ok "churned tabs still group under one 🟣 Bridge group" || bad "no Bridge group after churn"
+  local g; g=$("${CLI[@]}" eval "static.html?ps=chgrp" "1" --profile "$P1" >/dev/null 2>&1; "${CLI[@]}" tabs "ps=chgrp" --profile "$P1" 2>/dev/null | grep -cE '"group":"(🟣|⏳|✅|✗) Bridge"')
+  [ "$g" -ge 1 ] && ok "churned tabs still group under one Bridge group" || bad "no Bridge group after churn"
 }
 
 # ----------------------------------------------------------------- 7 shot storm

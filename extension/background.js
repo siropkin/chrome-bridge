@@ -12,7 +12,7 @@ const WS_URL = 'ws://127.0.0.1:9333/ws';
 //   Cloud arm (the hub link: MCP tools over the commands module) ·
 //   Driven-tab marking (pill/banner injection) ·
 //   Live status in the corner pill (narration, ticker, activity ring) ·
-//   Status favicon · CDP debugger refcount · Device emulation · Boot hydration
+//   Status on the group · CDP debugger refcount · Device emulation · Boot hydration
 //   (storage.session restore) · Network capture · Page-side scripts (every
 //   injected JS template: snap/click/fill/…/find/measure/console/wall) ·
 //   pixel diff + capture (banner suppression lives here) · trusted input ·
@@ -455,7 +455,7 @@ const asides = (msg) => {
 };
 
 // One command from any link: strip caller-supplied _fields, tag the link, run
-// it with the pill/favicon bookkeeping, and answer with the reply envelope
+// it with the pill/group-status bookkeeping, and answer with the reply envelope
 // {ok, result | error, pageErrors?} (the local link sends it as-is with its id;
 // the cloud arm renders it). ask: the question for a command the person set to
 // Ask (the cloud arm's; askGate asks it once the command's tab is known).
@@ -552,7 +552,7 @@ async function runCommand(link, msg, ask) {
     }
     if (tabId != null && currentActivity(tabId, msg)) {
       // Consecutive failures since the last ok: the durable "something
-      // failed" glance — ✗ in the favicon is 16px in the strip, but the
+      // failed" glance — ✗ on the tab group is small in the strip, but the
       // pill itself must not read 'AI idle' like nothing happened. Only a
       // successful MUTATING command clears it — a read-only success (snap,
       // measure, eval…) is the agent inspecting the wreckage, not the
@@ -564,7 +564,7 @@ async function runCommand(link, msg, ask) {
       const turn = stillTurn.has(tabId);
       if (failed) turn || failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
       else if (MUTATING.has(msg.type) && msg.type !== 'eval') failedSinceOk.delete(tabId);
-      if (!turn) setFavicon(tabId, failed ? '✗' : '✅');
+      if (!turn) setStatus(tabId, failed ? '✗' : '✅');
       if (!(inflight.get(tabId) > 0)) {
         stopTick(tabId);
         pillBusy.delete(tabId); // the tab is idle — restoreBanner goes back to idleLabel
@@ -1744,7 +1744,7 @@ const emulationLost = new Set();
 // Per-tab bridge state lives in chrome.storage.session: it survives the MV3
 // service-worker cycle and dies with the browser — exactly the lifetime these
 // visuals have. Without it an SW restart wiped the maps while the pages kept
-// their banners/favicons/emulation: driven tabs became strangers (no pill
+// their banners/emulation: driven tabs became strangers (no pill
 // updates, release wouldn't clean up) and unemulate no-op'd on a still-live
 // override. The in-memory maps stay the fast path; persist() writes through.
 // (tabStatus/tabActivity are declared below; persist() only runs after them.)
@@ -2058,7 +2058,7 @@ const idleLabel = (tabId) => {
 // ran out, or its command line stopped waiting) and the AI is expected back
 // (P114). Until its next command there the pill goes on saying whose turn it
 // is: it read "✗ 🙋 the AI is back on this tab", then "AI idle — ⚠ 1 failed
-// since last ok" with a ✗ favicon, again every 50 seconds through Cloud
+// since last ok" with a ✗ on the group, again every 50 seconds through Cloud
 // Bridge. url and t0 are the first hand-off's: the next one goes on from
 // them, so what the person did in between counts. nav is the page's count
 // (navSeq) when the turn began: another one is another page.
@@ -2074,7 +2074,7 @@ function stillTurnStart(tabId, url, t0) {
   stillTurn.set(tabId, { url, t0, nav: navSeq.get(tabId) || 0, timer: setTimeout(() => stillTurnEnd(tabId, true), STILL_TURN_MS) });
 }
 // lapsed: the AI did not come back, and the tab reads as it did after any
-// hand-off that ran out: a ✗ line, a ✗ favicon, one more failure. Not on
+// hand-off that ran out: a ✗ line, a ✗ on the group, one more failure. Not on
 // another page than the hand-off's: the person went there, so they did act,
 // and no failure goes on a page they brought.
 function stillTurnEnd(tabId, lapsed) {
@@ -2085,7 +2085,7 @@ function stillTurnEnd(tabId, lapsed) {
   if (!lapsed || !drivenTabs.has(tabId)) return;
   const same = (navSeq.get(tabId) || 0) === turn.nav;
   if (same) failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
-  setFavicon(tabId, same ? '✗' : '✅');
+  setStatus(tabId, same ? '✗' : '✅');
   if (same) pushActivity(tabId, '✗ ' + HAND_OFF_DONE + ' — gave up waiting — time ran out');
   if (!(inflight.get(tabId) > 0)) pillWrite(tabId, [idleLabel(tabId), tabActivity.get(tabId) || [], null, false]);
 }
@@ -2275,8 +2275,16 @@ function activityPhrases(msg) {
 
 // Serialized per window: two concurrent first-ever marks would both query
 // "no Bridge group yet" and each create one — tab groups never auto-dissolve,
-// so the duplicate would live forever.
+// so the duplicate would live forever. The group's title goes through the
+// same chain, so it never paints a group a queued ungroup is about to empty.
 const groupChain = new Map(); // windowId -> in-flight grouping
+function onGroupChain(windowId, fn) {
+  const run = (groupChain.get(windowId) || Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  groupChain.set(windowId, tail);
+  tail.then(() => groupChain.get(windowId) === tail && groupChain.delete(windowId)); // self-pruning; the identity guard keeps a newer in-flight chain's entry
+  return run;
+}
 async function groupTab(tabId) {
   let windowId;
   try {
@@ -2284,18 +2292,43 @@ async function groupTab(tabId) {
   } catch {
     return; // tab died mid-command — grouping is best-effort
   }
-  const run = (groupChain.get(windowId) || Promise.resolve()).then(() =>
+  try {
     // Gate at resume: a release that landed while this mark sat queued must
     // not be un-done by the queued grouping (markTab adds to drivenTabs
     // synchronously before calling, so every call site passes the gate).
-    drivenTabs.has(tabId) ? groupTabNow(tabId) : null
-  );
-  const tail = run.catch(() => {});
-  groupChain.set(windowId, tail);
-  tail.then(() => groupChain.get(windowId) === tail && groupChain.delete(windowId)); // self-pruning; the identity guard keeps a newer in-flight chain's entry
-  try {
-    await run;
+    await onGroupChain(windowId, () => (drivenTabs.has(tabId) ? groupTabNow(tabId) : null));
   } catch {} // e.g. chrome:// pages can't be grouped
+}
+
+// --- Status on the group ------------------------------------------------------
+// The tab group's title is the driven tabs' status, as Claude in Chrome's
+// "⌛Claude" is (P119; the page's own favicon is left alone): ⏳ while a
+// command runs on any tab of the group, else ✅ or ✗ as the last command that
+// ended there went, 🟣 before any. One group per window, so one status for
+// all its tabs. The title changes, so the group is found by any of them
+// (and "🟣 Bridge" is every group made before 1.36.170).
+const tabStatus = new Map(); // tabId -> '⏳' | '✅' | '✗', in the order they were set
+const isBridgeGroup = (g) => /^(?:🟣|⏳|✅|✗) Bridge$/.test(g?.title || '');
+function groupTitle(tabIds) {
+  let last = '🟣';
+  for (const [id, s] of tabStatus) if (tabIds.includes(id)) last = s === '⏳' || last === '⏳' ? '⏳' : s;
+  return last + ' Bridge';
+}
+// Runs on the window's group chain: retitles its Bridge group from its tabs' status.
+async function paintGroupNow(windowId) {
+  const g = (await chrome.tabGroups.query({ windowId })).find(isBridgeGroup);
+  if (!g) return;
+  const title = groupTitle((await chrome.tabs.query({ groupId: g.id })).map((t) => t.id));
+  if (g.title !== title) await chrome.tabGroups.update(g.id, { title });
+}
+const paintGroup = (windowId) => onGroupChain(windowId, () => paintGroupNow(windowId)).catch(() => {});
+async function setStatus(tabId, emoji) {
+  tabStatus.delete(tabId); // set again at the end: the map's order is the order commands ended in
+  if (emoji !== null) tabStatus.set(tabId, emoji);
+  persist();
+  try {
+    await paintGroup((await chrome.tabs.get(tabId)).windowId);
+  } catch {} // the tab is gone: onRemoved repaints its window
 }
 async function groupTabNow(tabId) {
   // The Bridge group is ALWAYS re-derived from the tab's own window — a
@@ -2312,10 +2345,10 @@ async function groupTabNow(tabId) {
     return;
   }
   try {
-    const groups = await chrome.tabGroups.query({ title: '🟣 Bridge', windowId });
-    if (groups[0]) {
-      await chrome.tabs.group({ tabIds: tabId, groupId: groups[0].id });
-      return;
+    const group = (await chrome.tabGroups.query({ windowId })).find(isBridgeGroup);
+    if (group) {
+      await chrome.tabs.group({ tabIds: tabId, groupId: group.id });
+      return paintGroupNow(windowId); // the tab brings its own status
     }
   } catch {} // fall through to create
   // The new group is made in the tab's own window. Without a window Chrome
@@ -2325,81 +2358,21 @@ async function groupTabNow(tabId) {
   // grouped at all (P72).
   const gid = await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId } });
   await chrome.tabGroups.update(gid, {
-    title: '🟣 Bridge',
+    title: groupTitle([tabId]),
     color: 'purple',
   });
 }
 
-// --- Status favicon ----------------------------------------------------------
-// ⏳ while a command is in flight on the tab, ✅ when it lands. The link swap
-// is best-effort (loading/chrome:// pages reject injection); tabStatus
-// re-applies the current emoji after every load since navigations reset it.
-const tabStatus = new Map(); // tabId -> emoji
-
-// Runs in the page; must be self-contained. `emoji === null` restores the
-// site's own favicon. rel must CONTAIN `icon` as a token so we don't grab
-// apple-touch-icon, which never controls the tab strip — but among several
-// icon links (GitHub ships 'alternate icon' + 'icon') prefer the exact
-// rel="icon": that's the one the tab strip actually shows, and stamping the
-// fallback made the emoji invisible there.
-function faviconInject(emoji) {
-  const svg = (e) =>
-    'data:image/svg+xml,' +
-    encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">' + e + '</text></svg>'
-    );
-  const links = [...document.querySelectorAll('link[rel]')].filter((l) => l.rel.split(/\s+/).includes('icon'));
-  if (emoji === null) {
-    // Restore ONLY a link we stamped (ours is found by its markers, however
-    // the page reordered its head since) — never create a link to remove it.
-    const stamped = links.find((l) => l.dataset.bridgeMade || l.dataset.bridgeOrig !== undefined);
-    if (!stamped) return;
-    if (stamped.dataset.bridgeMade) stamped.remove();
+// Takes back the ⏳/✅/✗ page icon that versions before 1.36.170 stamped
+// into the page: release runs it on every tab. Runs in the page.
+// shortcut: kept for one release (stamps from before the update), remove after the next tag.
+function faviconRestore() {
+  for (const l of document.querySelectorAll('link[data-bridge-made], link[data-bridge-orig]')) {
+    if (l.dataset.bridgeMade) l.remove();
     else {
-      stamped.href = stamped.dataset.bridgeOrig;
-      delete stamped.dataset.bridgeOrig; // restore is final — the next stamp re-captures the site's CURRENT icon
+      l.href = l.dataset.bridgeOrig;
+      delete l.dataset.bridgeOrig;
     }
-    return;
-  }
-  let link =
-    links.find((l) => l.dataset.bridgeMade || l.dataset.bridgeOrig !== undefined) || // keep stamping the link we already own
-    links.find((l) => l.rel === 'icon') ||
-    links[0];
-  if (!link) {
-    link = document.createElement('link');
-    link.rel = 'icon';
-    link.dataset.bridgeMade = '1';
-    (document.head || document.documentElement).appendChild(link);
-  }
-  if (link.dataset.bridgeOrig === undefined) {
-    link.dataset.bridgeOrig = link.getAttribute('href') || '';
-  }
-  link.href = svg(emoji);
-}
-
-async function setFavicon(tabId, emoji) {
-  if (emoji === null) tabStatus.delete(tabId);
-  else tabStatus.set(tabId, emoji);
-  persist();
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId },
-      func: faviconInject,
-      args: [emoji],
-    });
-  } catch {
-    // Best-effort — onUpdated re-applies once the page loads. A failed RESTORE
-    // has no such net (the tab is no longer driven) and a stuck emoji otherwise
-    // lives until the next navigation: one bounded retry, guarded so a tab
-    // re-marked inside the window keeps its new session's icon. A permanently
-    // undrivable tab (discarded/crashed) still self-heals on its next load.
-    if (emoji === null)
-      setTimeout(() => {
-        if (!drivenTabs.has(tabId))
-          chrome.scripting
-            .executeScript({ target: { tabId }, func: faviconInject, args: [null] })
-            .catch(() => journal('favicon-stuck', tabId, 'restore failed twice — heals on next navigation'));
-      }, 1500);
   }
 }
 
@@ -2415,7 +2388,7 @@ function markTab(tabId) {
   journal('mark', tabId);
   persist();
   // Toolbar badge on EVERY driven tab: on non-injectable pages (chrome://,
-  // Web Store, PDF) the pill, the group and the favicon stamp ALL fail, and
+  // Web Store, PDF) the pill and the group ALL fail, and
   // the tab used to carry zero human-visible markers while the agent drove
   // it — this is the one marker that works everywhere (chrome.action needs
   // no injection). Survives navigations, cleared in releaseTab.
@@ -2501,8 +2474,8 @@ async function releaseTab(tabId, opts = {}) {
   // and a live capture is not "leaked": its own finally detaches.
   if (cdpRefs.has(tabId) && !emulatedTabs.has(tabId)) await withCdp(tabId, () => detachDbg(tabId)).catch(() => {});
   if (drivenTabs.has(tabId)) return; // re-marked mid-release — the new mark owns the markers now (mirrors markTab's guard); stripping them here would leave a naked driven tab
-  await setFavicon(tabId, null); // restore the site's own favicon
-  persist();
+  await setStatus(tabId, null);
+  chrome.scripting.executeScript({ target: { tabId }, func: faviconRestore }).catch(() => {});
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
@@ -2515,25 +2488,20 @@ async function releaseTab(tabId, opts = {}) {
   // EXECUTION time like groupTabNow's: a re-mark's grouping then orders
   // cleanly against this ungroup whichever lands first — a pre-check alone
   // left the re-mark's fresh 🟣 Bridge group stripped with no re-group path
-  // (found by the verify pass). The 🟣 Bridge title check stays: releasing a
+  // (found by the verify pass). The Bridge title check stays: releasing a
   // tab the bridge never drove must not yank it out of a group the USER made.
   try {
     const { windowId } = await chrome.tabs.get(tabId);
-    const run = (groupChain.get(windowId) || Promise.resolve()).then(async () => {
+    await onGroupChain(windowId, async () => {
       if (drivenTabs.has(tabId)) return; // re-marked mid-release — the new mark owns the group
       const { groupId } = await chrome.tabs.get(tabId);
-      if (groupId !== -1 && (await chrome.tabGroups.get(groupId)).title === '🟣 Bridge') await chrome.tabs.ungroup(tabId);
+      if (groupId !== -1 && isBridgeGroup(await chrome.tabGroups.get(groupId))) await chrome.tabs.ungroup(tabId);
     });
-    const tail = run.catch(() => {});
-    groupChain.set(windowId, tail);
-    tail.then(() => groupChain.get(windowId) === tail && groupChain.delete(windowId)); // same self-pruning as groupTab
-    await run;
   } catch {}
   journal('release', tabId, opts.flash ? 'pill ⏏' : '');
 }
 
-// Re-banner a driven tab after every load (navigations wipe the DOM marker),
-// and re-apply the status favicon (loads reset it to the site's own).
+// Re-banner a driven tab after every load (navigations wipe the DOM marker).
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A new document kills the pinned diff frame — its page-absolute clip and
   // baseline died with the old page; re-baseline instead of garbage-diffing.
@@ -2571,21 +2539,15 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       .catch(() => {});
     // New document: re-arm the error tap now, not at the next command, so errors in between are counted.
     chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: pageErrorTap, args: [false] }).catch(() => {});
-    const emoji = tabStatus.get(tabId);
-    if (emoji) {
-      chrome.scripting
-        .executeScript({ target: { tabId }, func: faviconInject, args: [emoji] })
-        .catch(() => {});
-    }
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener((tabId, { windowId } = {}) => {
   if (drivenTabs.has(tabId)) journal('tab-closed', tabId, 'driven tab closed');
   drivenTabs.delete(tabId);
   tabOwner.delete(tabId);
   tabSession.delete(tabId);
-  tabStatus.delete(tabId);
+  if (tabStatus.delete(tabId)) paintGroup(windowId); // a tab closed mid-command must not leave ⏳ on its group
   tabActivity.delete(tabId);
   pillSeq.delete(tabId);
   inflight.delete(tabId);
@@ -3079,7 +3041,7 @@ const emulatedDsf = new Map(); // tabId -> live DSF override — shot's dpr math
 
 // --- Boot hydration (storage.session -> in-memory maps) ------------------------
 // Declared DOWN HERE on purpose: the IIFE touches tabActivity, groupTab,
-// tabStatus, setFavicon, remapTabId, emulatedTabs — every one of them is now
+// tabStatus, setStatus, remapTabId, emulatedTabs — every one of them is now
 // lexically above it, so no TDZ timing invariant is being relied on. It still
 // runs at boot (module eval reaches here in microseconds) and handle() awaits it.
 const pendingSwaps = [];
@@ -3152,9 +3114,8 @@ const ready = (async () => {
   } catch {}
   // A ⏳ tabStatus outlived its worker: the finally that clears it died with
   // the SW, and inflight is memory-only — nothing is running in this fresh
-  // worker. Reset the stale ones or onUpdated re-applies ⏳ after every
-  // navigation of that tab, forever.
-  for (const id of [...tabStatus.keys()]) if (tabStatus.get(id) === '⏳') setFavicon(id, null);
+  // worker. Reset the stale ones or the group says ⏳ for good.
+  for (const id of [...tabStatus.keys()]) if (tabStatus.get(id) === '⏳') setStatus(id, null);
   // What survived the restart is THE diagnostic question after reload trouble
   // (storage.session dies on extension reload; the re-mark on the next command
   // rebuilds the rest).
@@ -3165,7 +3126,7 @@ const ready = (async () => {
   // lost its 'complete' event (never replayed) — findTab won't re-mark it
   // (already driven) and pillInject no-ops without the banner, so the bridge
   // could keep acting on a tab wearing NO markers. Re-assert banner, group
-  // and favicon on every driven tab each time the worker starts; convergence
+  // (and with it the group's status) on every driven tab each time the worker starts; convergence
   // then holds across SW cycles no matter which events were lost — except a
   // pill the human ✕'d on THIS document (respectHide), which stays hidden.
   for (const id of [...drivenTabs]) {
@@ -3180,7 +3141,6 @@ const ready = (async () => {
       // on a worker that isn't running anything.
       .then(() => pillWrite(id, [idleLabel(id), tabActivity.get(id) || [], null, false]))
       .catch(() => {});
-    if (tabStatus.get(id)) setFavicon(id, tabStatus.get(id));
   }
   persist(); // the ⏳ resets above became durable only now
 
@@ -3193,7 +3153,7 @@ const ready = (async () => {
   // line. A tab the user dragged into the group by hand gets swept too —
   // accepted: the bridge owns the 🟣 Bridge group.
   try {
-    for (const g of await chrome.tabGroups.query({ title: '🟣 Bridge' })) {
+    for (const g of (await chrome.tabGroups.query({})).filter(isBridgeGroup)) {
       for (const t of await chrome.tabs.query({ groupId: g.id })) {
         if (drivenTabs.has(t.id)) continue;
         journal('reap', t.id, 'in 🟣 Bridge group with no driven state — dead-session residue');
@@ -5406,8 +5366,8 @@ const cssBox = (cap, box) => {
 // does NOT keep it out of those frames (the wait fired with the banner
 // 'hidden' — some cached/compositor path still paints it). Only DOM removal
 // is invisible to every render path. Cost: the pill is absent while a shot
-// runs (sub-second) and for the length of a pixel-change wait — favicon ⏳
-// and the 🟣 tab group still show driven-ness; a pill that fabricates the
+// runs (sub-second) and for the length of a pixel-change wait — the tab
+// group's ⏳ still shows driven-ness; a pill that fabricates the
 // very change being watched is worse.
 // Tabs whose banner is currently removed for a capture window. The
 // tabs.onUpdated re-banner hook fires status 'complete' ~0.5-1s after the
@@ -8114,7 +8074,7 @@ const tabMatches = (t, m, link) => {
 };
 
 // Takes the whole msg: records _tabId so the onmessage finally can flip a
-// driven tab's favicon to ✅, and marks a driven tab busy (⏳) for the command
+// driven tab's status to ✅, and marks a driven tab busy (⏳) for the command
 // about to run. `open` sets msg._tabId itself — it creates rather than finds.
 function assertNotReclaimed(tabId, msg) {
   const reclaimed = humanReclaimed.get(tabId);
@@ -8330,11 +8290,11 @@ async function findTab(msg) {
     markTab(tab.id).catch(() => {});
   }
   // Not `release`: it would flash ⏳ on the still-driven tab right before
-  // releaseTab restores the site's own favicon. Fire-and-forget for the same
+  // releaseTab clears its status. Fire-and-forget for the same
   // uncommitted-nav reason as open() — an awaited executeScript there can
   // pend forever and eat the whole command timeout.
   if (msg.type !== 'release' && drivenTabs.has(tab.id)) {
-    setFavicon(tab.id, '⏳').catch(() => {});
+    setStatus(tab.id, '⏳').catch(() => {});
     recordActivity(tab.id, msg);
   }
   return tab;
@@ -10196,7 +10156,7 @@ async function handle(msg) {
 
   if (msg.type === 'doctor') {
     // Read-only residue report for THIS profile: tabs wearing bridge markers
-    // (🟣 group / status favicon / emulation / debugger) and whether the
+    // (Bridge group / status / emulation / debugger) and whether the
     // bridge still tracks them, plus tracked ids whose tab is gone. Residue =
     // markers without driven state. fix prunes the dead-id memory here;
     // Chrome-side markers are the cli's job (it releases each residue tab
@@ -10206,7 +10166,7 @@ async function handle(msg) {
     const gTitles = new Map((await chrome.tabGroups.query({})).map((g) => [g.id, g.title]));
     const rows = [];
     for (const t of tabs) {
-      const grouped = t.groupId !== -1 && gTitles.get(t.groupId) === '🟣 Bridge';
+      const grouped = t.groupId !== -1 && isBridgeGroup({ title: gTitles.get(t.groupId) });
       const driven = drivenTabs.has(t.id);
       const status = tabStatus.get(t.id) || null;
       const emulated = emulatedTabs.has(t.id);
@@ -10264,9 +10224,9 @@ async function handle(msg) {
     // chrome.tabs.create resolves promptly — the HANG is the marking below:
     // executeScript sits pending forever on an uncommitted navigation (an
     // unreachable URL never gets a document), which used to blow the 8s cap
-    // to the server's 70s timeout. So: don't await the marking — setFavicon
-    // and markTab set their SW-side state synchronously, the pill/favicon
-    // land when the page commits (onUpdated re-applies both after load),
+    // to the server's 70s timeout. So: don't await the marking — setStatus
+    // and markTab set their SW-side state synchronously, the pill
+    // lands when the page commits (onUpdated re-applies it after load),
     // and the 8s waitForLoad below keeps the documented cap by itself.
     const tab = await chrome.tabs.create({ url: msg.url, active: false });
     try {
@@ -10277,12 +10237,12 @@ async function handle(msg) {
     }
     msg._tabId = tab.id;
     msg._ownership = ownershipSeq.get(tab.id) || 0;
-    // Listener before the favicon/banner work: those are two executeScript
+    // Listener before the banner work: those are executeScript
     // round trips, and a fast page can hit 'complete' inside that window
     // (observed with example.com) — the load event would be missed. The
     // recheck covers the tighter race: committed before this listener attached.
     const complete = waitForLoad(tab.id, 8000, true);
-    setFavicon(tab.id, '⏳').catch(() => {});
+    setStatus(tab.id, '⏳').catch(() => {});
     tabOwner.set(tab.id, msg._link); // markTab persists it
     markTab(tab.id).catch(() => {});
     recordActivity(tab.id, msg);
