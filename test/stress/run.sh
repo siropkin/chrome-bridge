@@ -1134,6 +1134,9 @@ s_marks() {
   group_is "$OUT/07d.log" '✅ Bridge' && ok "the group's title says ✅ after the command" || bad "the group's title says ✅ after the command (got: $(grep -o '"group":"[^"]*"' "$OUT/07d.log"))"
   "${CLI[@]}" eval "favicons.html?x=favicon" 'throw new Error("p119 fails on purpose")' >/dev/null 2>&1
   group_is "$OUT/07e.log" '✗ Bridge' && ok "the group's title says ✗ after a failed command" || bad "the group's title says ✗ after a failed command (got: $(grep -o '"group":"[^"]*"' "$OUT/07e.log"))"
+  # A command that loads a new page ends the ⏳ too (the review of P119: it stayed until the next command).
+  "${CLI[@]}" nav "favicons.html?x=favicon" "$FX/favicons.html?x=favicon&n=2" >/dev/null 2>&1
+  group_is "$OUT/07f.log" '✅ Bridge' && ok "the group's title says ✅ after a command that loaded a new page" || bad "the group's title says ✅ after a command that loaded a new page (got: $(grep -o '"group":"[^"]*"' "$OUT/07f.log"))"
   "${CLI[@]}" release "favicons.html?x=favicon" >/dev/null 2>&1
   "${CLI[@]}" close "favicons.html?x=favicon" >/dev/null 2>&1
 }

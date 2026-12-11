@@ -550,6 +550,11 @@ async function runCommand(link, msg, ask) {
       if (n > 0) inflight.set(tabId, n);
       else inflight.delete(tabId);
     }
+    // The group's ✅/✗ is set by the last command to end on the tab, also one
+    // that loaded a new page (navSeq moved, so the pill's reset below skips
+    // it): before, ⏳ stayed on the group after a nav (P119 review). While it
+    // is still the person's turn the hand-off's ⏳ stays (P114).
+    if (tabId != null && msg._pill && drivenTabs.has(tabId) && msg._pillOwnership === (ownershipSeq.get(tabId) || 0) && !stillTurn.has(tabId) && !(inflight.get(tabId) > 0)) setStatus(tabId, failed ? '✗' : '✅');
     if (tabId != null && currentActivity(tabId, msg)) {
       // Consecutive failures since the last ok: the durable "something
       // failed" glance — ✗ on the tab group is small in the strip, but the
@@ -559,12 +564,10 @@ async function runCommand(link, msg, ask) {
       // recovery; found live when an observer eval wiped the ⚠ a click
       // had earned.
       // While it is still the person's turn (a hand-off nobody acted in, a
-      // note after it) nothing failed and nothing landed: no count, and the
-      // hand-off's ⏳ stays (P114).
+      // note after it) nothing failed and nothing landed: no count (P114).
       const turn = stillTurn.has(tabId);
       if (failed) turn || failedSinceOk.set(tabId, (failedSinceOk.get(tabId) || 0) + 1);
       else if (MUTATING.has(msg.type) && msg.type !== 'eval') failedSinceOk.delete(tabId);
-      if (!turn) setStatus(tabId, failed ? '✗' : '✅');
       if (!(inflight.get(tabId) > 0)) {
         stopTick(tabId);
         pillBusy.delete(tabId); // the tab is idle — restoreBanner goes back to idleLabel
@@ -2314,14 +2317,19 @@ function groupTitle(tabIds) {
   for (const [id, s] of tabStatus) if (tabIds.includes(id)) last = s === '⏳' || last === '⏳' ? '⏳' : s;
   return last + ' Bridge';
 }
-// Runs on the window's group chain: retitles its Bridge group from its tabs' status.
+// Runs on the window's group chain: retitles its Bridge groups from their tabs' status
+// (a person can drag a second one in from another window).
 async function paintGroupNow(windowId) {
-  const g = (await chrome.tabGroups.query({ windowId })).find(isBridgeGroup);
-  if (!g) return;
-  const title = groupTitle((await chrome.tabs.query({ groupId: g.id })).map((t) => t.id));
-  if (g.title !== title) await chrome.tabGroups.update(g.id, { title });
+  for (const g of (await chrome.tabGroups.query({ windowId })).filter(isBridgeGroup)) {
+    const title = groupTitle((await chrome.tabs.query({ groupId: g.id })).map((t) => t.id));
+    if (g.title !== title) await chrome.tabGroups.update(g.id, { title });
+  }
 }
-const paintGroup = (windowId) => onGroupChain(windowId, () => paintGroupNow(windowId)).catch(() => {});
+// Chrome refuses a group change while the person drags a tab ("Tabs cannot be
+// edited right now"): try again, 5 times a second apart. The paint reads the
+// status when it runs, so a late one paints what is true then.
+const paintGroup = (windowId, n = 0) =>
+  onGroupChain(windowId, () => paintGroupNow(windowId)).catch(() => n < 5 && setTimeout(() => paintGroup(windowId, n + 1), 1000));
 async function setStatus(tabId, emoji) {
   tabStatus.delete(tabId); // set again at the end: the map's order is the order commands ended in
   if (emoji !== null) tabStatus.set(tabId, emoji);
@@ -2591,6 +2599,9 @@ chrome.tabs.onRemoved.addListener((tabId, { windowId } = {}) => {
 // the debugger session died with the old renderer, so emulatedTabs/cdpQ/
 // cdpRefs must DROP, not follow (onDetach fires with the old id and would
 // miss entries that had already moved).
+// A tab dragged to another window leaves its old group: that group's title must not keep its ⏳.
+chrome.tabs.onDetached.addListener((tabId, { oldWindowId }) => tabStatus.has(tabId) && paintGroup(oldWindowId));
+
 chrome.tabs.onReplaced.addListener((newTabId, oldTabId) => {
   if (!hydrated) {
     pendingSwaps.push([newTabId, oldTabId]); // replayed inside ready, after the storage restore
@@ -3051,7 +3062,7 @@ function persist() {
     .set({
       drivenTabs: [...drivenTabs],
       emulatedTabs: [...emulatedTabs],
-      tabStatus: Object.fromEntries(tabStatus),
+      tabStatus: [...tabStatus], // pairs, not an object: an object puts number keys in order, and the order is which command ended last
       tabActivity: Object.fromEntries(tabActivity),
       humanReclaimed: Object.fromEntries(humanReclaimed),
       tabOwner: Object.fromEntries(tabOwner),
@@ -3084,7 +3095,7 @@ const ready = (async () => {
     for (const id of s?.drivenTabs || []) drivenTabs.add(id);
     for (const id of s?.emulatedTabs || []) emulatedTabs.add(id);
     stored = s !== null;
-    for (const [k, v] of Object.entries(s?.tabStatus || {})) tabStatus.set(Number(k), v);
+    for (const [k, v] of Array.isArray(s?.tabStatus) ? s.tabStatus : Object.entries(s?.tabStatus || {})) tabStatus.set(Number(k), v); // an object: what 1.36.169 left
     for (const [k, v] of Object.entries(s?.humanReclaimed || {})) humanReclaimed.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabOwner || {})) tabOwner.set(Number(k), v);
     for (const [k, v] of Object.entries(s?.tabSession || {})) tabSession.set(Number(k), v);
@@ -10129,7 +10140,7 @@ async function handle(msg) {
     // was removed on purpose). Chrome clears emulation on debugger detach.
     setTimeout(() => chrome.runtime.reload(), 250);
     journal('extreload', null, 'v' + chrome.runtime.getManifest().version);
-    return 'reloading from disk — the extension reconnects in a few seconds. NOT surviving: driven-tab memory (marks, pill history — re-mark tabs you were driving; they keep the 🟣 group but the bridge forgets them), emulation, in-flight debugger commands';
+    return 'reloading from disk — the extension reconnects in a few seconds. NOT surviving: driven-tab memory (marks, pill history — re-mark tabs you were driving; the restarted extension takes them out of the Bridge group), emulation, in-flight debugger commands';
   }
 
   if (msg.type === 'tabs') {

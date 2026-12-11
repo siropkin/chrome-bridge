@@ -1280,7 +1280,7 @@ try {
     // CDP commands in stress). (Remaining bare withCdp sites: release's
     // emulation clear + leaked-refcount detach, net, emulate, unemulate.)
     assert(bg.split('withCdp(').length === 8, 'ext: CDP handlers serialize per tab (helper + withDbg wrapper + 5 bare wrap sites)');
-    // open must not await the favicon/banner marking — executeScript sits
+    // open must not await the banner marking — executeScript sits
     // pending forever on an uncommitted navigation (unreachable URL), which
     // hung open past its 8s cap to the server's 70s timeout. The response
     // also needs the requested URL: a still-pending tab has url "" and could
@@ -1416,7 +1416,7 @@ try {
       'storage watchdogs: a wedged storage.session/profile-id read degrades to empty state instead of hanging every command'
     );
     // Driven tabs wear a toolbar badge too: on non-injectable pages (chrome://,
-    // Web Store, PDF) pill, group and favicon ALL fail — the badge is the one
+    // Web Store, PDF) pill and group ALL fail — the badge is the one
     // marker that works everywhere.
     assert(bg.includes('setBadgeText') && bg.includes("color: '#7c3aed'"), 'ext: driven tabs wear a toolbar badge (the everywhere-marker)');
     assert(bg.includes("msg.type === 'note' ? 4000 : 800"), 'pill: a note holds its label ~4s — a ~100ms note command must not flash unseen');

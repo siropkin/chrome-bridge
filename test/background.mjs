@@ -3768,7 +3768,7 @@ test('a tab Chrome replaced: the lines ride beside the answer and beside an erro
   const remapped = [];
   const state = { tabAlias: new Map([[7, 71], [70, 71], [8, 80]]), emulationLost: new Set([71, 80]), hydrated: true, pendingSwaps: [], remapTabId: (n, o) => remapped.push([n, o]) };
   const maps = Object.fromEntries(['tabOwner', 'tabSession', 'tabStatus', 'tabActivity', 'pillSeq', 'inflight', 'pillBusy', 'pillQ', 'humanWaits', 'humanReclaimed', 'ownershipSeq', 'navSeq', 'dbgSince', 'markInflight', 'failedSinceOk', 'cdpRefs', 'cdpQ', 'emulatedDsf', 'emulatedNet', 'shotBaselines', 'dialogAhead', 'dialogShowing', 'dialogSaid', 'saidOnce', 'recordings'].map((name) => [name, new Map()]));
-  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, stillTurnEnd() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
+  const events = vm.createContext({ ...maps, ...state, drivenTabs: new Set(), emulatedTabs: new Set(), emulatedScheme: new Set(), journal() {}, persist() {}, stillTurnEnd() {}, chrome: { tabs: { onRemoved: { addListener: (fn) => { closed = fn; } }, onDetached: { addListener() {} }, onReplaced: { addListener: (fn) => { replaced = fn; } } } } });
   vm.runInContext(source.slice(source.indexOf('const oldIdsOf = '), source.indexOf('// New ids whose emulation ended with the swap')), events);
   vm.runInContext(source.slice(source.indexOf('chrome.tabs.onRemoved.addListener((tabId, { windowId } = {}) => {'), source.indexOf('function remapTabId(')), events);
   replaced(90, 9);
@@ -5562,6 +5562,72 @@ test('P119: the page\'s own icon is left alone; release takes back an icon an ol
   assert.equal(links[0].dataset.bridgeOrig, undefined);
   assert.equal(links[1].removed, true);
   assert.ok(source.includes('chrome.scripting.executeScript({ target: { tabId }, func: faviconRestore })'), 'releaseTab runs it');
+});
+
+test('P119 review: a command that loads a new page still ends the group\'s ⏳; with two on the tab only the last to end sets ✅ or ✗', async () => {
+  const cut = (from, to) => source.slice(source.indexOf(from), source.indexOf(to));
+  const icons = [];
+  const context = vm.createContext({
+    drivenTabs: new Set([7]), tabActivity: new Map(), inflight: new Map(), pillBusy: new Map(), pillSeq: new Map(), navSeq: new Map(), ownershipSeq: new Map(), tabSession: new Map(),
+    MUTATING: new Set(['click', 'navigate']), BACK_OUT: new Set(), DEBUGGER_REFUSED: 'refused', HUMAN_QUIET: 'q', SETTLE_SRC: 'settle', SNAP_SRC: () => 'snap',
+    setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+    persist() {}, ownerOf: () => 'local', offLimitsNow: async () => null, pageErrorsFor: async () => null, stuckTab: async () => null, offLimitsLanding: async () => null, waitForLoad: async () => true,
+    wrapErr: (e) => String(e?.message ?? e), errText: (e) => String(e?.message ?? e),
+    pillWrite() {}, setStatus: (tabId, icon) => icons.push(icon),
+    runEval: async () => 'tree', window: {}, addEventListener() {}, tabUrl: () => 'https://a.test/',
+    chrome: { tabs: { get: async (id) => ({ id }) }, scripting: { executeScript: async () => [{}] } },
+  });
+  vm.runInContext([
+    'let busy = 0; const asides = () => ({});',
+    cut('// tabId -> consecutive failures since the last ok', '// Chrome\'s raw tab-gone errors'),
+    cut('const pillTick = new Map();', '// Serialized per window:'),
+    cut('const humanWaits = new Set();', '// wait --pixel-change:'),
+    cut('async function runCommand(link, msg, ask) {', '// A link is usable:'),
+    // findTab's last lines; a navigating command moves navSeq as tabs.onUpdated does; a held one waits for release()
+    'let release; const handle = async (msg) => { msg._tabId = 7; msg._ownership = 0; setStatus(7, \'⏳\'); recordActivity(7, msg); if (msg.type === \'navigate\') navSeq.set(7, (navSeq.get(7) || 0) + 1); if (msg.hold) await new Promise((r) => (release = r)); if (msg.fail) throw new Error(\'no\'); return \'ok\'; };',
+    'this.run = (msg) => runCommand({ id: \'local\' }, msg); this.release = () => release();',
+  ].join('\n'), context);
+  await context.run({ type: 'navigate', url: 'https://b.test/', urlMatch: '7' });
+  assert.equal(icons.join(' '), '⏳ ✅', 'before, a nav left ⏳ for good');
+  icons.length = 0;
+  const held = context.run({ type: 'wait', hold: true, urlMatch: '7' });
+  await context.run({ type: 'snap', fail: true, urlMatch: '7' });
+  assert.equal(icons.join(' '), '⏳ ⏳', 'a command that ends while another still runs on the tab leaves ⏳');
+  context.release();
+  await held;
+  assert.equal(icons.at(-1), '✅');
+});
+
+test('P119 review: a title change Chrome refuses (a tab being dragged) is tried again; every Bridge group of the window is painted; a tab dragged out repaints its old window; the order survives a restart', async () => {
+  const later = [];
+  let refusals = 1;
+  const groups = [{ id: 3, title: '⏳ Bridge' }, { id: 4, title: '🟣 Bridge' }];
+  const calls = [];
+  const context = vm.createContext({
+    drivenTabs: new Set(), persist() {}, setTimeout: (fn) => later.push(fn),
+    chrome: {
+      tabs: { query: async ({ groupId }) => (groupId === 3 ? [{ id: 1 }] : [{ id: 2 }]) },
+      tabGroups: {
+        query: async () => groups,
+        update: async (id, o) => { if (refusals-- > 0) throw new Error('Tabs cannot be edited right now (user may be dragging a tab).'); calls.push(id + ' ' + o.title); },
+      },
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf('const groupChain = new Map()'), source.indexOf('// Takes back the ⏳')), context);
+  vm.runInContext('tabStatus.set(1, "✅"); tabStatus.set(2, "✗")', context);
+  await vm.runInContext('paintGroup(5)', context);
+  assert.deepEqual([calls, later.length], [[], 1], 'refused: nothing painted, one try queued');
+  later.shift()();
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(calls, ['3 ✅ Bridge', '4 ✗ Bridge']);
+  assert.ok(source.includes('chrome.tabs.onDetached.addListener((tabId, { oldWindowId }) => tabStatus.has(tabId) && paintGroup(oldWindowId));'));
+  assert.ok(source.includes('tabStatus: [...tabStatus],'), 'kept as pairs: an object sorts number keys');
+  const restore = source.slice(source.indexOf('for (const [k, v] of Array.isArray(s?.tabStatus)'), source.indexOf('// an object: what 1.36.169 left'));
+  for (const stored of [[[912, '✗'], [45, '✅']], { 45: '✅' }]) {
+    const c = vm.createContext({ tabStatus: new Map(), s: { tabStatus: stored } });
+    vm.runInContext(restore, c);
+    assert.deepEqual([...vm.runInContext('[...tabStatus.keys()]', c)], Array.isArray(stored) ? [912, 45] : [45]);
+  }
 });
 
 // P56: shot --box. The page's half (where an element is) and the pixels need a
