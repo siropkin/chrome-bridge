@@ -61,7 +61,9 @@ export function stateDir(env = process.env, platform = process.platform, home = 
 // (a space, a bracket, a quote, ; or &). A $ or a backtick in a folder's name
 // stays live inside them: single quotes would fix sh and break cmd.exe.
 export const shellPath = (p) => (/[^\w./\\:@%+=,-]/.test(p) ? JSON.stringify(p) : p);
-export const CLI = shellPath(fileURLToPath(new URL('./cli.mjs', import.meta.url)));
+// Run through the skill's launcher (`node <skill>/cli.mjs`), the lines name the launcher: an agent under a
+// command allowlist may run only that path. In-process only, so a server `start` spawns never inherits it.
+export const CLI = shellPath(typeof globalThis.chromeBridgeLauncher === 'string' ? globalThis.chromeBridgeLauncher : fileURLToPath(new URL('./cli.mjs', import.meta.url)));
 
 // The command that shows who holds a port, for this computer: Windows has no lsof.
 // The listener only (P93, measured on macOS): `lsof -i :9333` also lists every

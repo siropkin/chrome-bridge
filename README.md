@@ -251,7 +251,7 @@ You're giving an agent your logged-in browser, so the design assumes you want to
 
 ## Commands
 
-Commands that work on a tab take a `<match>`: part of the tab's URL or title, or an exact `id:<tabId>`. `node cli.mjs help <command>` prints one command's usage. The full reference, with every flag, is in [reference/commands.md](.claude/skills/chrome-bridge/reference/commands.md); gotchas are in [reference/recipes.md](.claude/skills/chrome-bridge/reference/recipes.md#gotchas).
+Commands that work on a tab take a `<match>`: part of the tab's URL or title, or an exact `id:<tabId>`. `node cli.mjs help <command>` prints one command's usage. An agent with the skill runs every command as `node ~/.claude/skills/chrome-bridge/cli.mjs <command>`: one path, so a command allowlist can let the bridge through and nothing else. The full reference, with every flag, is in [reference/commands.md](.claude/skills/chrome-bridge/reference/commands.md); gotchas are in [reference/recipes.md](.claude/skills/chrome-bridge/reference/recipes.md#gotchas).
 
 - **Read:** `snap` · `shot` · `record` · `measure` · `perf` · `console` · `net` · `fetch` · `eval` · `ask`
 - **Act:** `click` · `fill` · `type` · `paste` · `press` · `hover` · `drag` · `scroll` · `upload` · `clear` · `dialog`

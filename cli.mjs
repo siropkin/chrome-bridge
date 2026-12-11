@@ -888,7 +888,7 @@ async function runCommand(cmdName, args) {
         try {
           const skillDir = join(homedir(), '.claude', 'skills', 'chrome-bridge');
           const repoSkill = fileURLToPath(new URL('./.claude/skills/chrome-bridge', import.meta.url));
-          const skillFiles = ['SKILL.md', ...fs.readdirSync(join(repoSkill, 'reference')).map((f) => join('reference', f))];
+          const skillFiles = ['SKILL.md', 'cli.mjs', ...fs.readdirSync(join(repoSkill, 'reference')).map((f) => join('reference', f))];
           const read = (f) => fs.readFileSync(f, 'utf8');
           if (
             !fs.lstatSync(skillDir, { throwIfNoEntry: false })?.isSymbolicLink() &&

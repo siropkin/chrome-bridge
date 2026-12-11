@@ -176,9 +176,9 @@ function wsClient(port, id = 'alpha-test', name, install, vOverride, boot, opts 
 
 // NOTE: must be async — a spawnSync here would freeze this process's event
 // loop, and the fake extension (same process) could never answer.
-function cliRaw(args, input, extraEnv = {}, timeout = 0) {
+function cliRaw(args, input, extraEnv = {}, timeout = 0, script = `${ROOT}/cli.mjs`) {
   return new Promise((resolve) => {
-    const p = spawn('node', [`${ROOT}/cli.mjs`, ...args], { env: { ...env, ...extraEnv }, timeout });
+    const p = spawn('node', [script, ...args], { env: { ...env, ...extraEnv }, timeout });
     if (input != null) {
       p.stdin.write(input);
       p.stdin.end();
@@ -419,6 +419,21 @@ try {
     fs.symlinkSync(`${ROOT}.claude/skills/chrome-bridge`, sdir);
     const linked = await cliRaw(['health'], null, { HOME: home });
     assert(linked.status === 0 && !linked.stderr.includes('the installed Claude Code skill'), 'health: a symlinked skill stays quiet', linked.stderr);
+    // P120: the skill's first step is one fixed command, `node <skill folder>/cli.mjs`, that an allowlist can
+    // name: it runs the checkout the linked folder really lives in; a copy finds ~/chrome-bridge, or says what to do.
+    const viaSkill = () => cliRaw(['health'], null, { HOME: home }, 0, join(sdir, 'cli.mjs'));
+    const linkedRun = await viaSkill();
+    assert(linkedRun.status === 0 && JSON.parse(linkedRun.stdout).ok === true, 'skill: node <linked skill>/cli.mjs health runs the checkout\'s CLI', linkedRun.stdout + linkedRun.stderr);
+    // ...and the CLI's next-step lines name that same path, not the checkout's (an allowlist names only the launcher).
+    const nextStep = await cliRaw(['tabs', '--profile'], null, { HOME: home }, 0, join(sdir, 'cli.mjs'));
+    assert(nextStep.stderr.includes(`(see: node ${join(sdir, 'cli.mjs')} profiles)`), 'skill: an error reached through node <skill>/cli.mjs names that path as its next step', nextStep.stderr);
+    fs.rmSync(sdir, { recursive: true, force: true });
+    fs.cpSync(`${ROOT}.claude/skills/chrome-bridge`, sdir, { recursive: true });
+    const lostCopy = await viaSkill();
+    assert(lostCopy.status === 1 && /is a copy, and no chrome-bridge checkout is in ~\/chrome-bridge or ~\/\.chrome-bridge\. Next: /.test(lostCopy.stderr) && lostCopy.stderr.includes(`rm -rf '${fs.realpathSync(sdir)}' && ln -s <that folder>/.claude/skills/chrome-bridge '${fs.realpathSync(sdir)}'`), 'skill: a copied skill folder with no checkout in the usual folders says so and names the next step', lostCopy.stderr);
+    fs.symlinkSync(ROOT, join(home, 'chrome-bridge'));
+    const foundCopy = await viaSkill();
+    assert(foundCopy.status === 0 && JSON.parse(foundCopy.stdout).ok === true, 'skill: a copied skill folder runs the checkout in ~/chrome-bridge', foundCopy.stdout + foundCopy.stderr);
     fs.rmSync(home, { recursive: true, force: true });
   }
 
@@ -1843,6 +1858,10 @@ try {
     assert(
       /`<repo>` is [^\n]*this file's own path[^\n]*`\/\.claude\/skills\/chrome-bridge\/SKILL\.md`[^\n]*`~\/chrome-bridge`[^\n]*`~\/\.chrome-bridge`[^\n]*never take the folder from[^\n]*the port/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')) && /`health` prints `repo` only after the server proved/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')),
       'docs: SKILL.md takes <repo> from the skill file\'s own path, then the two usual folders, never from the port, and says `health` prints `repo` only after the proof'
+    );
+    assert(
+      /```\nnode <skill>\/cli\.mjs <command> …\n```/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')) && /`<skill>` is the folder this file is in[^\n]*a command allowlist can name that one path/.test(fs.readFileSync(`${SKILL_DIR}SKILL.md`, 'utf8')) && fs.existsSync(`${SKILL_DIR}cli.mjs`),
+      'docs: SKILL.md\'s first step is the one fixed command node <skill>/cli.mjs, which an allowlist can name (P120: an agent under an allowlist gave up on the old realpath step)'
     );
 
     // reference/commands.md's fenced Commands block is the agent-facing command list —
