@@ -848,7 +848,8 @@ s_boxes() {
   assert_grep "labels beside their boxes: the answer names each box, and no tag covers its element" "$L" '^boxed: 1 button "Save changes" · 2 heading "Total: 42"( — long edge capped.*)?$'
   pxok "labels beside their boxes: a red tag on each box's top edge, the elements clear" "$OUT/box-tags.png" "$W" red@96,58 red@96,178 red@94,100 red@94,215 clear@170,100 clear@200,215 clear@87,74
   # the capped picture's height is rounded: within 1 px of the plain one's shape
-  [ "$(node -e "const d=(n)=>{const b=require('fs').readFileSync(n);return [b.readUInt32BE(16),b.readUInt32BE(20)]};const [wT,hT]=d('$OUT/box-tags.png'),[wP,hP]=d('$OUT/box-plain.png');console.log(Math.abs(hT-hP*wT/wP)<=1)")" = true ] && ok "labels beside their boxes add no legend under the picture" || bad "labels beside their boxes changed the picture's shape (a legend was added)"
+  # (no braces in this node -e: macOS's bash 3.2 brace-expands them inside $("…"))
+  [ "$(node -e "const d=(n)=>[16,20].map((o)=>require('fs').readFileSync(n).readUInt32BE(o)), [wT,hT]=d('$OUT/box-tags.png'), [wP,hP]=d('$OUT/box-plain.png'); console.log(Math.abs(hT-hP*wT/wP)<=1)")" = true ] && ok "labels beside their boxes add no legend under the picture" || bad "labels beside their boxes changed the picture's shape (a legend was added)"
   # a label wider than the picture: one tag across the crop, inside it, under the
   # box (no room above it in the crop), and the crop keeps its width
   "${CLI[@]}" shot "$U" "$OUT/box-tag-long.png" --max 0 --crop 80,60,400,200 --box '#save' --label "A label much longer than this narrow picture is wide, so it has to end in an ellipsis" --profile "$P1" >"$L" 2>&1
