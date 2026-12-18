@@ -40,7 +40,7 @@ Several Chrome profiles: a `<match>` in more than one is refused — add `--prof
 
 ## Screenshots
 
-`shot <match> out.png` only when pixels matter. **For you:** the default (1280px cap), or `--max 800 --format jpeg`; view it in a subagent. **For a human** (PR, issue, chat): always `--max 0`; frame with `--crop <css|@ref>` or `--crop x,y,w,h`, never by downscaling; point at what changed with `--box <css|@ref> [--label text]` and one `--title text`. Steps as one animated picture: `record <match> start` … `record <match> stop clip.png`. Details: [a screenshot for a PR](reference/recipes.md#a-screenshot-for-a-pr), [before a screenshot people will see](reference/recipes.md#before-a-screenshot-people-will-see), [a clip of the steps](reference/recipes.md#a-clip-of-the-steps).
+`shot <match> out.png` only when pixels matter. **For you:** the default (1280px cap), or `--max 800 --format jpeg`; view it in a subagent. **For a human** (PR, issue, chat): always `--max 0`; frame with `--crop <css|@ref>` or `--crop x,y,w,h`, never by downscaling; point at what changed with `--box <css|@ref> [--label text]` (the label is written next to its box). Steps as one animated picture: `record <match> start` … `record <match> stop clip.png`. Details: [a screenshot for a PR](reference/recipes.md#a-screenshot-for-a-pr), [before a screenshot people will see](reference/recipes.md#before-a-screenshot-people-will-see), [a clip of the steps](reference/recipes.md#a-clip-of-the-steps).
 
 ## Rules
 

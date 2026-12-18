@@ -833,13 +833,27 @@ s_boxes() {
   assert_grep "one box: the answer names what was boxed" "$L" '^boxed: 1 button "Save changes"$'
   pxok "one box: red on its four edges and its number, none on the element or beside it" "$OUT/box-one.png" "$W" red@94,100 red@170,74 red@246,100 red@170,126 red@87,74 clear@170,100 clear@600,500 clear@94,215
   [ "$(node -e "console.log(require('fs').readFileSync('$OUT/box-one.png').readUInt32BE(20))")" = "$(node -e "console.log(require('fs').readFileSync('$OUT/box-plain.png').readUInt32BE(20))")" ] && ok "one box with no label and no title adds no legend" || bad "one box with no label and no title changed the picture's height"
-  # several, with labels and a title: each where it belongs, an 8 px icon
-  # boxed as 16 px, a selector with three matches boxes the first and says so,
-  # and the legend under the picture carries a numbered line
-  "${CLI[@]}" shot "$U" "$OUT/box-many.png" --max 0 --title "Checkout: what changed" --box '#save' --label "The new Save button" --box '#icon' --box '#total' --label "The sum" --box .row --profile "$P1" >"$L" 2>&1
+  # several, with labels, --legend and a title: each where it belongs, an 8 px
+  # icon boxed as 16 px, a selector with three matches boxes the first and says
+  # so, and the legend under the picture carries a numbered line
+  "${CLI[@]}" shot "$U" "$OUT/box-many.png" --max 0 --title "Checkout: what changed" --box '#save' --label "The new Save button" --box '#icon' --box '#total' --label "The sum" --box .row --legend --profile "$P1" >"$L" 2>&1
   assert_grep "several boxes: the answer names each, and the first of several matches" "$L" '^boxed: 1 button "Save changes" · 2 img "Status dot" · 3 heading "Total: 42" · 4 <div> "Row one" \(the first of 3 matches\)$'
   pxok "several boxes: each drawn where its element is, a small icon as 16 px, the second and third rows not boxed" "$OUT/box-many.png" "$W" red@94,100 red@390,100 red@418,100 clear@404,100 red@94,215 red@94,312 clear@94,352 clear@94,392
   pxok "labels and a title add a legend under the picture, with its numbers" "$OUT/box-many.png" "$W" "taller@$H" red@14,-15
+  # P121: with no --legend each label is a red tag on its box's top edge, at the
+  # 1280 px default: #save's outline is at 94,74 and #total's at 94,194, so
+  # red in each tag's left padding, 16 px above the box (out of reach of the number disc the corner had), the boxed
+  # elements clear, no number disc on #save's corner and no legend
+  "${CLI[@]}" shot "$U" "$OUT/box-tags.png" --max 1280 --box '#save' --label "The new Save button" --box '#total' --label "The sum" --profile "$P1" >"$L" 2>&1
+  assert_grep "labels beside their boxes: the answer names each box, and no tag covers its element" "$L" '^boxed: 1 button "Save changes" · 2 heading "Total: 42"( — long edge capped.*)?$'
+  pxok "labels beside their boxes: a red tag on each box's top edge, the elements clear" "$OUT/box-tags.png" "$W" red@96,58 red@96,178 red@94,100 red@94,215 clear@170,100 clear@200,215 clear@87,74
+  # the capped picture's height is rounded: within 1 px of the plain one's shape
+  [ "$(node -e "const d=(n)=>{const b=require('fs').readFileSync(n);return [b.readUInt32BE(16),b.readUInt32BE(20)]};const [wT,hT]=d('$OUT/box-tags.png'),[wP,hP]=d('$OUT/box-plain.png');console.log(Math.abs(hT-hP*wT/wP)<=1)")" = true ] && ok "labels beside their boxes add no legend under the picture" || bad "labels beside their boxes changed the picture's shape (a legend was added)"
+  # a label wider than the picture: one tag across the crop, inside it, under the
+  # box (no room above it in the crop), and the crop keeps its width
+  "${CLI[@]}" shot "$U" "$OUT/box-tag-long.png" --max 0 --crop 80,60,400,200 --box '#save' --label "A label much longer than this narrow picture is wide, so it has to end in an ellipsis" --profile "$P1" >"$L" 2>&1
+  assert_grep "a long label: the answer names the box" "$L" '^boxed: 1 button "Save changes"$'
+  pxok "a long label stays inside the picture, under its box, from edge to edge" "$OUT/box-tag-long.png" 400 red@20,70 red@390,70 clear@90,40 clear@200,20
   # an @ref from snap is a target too
   ref=$("${CLI[@]}" snap "$U" --profile "$P1" 2>/dev/null | grep -m1 'Save changes' | grep -o '@e[0-9]*')
   "${CLI[@]}" shot "$U" "$OUT/box-ref.png" --max 0 --box "$ref" --profile "$P1" >"$L" 2>&1
@@ -863,7 +877,7 @@ s_boxes() {
   [ "$r" = 8 ] && ok "--crop with --scale 8 saves a picture 8 times as wide" || bad "--crop with --scale 8: the picture is $r times as wide, not 8"
   pxok "--crop with --scale 8 draws the page again: quarter-px stripes come out as stripes" "$OUT/fine-8.png" 100 edges@10,300
   # --full: an element 2600 px down the page is in the picture, and boxed there
-  "${CLI[@]}" shot "$U" "$OUT/box-full.png" --max 0 --full --box '#far' --label "Far below" --profile "$P1" >"$L" 2>&1
+  "${CLI[@]}" shot "$U" "$OUT/box-full.png" --max 0 --full --box '#far' --label "Far below" --legend --profile "$P1" >"$L" 2>&1
   assert_grep "--full boxes an element far below the screen" "$L" '^boxed: 1 <p> "Far below"$'
   pxok "--full: the box is at the element's place on the page" "$OUT/box-full.png" "$WF" red@94,2615 red@306,2615 clear@200,2615 red@14,-15
   # jpeg: one encode, with the boxes
@@ -917,10 +931,13 @@ s_boxes() {
   "${CLI[@]}" shot "$U" "$OUT/crop-text.png" --max 0 --crop "text=row TWO" --profile "$P1" >"$L" 2>&1
   assert_grep "--crop by text names the element it found" "$L" '^cropped to <div> "Row two": 160×24 at x=100, y=340$'
   pxok "--crop by text: the picture is the row, in its own colour to the edges" "$OUT/crop-text.png" 160 "size@160,24,$DPR" rgb@158,1,238,238,255 rgb@158,22,238,238,255 rgb@100,12,238,238,255
-  # below the screen, with a box and a label: both notes, and the legend under the crop
+  # below the screen, with a box and a label: both notes; the crop is the element,
+  # so its label has no room beside it, covers it and says so (P121)
   "${CLI[@]}" shot "$U" "$OUT/crop-far.png" --max 0 --crop '#far' --box '#far' --label "Far" --profile "$P1" >"$L" 2>&1
-  assert_grep "--crop to an element below the screen, with a box: both are named" "$L" '^cropped to <p> "Far below": 200×30 at x=100, y=2600 · boxed: 1 <p> "Far below"$'
-  pxok "--crop with a labelled box: the legend is under a picture as wide as the element" "$OUT/crop-far.png" 200 taller@30
+  assert_grep "--crop to an element below the screen, with a box: both are named, and the label that covers it" "$L" '^cropped to <p> "Far below": 200×30 at x=100, y=2600 · boxed: 1 <p> "Far below" — the label of 1 covers a boxed element, a number or another label: no free room beside its box in the picture; crop wider, or --legend puts the labels under the picture$'
+  pxok "--crop with a labelled box: the tag is in the picture's corner, the picture the element's size" "$OUT/crop-far.png" 200 "size@200,30,$DPR" red@3,3
+  "${CLI[@]}" shot "$U" "$OUT/crop-far-legend.png" --max 0 --crop '#far' --box '#far' --label "Far" --legend --profile "$P1" >"$L" 2>&1
+  pxok "--crop with a labelled box and --legend: the legend is under a picture as wide as the element" "$OUT/crop-far-legend.png" 200 taller@30
   rm -f "$OUT/crop-no.png"
   "${CLI[@]}" shot "$U" "$OUT/crop-no.png" --crop '#nope' --profile "$P1" >"$L" 2>&1 && bad "--crop to an element that is not there must fail" || true
   assert_grep "--crop to an element that is not there is refused in the crop's name" "$L" '^ERROR: --crop: element not found: #nope — check the selector against a fresh snap$'

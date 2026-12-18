@@ -121,7 +121,7 @@
     entry('ask', 'Observe', B, 'ask <match> <question>', RO),
     entry('wait', 'Hand-off', B, 'wait <match> <css|--text t|--js expr|--human|--pixel-change> [--timeout ms]', { pageCode: '--js' }),
     entry('eval', 'Page code', B, 'eval <match> <js|-> [--out file]', { destructive: true, pageCode: '<js|->', diskBound: '--out' }),
-    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]', { readOnly: true, diskBound: '<out>' }),
+    entry('shot', 'Observe', B, 'shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--legend] [--title text]', { readOnly: true, diskBound: '<out>' }),
     entry('net', 'Network & data', B, 'net <match> [--dur ms] [--filter s] [--body s] [--ws] [--har out.har] [--reload]', { diskBound: '--har' }), // not readOnly: --reload reloads the page, as perf --load does (the owner's decision there, 2026-12-05)
     entry('fetch', 'Network & data', B, 'fetch <match> <url> [--out file] [--keep] [--header "k: v"]... [--csrf]', { diskBound: '--out' }),
     entry('perf', 'Observe', B, 'perf <match> [--dur ms] [--load]'), // not readOnly: --load reloads the page (the owner's decision, 2026-12-05)
@@ -849,18 +849,20 @@
 
       case 'shot': {
         const [match, shotOut, ...rest] = args;
-        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--title text]');
+        if (!match || !shotOut) fail('usage: shot <match> <out> [--max px] [--scale N] [--format png|jpeg] [--quality N] [--crop <x,y,w,h|css|@ref|text=words>] [--full] [--diff] [--box <css|@ref|text=words|x,y,w,h> [--label text]]... [--legend] [--title text]');
         fileName(shotOut, 'shot <match> <out> [flags]');
         const msg = { type: 'shot', urlMatch: match };
-        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
-        // --box <css|@ref> [--label text], repeated: numbered red boxes drawn on
-        // the saved picture, in the order given; --label names the box before it.
+        const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --legend, --title text)';
+        // --box <css|@ref> [--label text], repeated: red boxes drawn on the saved
+        // picture, in the order given; --label is written next to the box before
+        // it (P121), or with --legend in a numbered legend under the picture.
         const BOX_FORM = '--box <css|@ref|text=words|x,y,w,h> [--label text], once per element, then one --title text';
-        const SHOT_FLAG_NAMES = ['--max', '--scale', '--format', '--quality', '--crop', '--full', '--diff', '--box', '--label', '--title'];
+        const SHOT_FLAG_NAMES = ['--max', '--scale', '--format', '--quality', '--crop', '--full', '--diff', '--box', '--label', '--legend', '--title'];
         for (let i = 0; i < rest.length; i++) {
           const k = rest[i];
           if (k === '--full') { msg.full = true; continue; }
           if (k === '--diff') { msg.diff = true; continue; }
+          if (k === '--legend') { msg.legend = true; continue; }
           // "--box @e1 @e2": a second element after one --box
           if (!k.startsWith('--') && msg.boxes) fail(`${k} comes after a --box that has its element — one --box per element: ${BOX_FORM}`);
           const v = rest[++i];
@@ -910,7 +912,7 @@
         // <out> ending .pdf: the page printed to a PDF (backlog 23), with its
         // links and text, as Chrome's Save as PDF makes it. No picture flags.
         if (/\.pdf$/i.test(shotOut)) {
-          const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'cropTo', 'diff', 'boxes', 'title'].find((k) => msg[k] !== undefined);
+          const pictureOnly = ['max', 'scale', 'format', 'quality', 'crop', 'cropTo', 'diff', 'boxes', 'legend', 'title'].find((k) => msg[k] !== undefined);
           if (pictureOnly) fail(`a .pdf is the page printed, not a picture: --${{ boxes: 'box', cropTo: 'crop' }[pictureOnly] || pictureOnly} is for a .png or .jpg`);
           msg.format = 'pdf';
           // --full is no picture flag to refuse: the file holds the whole page anyway (Part 3 review: it was ignored without a word).
@@ -924,6 +926,7 @@
         // Boxes are drawn on the saved picture, and --diff saves the changed region of a comparison.
         if (msg.diff && msg.boxes) fail('--box is exclusive with --diff (--diff compares two captures; take the boxed shot without it)');
         if (msg.title !== undefined && !msg.boxes) fail(`--title heads the legend of a boxed shot, and this one has no --box — the form is: ${BOX_FORM}`);
+        if (msg.legend && !msg.boxes?.some((b) => b.label !== undefined)) fail(`--legend puts the boxes' labels under the picture, and this shot has no --label — the form is: ${BOX_FORM}, and --legend`);
         for (const k of ['max', 'scale', 'quality']) if (msg[k] !== undefined && !Number.isFinite(msg[k])) fail(`flag --${k} needs a number`);
         // Ranges, mirroring emulate/wait/net: out-of-range values used to pass
         // and silently degrade to a different screenshot on the CDP fallback path.
@@ -1180,6 +1183,7 @@
       `${m.format ? ' --format ' + m.format : ''}${m.quality != null ? ' --quality ' + m.quality : ''}${m.diff ? ' --diff' : ''}` +
       // Labels and the title are the caption of a picture, written by the agent: shown as written.
       (Array.isArray(m.boxes) ? m.boxes.filter((b) => b && typeof b.target === 'string').map((b) => ` --box ${shellq(b.target)}${typeof b.label === 'string' ? ' --label ' + shellq(b.label) : ''}`).join('') : '') +
+      (m.legend === true && Array.isArray(m.boxes) ? ' --legend' : '') +
       (typeof m.title === 'string' && Array.isArray(m.boxes) ? ' --title ' + shellq(m.title) : ''),
     net: (m) =>
       `net ${shellq(m.urlMatch)}${m.duration != null ? ' --dur ' + m.duration : ''}${m.filter ? ' --filter ' + shellq(m.filter) : ''}${
@@ -1296,9 +1300,9 @@
     },
     {
       name: 'chrome_shot', command: 'shot', title: 'Screenshot a tab', annotations: READ,
-      description: 'Screenshot a tab; the image comes back in the result. Use only when pixels matter (layout, charts, images): chrome_snap reads text and controls far cheaper. Works on background tabs. boxes draws numbered red boxes around elements, for a picture that points at things (a pull request, docs): with max 0.',
-      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure), or one element to crop to: an @eN ref from chrome_snap, a CSS selector, or text=<words on the page>. Captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a numbered red box around, numbered in this order. The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match). For an element known only by its text: text=<part of the text the page shows>. For a rectangle you worked out: x,y,w,h in CSS px, as chrome_measure gives them.' }, label: { type: 'string', description: 'Optional: what the legend under the picture says next to this number.' } }, required: ['target'] } }, title: { type: 'string', description: 'Optional, with boxes: a heading for the legend under the picture.' } }, ['tab']),
-      argv: (a) => ['shot', str(a, 'tab', 'chrome_shot'), 'shot.png', ...num(a, 'max'), ...(opt(a, 'format') ? ['--format', a.format] : []), ...(opt(a, 'crop') ? ['--crop', a.crop] : []), ...flag(a.full, '--full'), ...boxArgs(a), ...(opt(a, 'title') ? ['--title', a.title] : [])],
+      description: 'Screenshot a tab; the image comes back in the result. Use only when pixels matter (layout, charts, images): chrome_snap reads text and controls far cheaper. Works on background tabs. boxes draws red boxes around elements, each label written beside its box, for a picture that points at things (a pull request, docs): with max 0.',
+      inputSchema: schema({ tab: TAB, max: { type: 'number', description: 'Longest edge in px (default 1280; 0 = native).' }, format: { type: 'string', enum: ['png', 'jpeg'], description: 'Default png; jpeg is smaller.' }, crop: { type: 'string', description: 'x,y,w,h in CSS px (e.g. from chrome_measure), or one element to crop to: an @eN ref from chrome_snap, a CSS selector, or text=<words on the page>. Captures beyond the viewport too.' }, full: { type: 'boolean', description: 'The whole scrollable page.' }, boxes: { type: 'array', description: 'Elements to draw a red box around, in this order (the answer numbers them so). The page is not changed: the boxes are drawn on the picture. An element outside the capture is an error that names it.', items: { type: 'object', properties: { target: { type: 'string', description: 'An @eN ref from chrome_snap, or a CSS selector (its first match). For an element known only by its text: text=<part of the text the page shows>. For a rectangle you worked out: x,y,w,h in CSS px, as chrome_measure gives them.' }, label: { type: 'string', description: 'Optional: words written on the picture next to this box, in a red tag at its corner (with legend: true, in a numbered legend under the picture instead).' } }, required: ['target'] } }, legend: { type: 'boolean', description: 'Optional, with labelled boxes: number the boxes and list the labels under the picture instead of next to each box.' }, title: { type: 'string', description: 'Optional, with boxes: a heading under the picture.' } }, ['tab']),
+      argv: (a) => ['shot', str(a, 'tab', 'chrome_shot'), 'shot.png', ...num(a, 'max'), ...(opt(a, 'format') ? ['--format', a.format] : []), ...(opt(a, 'crop') ? ['--crop', a.crop] : []), ...flag(a.full, '--full'), ...boxArgs(a), ...flag(a.legend, '--legend'), ...(opt(a, 'title') ? ['--title', a.title] : [])],
     },
     {
       name: 'chrome_measure', command: 'measure', title: 'Measure elements', annotations: READ,

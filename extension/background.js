@@ -5476,7 +5476,9 @@ async function canvasB64(oc, format, quality) {
 // the one people's own box scripts settled on: a red outline with 6 px of air
 // around the element (an icon under 16 px still gets a 16 px box), a number
 // in a red disc on the box's top-left corner, and under the picture, on
-// white, the title and one numbered line per label.
+// white, the title. A box's label is a red tag beside the box, with no number
+// (P121: a reader matched numbers to lines); --legend puts it back as one
+// numbered line under the picture.
 // A shot error that is the caller's to fix: cmdShot's catch must not read it
 // as "the CDP capture failed" and fall back to a picture without boxes.
 const shotErr = (text) => Object.assign(new Error(text), { noFallback: true });
@@ -5584,6 +5586,30 @@ function fitText(c, text, room) {
   while (t.length > 1 && c.measureText(t + '…').width > room) t = t.slice(0, -1);
   return t + '…';
 }
+// P121: where each label's tag goes, in picture px. items: { box, el, w, h }:
+// the outline and the element as [x, y, w, h], and the tag's size; marks:
+// what no tag may cover, as [x, y, w, h] (every boxed element, each number
+// disc). A tag sits on the outline's edge: above it, below it, right of it,
+// left of it, or above it pushed into the picture: the first that fits in
+// the picture and covers no mark and no other tag; else the first on no other
+// tag and not on its own element; else on no other tag; else not on its own
+// element; else the last (covers: it is on a mark or a tag, said in the answer).
+function labelSpots(W, H, items, marks) {
+  const hit = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+  const inPic = (t) => t[0] >= 0 && t[1] >= 0 && t[0] + t[2] <= W && t[1] + t[3] <= H;
+  const fitX = (x, w) => Math.min(Math.max(x, 0), Math.max(W - w, 0));
+  const fitY = (y, h) => Math.min(Math.max(y, 0), Math.max(H - h, 0));
+  const placed = [];
+  return items.map(({ box: [x, y, bw, bh], el, w, h }) => {
+    const spots = [[fitX(x, w), y - h], [fitX(x, w), y + bh], [x + bw, fitY(y, h)], [x - w, fitY(y, h)], [fitX(x, w), fitY(y - h, h)]].map(([tx, ty]) => [tx, ty, w, h]);
+    const onTag = (t) => placed.some((p) => hit(t, p));
+    const tiers = [(t) => !marks.some((m) => hit(t, m)) && !onTag(t), (t) => !onTag(t) && !hit(t, el), (t) => !onTag(t), (t) => !hit(t, el)];
+    const t = tiers.reduce((got, ok) => got || spots.find((t) => inPic(t) && ok(t)), null) || spots[4];
+    const covers = marks.some((m) => hit(t, m)) || onTag(t);
+    placed.push(t);
+    return { x: t[0], y: t[1], covers };
+  });
+}
 // area: the part of the page the picture holds, in the rects' coordinates
 // (CSS px of the viewport); the picture's width over the area's is its scale.
 // how: what to do about a box that is not in it. capped: the default --max
@@ -5602,7 +5628,7 @@ async function drawBoxes(b64, msg, rects, area, how, capped) {
     // scaled down hard (a tall --full under the default --max) a 2.5 px line
     // and a 13 px number would vanish; positions follow the picture's scale.
     const u = Math.max(k, 1);
-    const rows = rects.map((r, i) => [i + 1, r.label]).filter(([, label]) => label);
+    const rows = msg.legend ? rects.map((r, i) => [i + 1, r.label]).filter(([, label]) => label) : [];
     const legend = title || rows.length ? Math.round(((title ? 37 : 12) + 22 * rows.length) * u) : 0;
     const W = bmp.width, H = bmp.height;
     if (H + legend > 32767) throw shotErr(`this picture is ${H} px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop`);
@@ -5638,8 +5664,29 @@ async function drawBoxes(b64, msg, rects, area, how, capped) {
     // numbers after every outline, so no line crosses one; kept inside the picture
     const R = 10 * u;
     const clamp = (v, max) => Math.min(Math.max(v, Math.min(R, max / 2)), Math.max(max - R, max / 2));
-    corners.forEach(([x, y], i) => disc(clamp(x, W), clamp(y, H), R, i + 1, 13));
+    const tagged = (r) => !msg.legend && r.label;
+    const discs = corners.map(([x, y], i) => (tagged(rects[i]) ? null : [clamp(x, W), clamp(y, H)]));
+    discs.forEach((d, i) => d && disc(d[0], d[1], R, i + 1, 13));
+    // P121: each label in a red tag on its box's edge, one line, cut with an ellipsis to the picture's width
+    const pad = 6 * u, th = 22 * u;
+    c.font = font(13, true);
+    const tags = rects.map((r, i) => (tagged(r) ? { i, text: fitText(c, r.label, W - 2 * pad) } : null)).filter(Boolean);
+    const els = rects.map((r) => [(r.x - area.x) * k, (r.y - area.y) * k, r.w * k, r.h * k]);
+    const marks = [...els, ...discs.filter(Boolean).map(([cx, cy]) => [cx - R, cy - R, 2 * R, 2 * R])];
+    const spots = labelSpots(W, H, tags.map(({ i, text }) => ({ box: corners[i], el: els[i], w: Math.min(c.measureText(text).width + 2 * pad, W), h: th })), marks);
+    tags.forEach(({ text }, n) => {
+      const { x, y } = spots[n];
+      c.fillStyle = RED;
+      c.fillRect(x, y, Math.min(c.measureText(text).width + 2 * pad, W), th);
+      c.fillStyle = '#fff';
+      c.font = font(13, true);
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(text, x + pad, y + th / 2);
+    });
     c.restore();
+    // a tag with no free room beside its box: the agent's next step is a wider picture, or the legend
+    const covered = tags.filter((_, n) => spots[n].covers).map(({ i }) => i + 1);
     if (legend) {
       const left = 12 * u;
       const fit = (text, room) => fitText(c, text, room);
@@ -5662,7 +5709,7 @@ async function drawBoxes(b64, msg, rects, area, how, capped) {
         y += 22 * u;
       }
     }
-    return { note: boxNote(rects, capped), data: `data:image/${format};base64,` + (await canvasB64(oc, format, format === 'jpeg' ? msg.quality ?? 80 : undefined)) };
+    return { note: boxNote(rects, capped) + (covered.length ? ` — the label of ${covered.join(', ')} covers a boxed element, a number or another label: no free room beside its box in the picture; ${msg.crop || msg.cropTo ? 'crop wider, or ' : ''}--legend puts the labels under the picture` : ''), data: `data:image/${format};base64,` + (await canvasB64(oc, format, format === 'jpeg' ? msg.quality ?? 80 : undefined)) };
   } finally {
     bmp.close();
   }

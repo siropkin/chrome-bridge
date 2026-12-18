@@ -159,7 +159,7 @@ node cli.mjs click localhost:8082 @e4    # click by ref
 node cli.mjs fill localhost:8082 @e2 "hello@example.com"
 node cli.mjs shot localhost:8082 out.png # screenshot, only when pixels matter
 node cli.mjs shot localhost:8082 pr.png --max 0  # full-res screenshot for a PR or chat
-node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # the same, with a numbered red box around what changed
+node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # the same, with a red box around what changed and its label beside it
 ```
 
 It works in the background: reading a page and most actions don't switch your tab or window ([which ones need a page in front](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes)). A few steps need real key or mouse input, or a file picker. For such a step in a background tab the bridge tells that one page it is in front, with your tab and window left alone, and says so to the agent: the page may then mark what it shows as read, as it would if you had looked at it.

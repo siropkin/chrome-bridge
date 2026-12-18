@@ -157,7 +157,7 @@ node cli.mjs click localhost:8082 @e4    # 按引用点击
 node cli.mjs fill localhost:8082 @e2 "hello@example.com"
 node cli.mjs shot localhost:8082 out.png # 截图,只在需要像素时用
 node cli.mjs shot localhost:8082 pr.png --max 0  # 原始分辨率截图,用于 PR 或聊天
-node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # 同上,并用带编号的红框标出改动的元素
+node cli.mjs shot localhost:8082 pr.png --max 0 --box @e4 --label "New button"  # 同上,用红框标出改动的元素,标签写在框旁
 ```
 
 它在后台工作:读取页面和大多数操作都不会切换你的标签页或窗口([哪些操作需要页面处于前台](.claude/skills/chrome-bridge/reference/recipes.md#minimize-focus-changes))。少数步骤需要真实的键盘或鼠标输入,或需要文件选择器。在后台标签页里执行这类步骤时,bridge 只告诉那一个页面它处于前台,不会动你的标签页和窗口,并把这一点告知智能体:页面可能因此把显示的内容标记为已读,就像你亲自看过一样。

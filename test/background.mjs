@@ -4209,7 +4209,7 @@ test('cloud: shot needs no file name, and its typed tool returns the image', asy
   assert.deepEqual(handled.map((m) => [m.type, m.max, m.format]), [['shot', undefined, undefined], ['shot', 800, undefined], ['shot', 800, 'jpeg']]);
   // A one-dash word is a flag here too: the answer is about the flag, never about a file name the cloud doesn't take.
   const dash = await call('chrome', { command: 'shot github -x' });
-  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)']);
+  assert.deepEqual([dash.isError, text(dash)], [true, 'flag -x needs a value (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --legend, --title text)']);
 });
 
 test('cloud: upload takes data: URLs, and public URLs downloaded by the hub — never the browser, never the disk', async () => {
@@ -5640,7 +5640,7 @@ function boxDrawer({ width = 200, height = 100 } = {}) {
     constructor(w, h) { calls.push(`canvas ${w}x${h}`); }
     getContext() {
       return new Proxy({ measureText: (t) => ({ width: t.length * 6 }) }, {
-        get: (own, k) => own[k] ?? ((...a) => { if (['strokeRect', 'arc', 'fillText'].includes(k)) calls.push(`${k} ${a.map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(' ')}`); }),
+        get: (own, k) => own[k] ?? ((...a) => { if (['strokeRect', 'arc', 'fillText', 'fillRect'].includes(k)) calls.push(`${k} ${a.map((v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v)).join(' ')}`); }),
         set: () => true,
       });
     }
@@ -5655,11 +5655,11 @@ function boxDrawer({ width = 200, height = 100 } = {}) {
 }
 const SAVE = { x: 100, y: 80, w: 140, h: 40, n: 1, name: 'button "Save changes"', target: '#save' };
 
-test('shot --box draws 6 px outside the element, an icon as 16 px, numbers on the corners, and a legend only when there are words for it (P56)', async () => {
+test('shot --box draws 6 px outside the element, an icon as 16 px, numbers on the corners, and with --legend a legend only when there are words for it (P56)', async () => {
   // a 2x capture of a 100 CSS px wide area: 2 picture px per CSS px
   const { context, calls } = boxDrawer();
   const icon = { x: 20, y: 10, w: 8, h: 8, n: 3, name: 'img "Status dot"', target: '.dot', label: 'Status' };
-  const out = await context.drawBoxes('PNG', { max: 0, title: 'What changed' }, [{ ...SAVE, x: 30, y: 20, w: 40, h: 20 }, icon], { x: 0, y: 0, w: 100, h: 50 }, () => 'unused');
+  const out = await context.drawBoxes('PNG', { max: 0, title: 'What changed', legend: true }, [{ ...SAVE, x: 30, y: 20, w: 40, h: 20 }, icon], { x: 0, y: 0, w: 100, h: 50 }, () => 'unused');
   assert.equal(out.data, 'data:image/png;base64,B64');
   assert.equal(out.note, 'boxed: 1 button "Save changes" · 2 img "Status dot" (the first of 3 matches)');
   assert.deepEqual(calls.filter((c) => /^(canvas|strokeRect)/.test(c)), [
@@ -5690,7 +5690,44 @@ test('shot --box says when the default cap made the picture small, refuses a box
   // P111: a rectangle has nothing to scroll to: its own sentence, whatever the capture's is.
   await assert.rejects(context.drawBoxes('PNG', {}, [{ ...SAVE, target: '5000,80,140,40', name: 'a rectangle 140×40', x: 5000 }], { x: 0, y: 0, w: 400, h: 200 }, (r) => `go to ${r.target}`), (e) => e.noFallback === true && e.message === '--box 5000,80,140,40 (a rectangle 140×40) is outside the capture — its numbers are CSS px from the top-left corner of what is on screen now, as measure prints them: measure again, then give the rectangle');
   const tall = boxDrawer({ width: 100, height: 32760 });
-  await assert.rejects(tall.context.drawBoxes('PNG', {}, [{ ...SAVE, label: 'x' }], { x: 0, y: 0, w: 500, h: 163800 }, () => ''), (e) => e.noFallback === true && /^this picture is 32760 px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop$/.test(e.message));
+  await assert.rejects(tall.context.drawBoxes('PNG', { legend: true }, [{ ...SAVE, label: 'x' }], { x: 0, y: 0, w: 500, h: 163800 }, () => ''), (e) => e.noFallback === true && /^this picture is 32760 px tall, too tall to add a legend to — take a smaller one: a lower --max, or --crop$/.test(e.message));
+});
+
+// P121: a label is a red tag on its box's edge, never on a boxed element.
+test('shot --box --label: the tag goes above the box, else below, right or left; it covers no boxed element and no other tag; one with no room says so (P121)', () => {
+  const { context } = boxDrawer();
+  const spots = (W, H, items, marks = items.map((o) => o.el)) => JSON.parse(json(context.labelSpots(W, H, items, marks)));
+  // room above: the tag sits on the outline's top edge, its left edge on the box's
+  assert.deepEqual(spots(400, 300, [{ box: [94, 74, 152, 52], el: [100, 80, 140, 40], w: 80, h: 22 }]), [{ x: 94, y: 52, covers: false }]);
+  // at the picture's top: below; a box at the right edge: the tag is pushed in, left of the edge
+  assert.deepEqual(spots(400, 300, [{ box: [94, 4, 152, 52], el: [100, 10, 140, 40], w: 80, h: 22 }]), [{ x: 94, y: 56, covers: false }]);
+  assert.deepEqual(spots(400, 300, [{ box: [354, 100, 52, 52], el: [360, 106, 40, 40], w: 80, h: 22 }]), [{ x: 320, y: 78, covers: false }]);
+  // a second element right above the first: its own tag goes above it, the first's moves below
+  assert.deepEqual(spots(400, 300, [{ box: [94, 104, 152, 52], el: [100, 110, 140, 40], w: 80, h: 22 }, { box: [94, 44, 152, 52], el: [100, 50, 140, 40], w: 80, h: 22 }]).map((t) => [t.x, t.y]), [[94, 156], [94, 22]]);
+  // two boxes side by side with one row of room above: the second tag does not sit on the first
+  assert.deepEqual(spots(400, 300, [{ box: [10, 30, 100, 40], el: [16, 36, 88, 28], w: 150, h: 22 }, { box: [120, 30, 100, 40], el: [126, 36, 88, 28], w: 80, h: 22 }]).map((t) => [t.x, t.y]), [[10, 8], [120, 70]]);
+  // the element is the whole picture (a crop to it): above, pushed in, and said to cover it
+  assert.deepEqual(spots(200, 30, [{ box: [-6, -6, 212, 42], el: [0, 0, 200, 30], w: 60, h: 22 }]), [{ x: 0, y: 0, covers: true }]);
+  // review: an unlabelled boxed element right above, and another box's number disc, are marks too: the tag goes below
+  const A = { box: [94, 74, 152, 52], el: [100, 80, 140, 40], w: 30, h: 22 };
+  assert.deepEqual(spots(400, 300, [A], [A.el, [100, 30, 140, 40]]), [{ x: 94, y: 126, covers: false }]);
+  assert.deepEqual(spots(400, 300, [{ ...A, w: 114 }], [A.el, [174, 66, 20, 20]]), [{ x: 94, y: 126, covers: false }]);
+  // review: no free place for the second (a 200x60 picture): its tag goes on the edge of its own element, never on the first label, and says it covers
+  const packed = [{ box: [4, 14, 72, 32], el: [10, 20, 60, 20], w: 36, h: 22 }, { box: [114, 14, 72, 32], el: [120, 20, 60, 20], w: 36, h: 22 }];
+  assert.deepEqual(spots(200, 60, packed), [{ x: 76, y: 14, covers: false }, { x: 114, y: 0, covers: true }]);
+});
+
+test('shot --box --label draws a tag and no number for a labelled box, a number for the others, no legend; a long label ends in an ellipsis; a tag with no room is in the answer (P121)', async () => {
+  const { context, calls } = boxDrawer({ width: 400, height: 200 });
+  const out = await context.drawBoxes('PNG', {}, [{ ...SAVE, label: 'New' }, { ...SAVE, x: 300, y: 120, w: 40, h: 20, target: '#b', name: 'link "B"' }], { x: 0, y: 0, w: 400, h: 200 }, () => '');
+  assert.equal(calls[0], 'canvas 400x200', 'no legend: the picture keeps its size');
+  assert.deepEqual(calls.filter((c) => /^(arc|fillText|fillRect)/.test(c)).slice(1), ['arc 294 114 10 0 6.28', 'fillText 2 294 114', 'fillRect 94 52 30 22', 'fillText New 100 63'], 'box 2 keeps its number; box 1 gets its tag above it, no disc');
+  assert.equal(out.note, 'boxed: 1 button "Save changes" · 2 link "B"', 'the answer still numbers every box');
+  const long = boxDrawer({ width: 100, height: 100 });
+  await long.context.drawBoxes('PNG', {}, [{ ...SAVE, x: 20, y: 40, w: 20, h: 20, label: 'x'.repeat(40) }], { x: 0, y: 0, w: 100, h: 100 }, () => '');
+  assert.deepEqual(long.calls.filter((c) => /^fillText/.test(c)).map((c) => c.split(' ')[1]), ['x'.repeat(13) + '…'], 'cut to the picture\'s width');
+  const full = boxDrawer({ width: 200, height: 30 });
+  assert.equal((await full.context.drawBoxes('PNG', {}, [{ ...SAVE, x: 0, y: 0, w: 200, h: 30, label: 'Far' }], { x: 0, y: 0, w: 200, h: 30 }, () => '')).note, 'boxed: 1 button "Save changes" — the label of 1 covers a boxed element, a number or another label: no free room beside its box in the picture; --legend puts the labels under the picture', 'no --crop: nothing to crop wider');
 });
 
 test('shot --box: an element that is not there, or has no size, is the caller\'s to fix, named, and never read as a failed capture (P56)', async () => {

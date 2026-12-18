@@ -99,7 +99,7 @@ test('tricky parsers: snap --find, the -- separator, press order, stray and extr
   assert.equal((await parse('snap m "main .post" --diff')).msg.scope, 'main .post');
   await assert.rejects(() => parse('perf m --during 5'), /^Error: unknown flag --during \(flags: --dur ms, --load\)$/);
   await assert.rejects(() => parse('net m --duration 5'), /^Error: unknown flag --duration \(flags: --dur ms, --filter s, --body s, --ws, --har out\.har, --reload\)$/);
-  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --title text)';
+  const SHOT_FLAGS = ' (flags: --max px, --scale N, --format png|jpeg, --quality N, --crop <x,y,w,h|css|@ref|text=words>, --full, --diff, --box <css|@ref|text=words|x,y,w,h>, --label text, --legend, --title text)';
   await assert.rejects(() => parse('shot m a.png --size 5'), { message: 'unknown flag --size' + SHOT_FLAGS });
   await assert.rejects(() => parse('shot m a.png --max --full'), { message: 'flag --max needs a value' + SHOT_FLAGS });
   assert.equal(json((await parse('emulate m 390 844 mobile dsf=3')).msg), json({ type: 'emulate', urlMatch: 'm', width: 390, height: 844, mobile: true, dsf: 3 }));
@@ -356,7 +356,7 @@ test('shot --box: each element with its optional label, one title; every wrong f
   await assert.rejects(() => parse('shot m o.png --title Checkout'), { message: `--title heads the legend of a boxed shot, and this one has no --box — the form is: ${FORM}` });
   await assert.rejects(() => parse('shot m o.png --box @e1 --title a --title b'), { message: `one --title a shot — the form is: ${FORM}` });
   await assert.rejects(() => parse('shot m o.png --box @e1 --diff'), { message: '--box is exclusive with --diff (--diff compares two captures; take the boxed shot without it)' });
-  await assert.rejects(() => parse('shot m o.png --box'), /^Error: flag --box needs a value \(flags: .*--box <css\|@ref\|text=words\|x,y,w,h>, --label text, --title text\)$/);
+  await assert.rejects(() => parse('shot m o.png --box'), /^Error: flag --box needs a value \(flags: .*--box <css\|@ref\|text=words\|x,y,w,h>, --label text, --legend, --title text\)$/);
   await assert.rejects(() => parse('shot m o.png --box @e1 --label --full'), /^Error: flag --label needs a value/);
   await assert.rejects(() => parse('shot m o.png --highlight @e1'), /^Error: unknown flag --highlight \(flags: .*--box <css\|@ref\|text=words\|x,y,w,h>/, 'a guess at another name is told the flags');
   // a label or a title is free text; only a flag's own name there is a missing value, and empty is none
@@ -383,6 +383,14 @@ test('shot --box: each element with its optional label, one title; every wrong f
   assert.equal(json(await boxed(C.replayLine(dashed))), json(dashed), 'a one-word label that starts with -- comes back from the history line');
   assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', boxes: 'x', title: 7 }), 'shot m shot-replay.png', 'total over any /cmd body');
   assert.equal(C.replayLine({ type: 'shot', urlMatch: 'm', boxes: [null, { target: 5 }, { target: '@e1', label: 9 }] }), 'shot m shot-replay.png --box @e1');
+  // P121: --legend puts the labels back under the picture, numbered; it needs a label to put there
+  assert.equal(json(await boxed('shot m o.png --box @e1 --label New --legend --title T')), json({ type: 'shot', urlMatch: 'm', boxes: [{ target: '@e1', label: 'New' }], legend: true, title: 'T' }));
+  await assert.rejects(() => parse('shot m o.png --box @e1 --legend'), { message: `--legend puts the boxes' labels under the picture, and this shot has no --label — the form is: ${FORM}, and --legend` });
+  await assert.rejects(() => parse('shot m o.png --legend'), /--legend puts the boxes' labels under the picture/);
+  await assert.rejects(() => parse('shot m o.pdf --legend'), { message: 'a .pdf is the page printed, not a picture: --legend is for a .png or .jpg' });
+  const legend = { type: 'shot', urlMatch: 'm', boxes: [{ target: '@e1', label: 'New' }], legend: true };
+  assert.equal(C.replayLine(legend), 'shot m shot-replay.png --box @e1 --label New --legend');
+  assert.equal(json(await boxed(C.replayLine(legend))), json(legend));
 });
 
 test('chrome_shot: boxes and title become --box, --label and --title; a box with no target is refused by its place', async () => {
@@ -396,6 +404,8 @@ test('chrome_shot: boxes and title become --box, --label and --title; a box with
   assert.throws(() => C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', label: 5 }] }), { message: "chrome_shot's boxes[0].label must be a string" });
   assert.equal(json((await C.parse(C.toolArgv('chrome_shot', { tab: 'gh', boxes: [{ target: '@e1', label: '--force flag' }], title: '--help' }))).msg), json({ type: 'shot', urlMatch: 'gh', boxes: [{ target: '@e1', label: '--force flag' }], title: '--help' }), 'free text that starts with -- is a label');
   await assert.rejects(async () => C.parse(C.toolArgv('chrome_shot', { tab: 'gh', title: 'Checkout' })), /--title heads the legend of a boxed shot/);
+  assert.equal(argv({ tab: 'gh', boxes: [{ target: '@e7', label: 'New' }], legend: true }), json(['shot', 'gh', 'shot.png', '--box', '@e7', '--label', 'New', '--legend']));
+  assert.match(C.TOOLS.find((t) => t.name === 'chrome_shot').inputSchema.properties.boxes.items.properties.label.description, /next to this box/);
   const props = C.TOOLS.find((t) => t.name === 'chrome_shot').inputSchema.properties;
   assert.deepEqual(json(props.boxes.items.required), json(['target']));
   assert.equal(props.title.type, 'string');
@@ -570,7 +580,7 @@ test('MCP tools: an argument the tool does not have, or of the wrong type, is re
   const refused = (name, args, message) => assert.throws(() => C.toolArgv(name, args), { message }, name + ' ' + json(args));
   const none = (tool, key, own) => `${tool} has no "${key}" argument; its arguments are: ${own}. For anything else use the chrome tool, which takes a whole command line`;
   refused('chrome_close', { tab: 'x', all: true }, none('chrome_close', 'all', 'tab'));
-  refused('chrome_shot', { tab: 'x', quality: 50 }, none('chrome_shot', 'quality', 'tab, max, format, crop, full, boxes, title'));
+  refused('chrome_shot', { tab: 'x', quality: 50 }, none('chrome_shot', 'quality', 'tab, max, format, crop, full, boxes, legend, title'));
   refused('chrome_press', { tab: 'x', key: 'Enter', double: true }, none('chrome_press', 'double', 'tab, key, target, trusted'));
   refused('chrome_tabs', { __proto__: null, toString: 'x' }, none('chrome_tabs', 'toString', 'match'));
   refused('chrome_shot', { tab: 'x', crop: [0, 0, 100, 100] }, "chrome_shot's crop must be a string");
